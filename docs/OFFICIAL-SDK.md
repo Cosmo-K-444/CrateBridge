@@ -121,8 +121,9 @@ Workable UI routes:
    supervisor or watchdog, must warn about unsaved work, and must
    never strand the user on a black screen.
 2. Headless service plus web or companion UI.
-   Superseded as the main UI. Optional debug or admin only, if
-   trivial. Normal CrateBridge use is on the MPC touchscreen.
+   Superseded as the main UI. Secondary debug/admin web surface is
+   decision needed from Kramer. Normal CrateBridge use is on the
+   MPC touchscreen.
 3. Log or file signalling.
    Launcher does a fixed job and writes status to a log or status file.
    Useful for diagnostics and restore status. Weak for browsing.
@@ -179,7 +180,7 @@ Full-screen takeover app, in the one consolidated build:
 
 Not the CrateBridge UI:
 
-- Web or companion UI as main UI. Optional debug or admin only.
+- Web or companion UI as main UI. Secondary debug/admin web surface is decision needed from Kramer.
 - Plugin touchscreen UI.
 
 ## Unknowns to verify before coding

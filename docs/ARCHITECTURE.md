@@ -120,15 +120,15 @@ Google Drive notes:
 - Password and token storage mechanism is an open decision.
 - Passwords and tokens are never written to logs.
 - On-screen keyboard on the takeover UI is required for server,
-  share, username, and search entry. Optional debug or admin web
-  entry may help only if trivial; it is never required for normal use.
+  share, username, and search entry. Secondary debug/admin web
+  entry is decision needed from Kramer; normal use never needs it.
 - Account sources store refresh material only through the chosen
   credential store, with revoke and sign-out actions.
 
 ### Browser, index, and cache
 
 - Folder listing with paging or incremental load.
-- Optional index for search across large libraries.
+- Search index for large libraries is included, with declared limits.
 - Metadata cache with expiry.
 - Audio peak cache.
 - Downloaded preview cache with size limit.
