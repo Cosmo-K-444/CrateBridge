@@ -2,19 +2,29 @@
 
 ## Shell reality
 
-- MPC 3.11 launcher start is headless while MPC runs.
-- First UI is web or companion UI on the local network.
-- Mode menu shows only the launcher button. No browsing, progress,
-  or error screen appears on the MPC from the launcher alone.
-- Service health, version, source state, and last error must be
-  visible in the web UI.
+- Decided: CrateBridge UI is a full-screen takeover app on the MPC
+  touchscreen. This supersedes web or companion UI first and
+  plugin UI.
+- MPC 3.11 launcher start is headless while MPC runs, so the
+  launcher starts CrateBridge, the user is warned to save MPC work,
+  MPC is stopped or suspended by the documented route, then
+  CrateBridge owns the full screen.
+- Save-work warning before takeover, every time the risk exists.
+  The warning must say MPC will close or suspend, unsaved work may
+  be lost, and how to cancel and return to MPC to save first.
+- Clean exit is always visible on screen and restores MPC.
+  Crash or hang is caught by a supervisor or watchdog, which
+  restores MPC. No stranded black screen.
+- Touch is the primary input. Pads, buttons, and encoder actions
+  appear in help and labels only where proven on hardware.
+- Service health, version, source state, and last error are visible
+  in the takeover UI, including after a restored crash.
 - Second launcher start behaviour must be plain: already running,
-  restarted, or stopped, never silent confusion.
-- Consolidated build UI is web UI. No plugin touchscreen UI in
-  this build.
-- No full-screen takeover in consolidated build. Any future
-  takeover must warn about unsaved work
-  before stopping MPC and must show how to return.
+  restarted, or stopped, never silent confusion, and never a
+  second takeover attempt over a running CrateBridge.
+- Web UI is optional debug or admin only, if trivial. Normal use
+  never needs a phone, tablet, or computer browser.
+- No plugin touchscreen UI.
 
 ## Main screens
 
@@ -68,8 +78,10 @@
 
 - Source picker shows source kind and capability limits plainly.
 - Actions a source cannot do are hidden or disabled with a reason.
-- On-device entry must be usable with touch and hardware controls.
-- Companion or web entry is allowed if typing is hard.
+- On-device entry must be usable with touch. Hardware controls
+  help only where their mapping is proven.
+- On-screen keyboard is required. Optional debug or admin web
+  entry may help only if trivial; normal entry is on the MPC screen.
 - Password field is masked. Account sources use sign-in flow, never a
   password field in the app.
 - Test connection or sign-in before save.

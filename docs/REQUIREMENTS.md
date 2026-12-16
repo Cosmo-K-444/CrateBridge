@@ -6,7 +6,8 @@ CrateBridge is a userspace sound-file source client for MPC standalone
 units.
 
 It lets the user browse an SMB share first, preview audio, inspect MPC
-files, and copy selected material to local MPC storage. The design must
+files, and copy selected material to local MPC storage, from a
+full-screen takeover UI on the MPC touchscreen. The design must
 leave room for other sources later, such as Google Drive, without
 rewriting browse, preview, inspection, import, or kit building.
 
@@ -91,6 +92,32 @@ rewriting browse, preview, inspection, import, or kit building.
    without weakening kit save proof.
 7. See [Kit-builder references](KIT-BUILDER-REFERENCES.md).
 
+### Full-screen takeover UI
+
+1. UI is a full-screen takeover app on the MPC touchscreen. This
+   supersedes web or companion UI first and plugin UI.
+2. Launcher starts CrateBridge. Save-work warning before takeover,
+   with cancel back to MPC. MPC stopped or suspended only by the
+   documented route.
+3. Clean exit restores MPC. Supervisor or watchdog restores MPC
+   after crash or hang. No stranded black screen. Restore is
+   idempotent.
+4. Touch input required for all normal use. Pads, buttons, and
+   encoder mapping included only where proven; unproven controls
+   stay unknown and are not labelled as working.
+5. Display resolution, framebuffer or DRM/KMS route, evdev touch,
+   rotation, refresh, and display recovery verified before UI
+   coding claims are made.
+6. Audio preview output route verified on hardware with MPC
+   stopped, including clean release before MPC restarts.
+7. Framework LVGL first choice, Dear ImGui plus SDL fallback.
+   Licence, aarch64 static packaging, display backend, and input
+   backend verified before coding the UI. Proven, documented-only,
+   and unknown reported separately.
+8. Web UI optional debug or admin only, if trivial. Not main UI.
+   Normal use never needs another device.
+9. No plugin touchscreen UI.
+
 ### Designed-for sources, not in consolidated build
 
 1. AFP is designed-for only, not implemented in the consolidated
@@ -121,7 +148,8 @@ rewriting browse, preview, inspection, import, or kit building.
 ## Non-functional requirements
 
 - Responsive UI during network reads.
-- No audio-thread blocking if built as an app-like plugin.
+- Takeover UI stays responsive during network reads, preview,
+  import, and watchdog supervision.
 - Bounded cache size with user-visible clear-cache action.
 - Safe handling of network drops and server sleep.
 - No plain-text password storage.
@@ -154,4 +182,6 @@ rewriting browse, preview, inspection, import, or kit building.
 - Passwords and account tokens never appear in logs.
 - A fake second source can drive browse, preview, and import tests
   without SMB code, proving the abstraction is real.
+- Save-work warning, takeover, clean exit, crash restore, and hang
+  watchdog restore all pass on MPC hardware with no black screen.
 - Hardware limits are documented from tests, not guessed.

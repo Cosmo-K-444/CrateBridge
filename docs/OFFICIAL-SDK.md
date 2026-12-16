@@ -112,22 +112,22 @@ keeps running.
 
 Workable UI routes:
 
-1. Headless service plus web or companion UI.
-   Launcher starts the service. User browses, previews, and imports
-   from a phone, tablet, or computer browser on the local network.
-   MPC screen stays in normal MPC use.
-2. Log or file signalling.
+1. Full-screen takeover. Decided CrateBridge UI.
+   Launcher starts CrateBridge, save-work warning is shown, MPC app
+   service (`acvs`) is stopped or suspended by the documented
+   route, then CrateBridge runs full-screen with screen and
+   controls free. High risk, inside the consolidated build: must
+   restore MPC cleanly on exit, crash, and hang through a
+   supervisor or watchdog, must warn about unsaved work, and must
+   never strand the user on a black screen.
+2. Headless service plus web or companion UI.
+   Superseded as the main UI. Optional debug or admin only, if
+   trivial. Normal CrateBridge use is on the MPC touchscreen.
+3. Log or file signalling.
    Launcher does a fixed job and writes status to a log or status file.
-   Useful for sync jobs and diagnostics. Weak for browsing.
-3. Full-screen takeover.
-   Stop the MPC app service (`acvs`), then run a full-screen program
-   with screen and controls free. High risk: must restore MPC cleanly,
-   must warn about unsaved work, and must prove recovery after crash,
-   power loss, and user exit. Not in consolidated build.
+   Useful for diagnostics and restore status. Weak for browsing.
 4. Plugin route.
-   App-like plugin with touchscreen UI inside MPC, built with the
-   plugin SDK. Different packaging, limits, and review needs.
-   Evaluate separately for on-device browsing.
+   Superseded. No plugin touchscreen UI for CrateBridge.
 
 ## Silent failure rules
 
@@ -145,43 +145,52 @@ Design rules for CrateBridge:
 2. If the launcher folder is read-only, fall back to another writable
    local location, then to no-log mode without crashing.
 3. Single-instance guard: second start must detect the running
-   service and either do nothing, report through the web UI, or stop
-   and restart cleanly. Decide and test the behaviour.
-4. Health check: web UI or status file must show service version,
-   start time, source state, and last error.
-5. Stop path: user must have a clear way to stop the service.
+   takeover app and do nothing harmful. It must not stop MPC twice
+   or strand MPC stopped.
+4. Health check: takeover UI and status file must show version,
+   start time, source state, last error, and last restore result.
+5. Exit path: visible on-screen exit restores MPC. Supervisor or
+   watchdog restores MPC after crash or hang. Restore idempotent.
 6. Logs must never contain passwords or account tokens.
 
-## CrateBridge route recommendation
+## CrateBridge route: decided
 
-Consolidated build route:
+Full-screen takeover app, in the one consolidated build:
 
-1. Launcher starts a headless CrateBridge service.
-2. Service serves a local web UI for browsing, preview control,
-   inspection, import queue, settings, and credential entry.
-3. Preview audio route is proven separately on hardware. If direct
-   audio output from the service is not clean, preview falls back to
-   cache download plus local handoff where available.
-4. Import copies files to local MPC storage for normal MPC use.
+1. Launcher tile starts CrateBridge supervisor.
+2. Save-work warning before takeover, with cancel back to MPC.
+3. MPC app stopped or suspended only by the documented route.
+4. CrateBridge full-screen UI on the MPC touchscreen: browsing,
+   preview control, inspection, import queue, kit builder,
+   settings, health, errors, credential entry.
+5. Framework LVGL first choice, Dear ImGui plus SDL fallback.
+   Licence, aarch64 static packaging, display backend, and input
+   backend verified before UI coding.
+6. Clean exit restores MPC. Crash or hang watchdog restores MPC.
+   No stranded black screen.
+7. Preview audio route proven on hardware with MPC stopped, with
+   clean release before MPC restarts. If direct audio output is
+   not clean, label it unknown with an honest fallback; do not
+   claim preview works.
+8. Import copies files to local MPC storage for normal MPC use
+   after exit back to MPC.
 
-Not in consolidated build:
+Not the CrateBridge UI:
 
-- App-like plugin for on-device touchscreen browsing and preview.
-- Plugin limits for network, files, helper programs, audio, and
-  background work decide whether it can replace or complement the
-  web UI.
-
-Not in consolidated build:
-
-- Full-screen takeover after stopping the MPC app service.
-- Entry gate: save-work warning, clean exit, crash recovery, and
-  MPC restore proven on hardware before any user-facing build.
+- Web or companion UI as main UI. Optional debug or admin only.
+- Plugin touchscreen UI.
 
 ## Unknowns to verify before coding
 
 - Exact current `launcher.json` schema in the SDK at build time.
-- Whether service audio output can coexist cleanly with MPC playback.
-- Best local address discovery for the web UI on user networks.
+- Documented MPC stop or suspend route, save-work warning surface,
+  and restore behaviour after exit, crash, hang, and power loss.
+- Display resolution, framebuffer or DRM/KMS route, evdev touch,
+  rotation, refresh, and display recovery.
+- Pads, buttons, and encoder mapping in takeover. Unknown until
+  proven on hardware.
+- Audio preview output route with MPC stopped, and clean release
+  before MPC restarts.
+- LVGL licence, aarch64 static packaging, display and input
+  backends. Dear ImGui plus SDL fallback evidence if LVGL fails.
 - Credential storage mechanism suitable for same-rights execution.
-- Plugin route limits for network, storage, and preview audio.
-- Full-screen takeover restore behaviour. Unknown, out of scope.

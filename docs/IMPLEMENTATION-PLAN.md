@@ -13,18 +13,24 @@ Nothing is claimed working until the consolidated test run proves it.
 
 ## Consolidated scope
 
-1. Launcher service and packaging
+1. Launcher, full-screen takeover app, and packaging
    - Re-read current official SDK launcher material.
      See [Official SDK](OFFICIAL-SDK.md).
    - `Launchers` folder, `launcher.json`, optional 70x70
      `button.png`, POSIX `sh` entry script.
    - Mode-menu appearance, rescan without restart, start, logging,
-     read-only-drive log fallback, single-instance guard, stop path,
-     silent-crash detection through status or web UI.
-   - Network access, local storage write access, web UI
-     reachability, and audio output route, proven or labelled
-     unknown with fallback.
-   - No full-screen takeover in this build. Do not stop the MPC app.
+     read-only-drive log fallback, single-instance guard.
+   - Save-work warning before takeover. MPC app stopped or
+     suspended only by the documented route.
+   - Full-screen UI owns the MPC touchscreen. Clean exit restores
+     MPC. Supervisor or watchdog restores MPC after crash or hang.
+     No stranded black screen.
+   - Verify before UI coding: display resolution, framebuffer or
+     DRM/KMS route, evdev touch input, rotation and refresh,
+     pads, buttons, and encoder mapping where proven, and audio
+     preview output route. Label unproven items unknown.
+   - Network access and local storage write access proven or
+     labelled unknown with fallback.
 2. `RemoteSource` core
    - Interface, capability flags, auth states, source registry,
      errors, profiles, and fake second source for tests.
@@ -52,11 +58,18 @@ Nothing is claimed working until the consolidated test run proves it.
    - Destination picker, copy queue, progress, retry, clash
      handling, size verification, checksum when practical, and
      network-interruption recovery.
-7. Web UI
+7. Full-screen takeover UI
    - Sources, browse, search, preview, inspection, import queue,
-     kit builder, settings, health and error states.
-   - Vanilla HTML/CSS/JavaScript or a light framework such as
-     Preact. No heavy runtime.
+     kit builder, settings, health and error states, on the MPC
+     touchscreen. Touch first; hardware controls only where proven.
+   - LVGL first choice. Dear ImGui plus SDL fallback only if LVGL
+     licence, aarch64 static packaging, display backend, or input
+     backend fails verification.
+   - Gemini verifies framework licence, aarch64 static packaging,
+     display backend, and input backend before coding the UI, and
+     reports proven, documented-only, and unknown separately.
+   - Web UI optional debug or admin only, if trivial. Not main UI.
+   - No plugin touchscreen UI.
 8. Kit builder
    - Select samples from browse and preview.
    - Pad assignment, mute/choke groups, audition.
@@ -86,10 +99,13 @@ refresh, revoke, quota, and rate limits.
 
 ## Risks
 
-- Launcher is headless while MPC runs. No on-screen browsing from
-  the launcher alone.
-- Launcher crash is silent in MPC. Logging and health checks are
-  required, not optional.
+- Launcher is headless while MPC runs, so takeover must stop or
+  suspend MPC by the documented route before CrateBridge can draw.
+- Takeover risks unsaved MPC work, stranded black screen, and
+  failed MPC restore. Save-work warning, watchdog, idempotent
+  restore, and crash recovery are required, not optional.
+- Launcher crash is silent in MPC. Logging, supervisor, and health
+  checks are required, not optional.
 - Launcher runs with MPC app rights. Credential and log handling
   must match that risk.
 - SMB library may be GPL, unmaintained, or weak on auth.
@@ -97,14 +113,23 @@ refresh, revoke, quota, and rate limits.
 - Large folders may be slow without indexing.
 - MPC file formats may expose less metadata than hoped.
 - Referenced paths may be absolute, moved, or case-mismatched.
-- Preview audio route may conflict with MPC playback.
+- Preview audio route after MPC stops may fail, conflict, or not
+  release cleanly before MPC restarts.
 - Kit `.xpm` layout may differ by MPC OS version.
 
 ## Unknowns to label, not guess
 
 - Exact current launcher schema at build time. Re-check SDK.
-- Service audio output beside MPC playback.
-- Web UI address discovery on user networks.
+- Documented MPC stop or suspend route, save-work warning surface,
+  and clean restore after exit, crash, hang, and power loss.
+- Display resolution, framebuffer or DRM/KMS route, evdev touch,
+  rotation, refresh, and display recovery.
+- Pads, buttons, and encoder mapping in takeover. Unknown until
+  proven; do not claim unproven controls.
+- Audio preview output route with MPC stopped, and clean release
+  before MPC restarts.
+- LVGL licence, aarch64 static packaging, display and input
+  backends; Dear ImGui plus SDL fallback evidence if LVGL fails.
 - Best SMB library for ARM64 MPC builds.
 - Credential storage mechanism.
 - Waveform performance on very long files.
@@ -116,11 +141,15 @@ refresh, revoke, quota, and rate limits.
 One run, in order:
 
 1. Install launcher, enable enhancements, open mode menu.
-2. Start CrateBridge, open web UI, check health and logs.
-3. Connect to NAS share and computer share, browse and search.
-4. Preview short and long audio, check waveform and cache.
-5. Inspect MPC project, program, and expansion fixtures.
-6. Import to internal, SD, and USB destinations.
-7. Build and save a kit, load it in normal MPC workflow.
-8. Recover from Wi-Fi drop and NAS sleep.
-9. Stop and remove CrateBridge, confirm MPC returns to normal.
+2. Save MPC work, start CrateBridge, check save-work warning,
+   takeover screen, touch input, health, and logs.
+3. Exit CrateBridge, confirm MPC restores cleanly. Start again,
+   force crash and hang cases in the test plan, confirm watchdog
+   restores MPC with no stranded black screen.
+4. Connect to NAS share and computer share, browse and search.
+5. Preview short and long audio, check waveform, cache, and sound.
+6. Inspect MPC project, program, and expansion fixtures.
+7. Import to internal, SD, and USB destinations.
+8. Build and save a kit, exit to MPC, load it in normal workflow.
+9. Recover from Wi-Fi drop and NAS sleep.
+10. Exit, remove CrateBridge, confirm MPC returns to normal.
