@@ -1,0 +1,20 @@
+# Build output
+build/
+dist/
+*.o
+*.so
+*.a
+
+# Local settings and secrets
+.env
+*.local
+credentials*
+
+# Caches
+.cache/
+__pycache__/
+node_modules/
+
+# OS files
+.DS_Store
+Thumbs.db
