@@ -7,6 +7,25 @@ units.
 
 It lets the user browse local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage, preview audio, inspect MPC files, and copy selected material to local MPC storage, from a full-screen takeover UI on the MPC touchscreen.
 
+## Scope authority
+
+- Kramer decides what is included, excluded, or decision-needed.
+  Muse and Gemini do not decide scope exclusions.
+- Everything Kramer listed is included in the consolidated build:
+  every browsing source, discovery, browse, search, preview,
+  inspection, import/copy, cache, kit builder, LVGL full-screen
+  takeover UI, restore/watchdog, tests, docs, and packaging.
+- Nothing listed by Kramer may be labelled as a lesser scope item,
+  dropped, or deferred by Muse or Gemini.
+- Anything not yet decided by Kramer is marked
+  "decision needed from Kramer" in the parse-check. Gemini asks;
+  Gemini does not decide it alone.
+- Current decision-needed items: source write/delete/move/rename
+  behaviour, and whether a secondary debug/admin web surface is
+  included. The main UI is the LVGL takeover UI either way.
+  Browsing and preview must not modify source files while that
+  decision is pending.
+
 ## Users
 
 - MPC standalone owner with samples on local drives, NAS/computer shares, account/cloud storage, or another included source.
@@ -111,14 +130,14 @@ It lets the user browse local storage (internal, SD, USB/external drives, NVMe i
    Licence, aarch64 static packaging, display backend, and input
    backend verified before coding the UI. Proven, documented-only,
    and unknown reported separately.
-8. Web UI optional debug or admin only, if trivial. Not main UI.
+8. Web UI is not the main UI. Whether a secondary debug/admin web surface is included is decision needed from Kramer.
    Normal use never needs another device.
 9. No plugin touchscreen UI.
 
 ### Local storage source, required
 
 1. Local storage is a first-class source in the consolidated build,
-   equal to SMB, not a later extra.
+   equal to SMB and every other included source.
 2. Browse MPC internal storage, SD card, USB/external drives, and
    NVMe if fitted and present. Absent drives are shown as absent or
    omitted plainly, never as empty working drives.
@@ -136,9 +155,10 @@ It lets the user browse local storage (internal, SD, USB/external drives, NVMe i
    drive and folder, sees source and destination, clash handling,
    and progress. Copying within same drive, between local drives,
    and SMB-to-local/local-to-local all use the same queue rules.
-7. No delete, move, rename, overwrite-in-place, or cleanup of local
-   files in this build unless a separate explicit feature is later
-   approved. Import never deletes the source.
+7. Delete, move, rename, overwrite-in-place, and cleanup behaviour
+   is decision needed from Kramer. Until Kramer decides, browsing
+   and preview do not modify source files, and import never deletes
+   the source.
 8. Handle drive removal, unmount, sleep, and reinsertion during
    browse, preview, search, import, and kit building: stop safely,
    mark source unavailable, keep partial-copy state honest, offer
@@ -227,9 +247,9 @@ Local storage acceptance:
 ## All browsing sources included
 
 - Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
-- None is optional, designed-for only, or deferred. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
+- Every listed source is included in the consolidated build. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
 - Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested first. The app never asks for an account password where official sign-in exists.
 - Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, revoke/sign-out, and account switching are explicit. Saved profiles show only safe labels.
 - Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
 - Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.
-- If a provider API, licence, account approval, or platform route blocks a source, Gemini reports proven, documented, unknown, and blocked evidence for that source. A blocked source is never silently dropped, renamed optional, or claimed working.
+- If a provider API, licence, account approval, or platform route blocks a source, Gemini reports proven, documented, unknown, and blocked evidence for that source. A blocked source is never silently dropped or claimed working.

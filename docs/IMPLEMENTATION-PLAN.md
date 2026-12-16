@@ -16,8 +16,7 @@ Nothing is claimed working until the consolidated test run proves it.
 1. Launcher, full-screen takeover app, and packaging
    - Re-read current official SDK launcher material.
      See [Official SDK](OFFICIAL-SDK.md).
-   - `Launchers` folder, `launcher.json`, optional 70x70
-     `button.png`, POSIX `sh` entry script.
+   - `Launchers` folder, `launcher.json`, 70x70 `button.png` icon (launcher works without the icon), POSIX `sh` entry script.
    - Mode-menu appearance, rescan without restart, start, logging,
      read-only-drive log fallback, single-instance guard.
    - Save-work warning before takeover. MPC app stopped or
@@ -42,8 +41,9 @@ Nothing is claimed working until the consolidated test run proves it.
    - Manual server entry, connection test, share and folder listing,
      sorting, filtering, search, saved profiles without plain-text
      passwords, clear errors, SMB1 refusal.
-   - Discovery evaluation included; include discovery only if it
-     works without weakening the consolidated build.
+   - Discovery is included: manual entry, mDNS, and WS-Discovery.
+     Blocked discovery methods are reported with evidence; manual
+     entry always works.
 4. Audio preview and cache
    - Range-read streaming reader.
    - Decoders for WAV, AIFF/AIF, FLAC, MP3, and OGG.
@@ -68,7 +68,7 @@ Nothing is claimed working until the consolidated test run proves it.
    - Gemini verifies framework licence, aarch64 static packaging,
      display backend, and input backend before coding the UI, and
      reports proven, documented-only, and unknown separately.
-   - Web UI optional debug or admin only, if trivial. Not main UI.
+   - Web UI is not the main UI; secondary debug/admin web surface is decision needed from Kramer.
    - No plugin touchscreen UI.
 8. Kit builder
    - Select samples from browse and preview.
@@ -87,7 +87,7 @@ Nothing is claimed working until the consolidated test run proves it.
 
 ## All sources implemented in this build
 
-AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage are implemented behind `RemoteSource`, together with local storage and SMB. None may be omitted or deferred; blockers require proven/documented/unknown/blocked evidence.
+AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage are implemented behind `RemoteSource`, together with local storage and SMB. Every source is included; blockers require proven/documented/unknown/blocked evidence.
 
 Google Drive design notes stay in [Protocols](PROTOCOLS.md):
 OAuth device or companion flow, least-privilege read-only scope,
@@ -100,9 +100,9 @@ refresh, revoke, quota, and rate limits.
   suspend MPC by the documented route before CrateBridge can draw.
 - Takeover risks unsaved MPC work, stranded black screen, and
   failed MPC restore. Save-work warning, watchdog, idempotent
-  restore, and crash recovery are required, not optional.
+  restore, and crash recovery are required.
 - Launcher crash is silent in MPC. Logging, supervisor, and health
-  checks are required, not optional.
+  checks are required.
 - Launcher runs with MPC app rights. Credential and log handling
   must match that risk.
 - SMB library may be GPL, unmaintained, or weak on auth.
@@ -169,9 +169,9 @@ Local storage work inside the same consolidated build:
 ## All browsing sources included
 
 - Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
-- None is optional, designed-for only, or deferred. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
+- Every listed source is included in the consolidated build. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
 - Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested first. The app never asks for an account password where official sign-in exists.
 - Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, revoke/sign-out, and account switching are explicit. Saved profiles show only safe labels.
 - Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
 - Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.
-- If a provider API, licence, account approval, or platform route blocks a source, Gemini reports proven, documented, unknown, and blocked evidence for that source. A blocked source is never silently dropped, renamed optional, or claimed working.
+- If a provider API, licence, account approval, or platform route blocks a source, Gemini reports proven, documented, unknown, and blocked evidence for that source. A blocked source is never silently dropped or claimed working.
