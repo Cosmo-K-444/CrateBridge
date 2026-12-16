@@ -5,12 +5,7 @@ Planning and scaffold repository. This is not a working app yet.
 ## Goal
 
 - Let an MPC standalone unit browse sound-file sources as a client.
-- First-class sources: SMB2/3 for NAS/computer shares, and local
-  storage: MPC internal storage, SD card, USB/external drives,
-  and NVMe if fitted/present.
-- Later sources may include AFP, Google Drive, Dropbox, OneDrive,
-  WebDAV, SFTP, HTTP index, and S3-compatible storage, each only
-  after its own decision.
+- Included sources: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
 - Preview audio files from the source inside the app.
 - Inspect MPC file types from the source inside the app.
 - Copy or sync selected files to local MPC storage for normal use.
@@ -42,8 +37,7 @@ Planning and scaffold repository. This is not a working app yet.
 
 ## Planned shape
 
-1. Browse a source: SMB server/share, local drive, or later
-   account source; then folders and files. Local browsing is
+1. Browse any included source, then folders and files. Local browsing is
    read-only by default; delete/move is not in this build.
 2. Search and filter large sample libraries.
 3. Preview audio with transport controls and waveform.
@@ -59,9 +53,7 @@ No small phases. One consolidated Gemini build scope in one pass:
 1. Launcher-started full-screen takeover app and packaging, with
    save-work warning, clean exit, crash watchdog, and MPC restore.
 2. `RemoteSource` core with capability flags and fake-source tests.
-3. SMB2/3 client plus local storage source (internal, SD,
-   USB/external, NVMe if present): browse, search, preview,
-   import/copy, kit building through the same flow.
+3. Every source backend: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage; browse, search, preview, import/copy, and kit building through the same flow.
 4. Audio preview, waveform, cache, and MPC file inspection.
 5. Import and copy queue to local MPC storage.
 6. Full-screen touchscreen UI for browse, search, preview,
@@ -72,8 +64,7 @@ No small phases. One consolidated Gemini build scope in one pass:
 
 Internal milestones are work order inside the same build only.
 They are not separate approvals, builds, or test rounds.
-AFP and extra cloud sources are designed-for behind `RemoteSource`,
-not implemented in the consolidated build unless separately approved.
+Every listed source is implemented behind `RemoteSource` in the consolidated build. Blockers are reported with evidence, never silently dropped.
 
 ## Documents
 
@@ -106,3 +97,13 @@ not implemented in the consolidated build unless separately approved.
   checked for exact licence version and linking method first.
 - Do not claim compatibility without that verification.
 - See [Decisions](docs/DECISIONS.md).
+
+## All browsing sources included
+
+- Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
+- None is optional, designed-for only, or deferred. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
+- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested first. The app never asks for an account password where official sign-in exists.
+- Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, revoke/sign-out, and account switching are explicit. Saved profiles show only safe labels.
+- Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
+- Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.
+- If a provider API, licence, account approval, or platform route blocks a source, Gemini reports proven, documented, unknown, and blocked evidence for that source. A blocked source is never silently dropped, renamed optional, or claimed working.

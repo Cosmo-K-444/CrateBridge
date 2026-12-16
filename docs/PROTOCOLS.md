@@ -1,8 +1,6 @@
 # Protocols and sources
 
-SMB and local storage are first-class sources. This document also records the boundary for
-later sources so they can be added without redesign. Filename stays
-`PROTOCOLS.md` for link stability.
+Every browsing source is included in the consolidated build: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage. Filename stays `PROTOCOLS.md` for link stability.
 
 ## SMB, required
 
@@ -47,13 +45,12 @@ Notes:
   technical criteria.
 - No library is chosen in this scaffold.
 
-## AFP, designed-for only
+## AFP, required
 
-- AFP is not implemented in the consolidated build unless Kramer
-  separately says include it.
-- Target would be AFP 3.x over TCP port 548.
-- Modern macOS and NAS support must be re-checked before coding.
-- AFP must fit the same `RemoteSource` interface as SMB.
+- AFP is implemented in the consolidated build.
+- Target AFP 3.x over TCP port 548, with guest/password authentication where offered and clear identity/security warnings.
+- Modern macOS and NAS support is verified and reported as proven, documented, unknown, or blocked.
+- AFP fits the same `RemoteSource` interface as every other source: list, stat, search, range-read, download, auth state, capabilities.
 
 Licence notes:
 
@@ -64,22 +61,17 @@ Licence notes:
   must be verified before considering it.
 - Do not copy AFP code into this repository without that check.
 
-## Future sources, designed-for only
+## Account and network sources, required
 
-Each candidate source needs a written decision, licence check, auth
-design, and capability declaration before coding. All must fit
-`RemoteSource`; none may leak source-specific types into preview,
-inspection, import, or kit building.
+Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage are implemented in the consolidated build. Each needs licence/API evidence, safe auth, capability declaration, pagination, quota/rate-limit handling, offline/error states, and tests. All fit `RemoteSource`; none leaks source-specific types into preview, inspection, import, cache, or kit building.
 
-Candidate sources:
+Source auth and behaviour:
 
-1. Google Drive.
-2. Dropbox.
-3. OneDrive.
-4. WebDAV.
-5. SFTP.
-6. HTTP index.
-8. S3-compatible storage.
+1. Google Drive, Dropbox, OneDrive: OAuth/device-code/companion sign-in, read-only scope first, token refresh/revoke, shared drives/folders/team spaces, shortcuts/links, provider search and range download where API permits.
+2. WebDAV: HTTPS preferred, guest/basic/digest or provider token where supported, PROPFIND pagination/depth limits, range reads, clear insecure-HTTP warning.
+3. SFTP: password and key authentication, host-key verification/change warning, private keys never logged or committed, range reads and resumable download where safe.
+4. HTTP index: HTTP/HTTPS directory indexes and direct file URLs, guest/basic auth where offered, redirect/range/content-type handling, no assumption that every index is searchable.
+5. S3-compatible storage: endpoint/region/bucket/prefix profiles, access-key or temporary/session credentials stored safely, signed range reads, pagination, shared/public buckets only with clear warning.
 
 ### Google Drive notes
 
@@ -96,7 +88,7 @@ Candidate sources:
   No tokens in repo, fixtures, logs, crash reports, or screenshots.
 - Quota and rate limits: map to common errors, back off, and tell the
   user plainly when to retry.
-- Order against AFP: open decision. Both are after SMB core.
+- Included in the same consolidated build as AFP and every other source.
 
 ## Security rules
 
@@ -121,3 +113,13 @@ Candidate sources:
   and symlinks (no follow outside root, loops, broken links).
 - Local source is not a network protocol and needs no credentials;
   do not expose raw filesystem paths to UI/preview/kit layers.
+
+## All browsing sources included
+
+- Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
+- None is optional, designed-for only, or deferred. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
+- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested first. The app never asks for an account password where official sign-in exists.
+- Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, revoke/sign-out, and account switching are explicit. Saved profiles show only safe labels.
+- Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
+- Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.
+- If a provider API, licence, account approval, or platform route blocks a source, Gemini reports proven, documented, unknown, and blocked evidence for that source. A blocked source is never silently dropped, renamed optional, or claimed working.

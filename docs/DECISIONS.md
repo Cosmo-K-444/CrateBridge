@@ -21,17 +21,13 @@
 - The app browses, previews, inspects, and copies.
 - It must not assume the share appears as a native MPC drive.
 
-### D3. SMB and local storage in consolidated build, other sources designed-for
+### D3. All browsing sources in consolidated build
 
 - Status: closed.
-- SMB2/3 and local storage (internal, SD, USB/external, NVMe if
-  fitted/present) are implemented in the one consolidated build.
+- Every source is implemented in the one consolidated build: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
 - Local browsing/preview is read-only by default; import/copy
   destinations are explicit; no delete/move in this build.
-- AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index,
-  S3-compatible storage are designed-for
-  behind `RemoteSource`, not implemented unless Kramer separately
-  says include that source.
+- No listed source is optional, designed-for only, or deferred. Provider/API/licence/platform blockers are reported with proven/documented/unknown/blocked evidence, never silently dropped.
 - Preview, inspection, import, and kit building depend only on the
   `RemoteSource` abstraction, never on SMB-specific types.
 
@@ -82,19 +78,14 @@
 - Decide from licence, auth, signing, encryption, range reads,
   ARM64 build, and maintenance evidence.
 
-### D8. AFP in or out
+### D8. AFP included
 
-- Status: open.
-- Designed-for only in consolidated build. Decide separately if
-  Kramer later says include AFP.
+- Status: closed. AFP is implemented in the consolidated build.
 
-### D11. Extra source order
+### D11. All extra sources included
 
-- Status: open.
-- Designed-for only in consolidated build. Decide separately if
-  Kramer later says include an extra source.
-- Google Drive needs OAuth flow, scope, token storage, shared-drive,
-  shortcut, quota, and rate-limit design before coding.
+- Status: closed. Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage are implemented in the consolidated build.
+- Account sources use safe OAuth/device-code/companion sign-in, read-only scopes first, token storage/refresh/revoke, shared-drive/folder, shortcut, quota, and rate-limit handling.
 
 ### D9. Credential storage
 
@@ -133,3 +124,13 @@
   no delete/move/rename unless separately approved later.
 - Removal/unmount, permissions, hidden/system folders, large
   folders, and symlinks must be handled safely and honestly.
+
+## All browsing sources included
+
+- Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
+- None is optional, designed-for only, or deferred. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
+- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested first. The app never asks for an account password where official sign-in exists.
+- Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, revoke/sign-out, and account switching are explicit. Saved profiles show only safe labels.
+- Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
+- Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.
+- If a provider API, licence, account approval, or platform route blocks a source, Gemini reports proven, documented, unknown, and blocked evidence for that source. A blocked source is never silently dropped, renamed optional, or claimed working.
