@@ -25,8 +25,8 @@ It lets the user browse local storage (internal, SD, USB/external drives, NVMe i
 - Anything not yet decided by Kramer is marked
   "decision needed from Kramer" in the parse-check. Gemini asks;
   Gemini does not decide it alone.
-- Current decision-needed item: whether a secondary debug/admin web
-  surface is included. The main UI is the LVGL takeover UI either way.
+- Decided by Kramer: main UI is the LVGL full-screen takeover UI.
+  Secondary debug is built-in SSH, not a web debug/admin surface.
 - Decided by Kramer: every source is read-only. No delete, move,
   rename, or overwrite-in-place. Browsing and preview must not modify
   source files. Explicit copy/import to a chosen local destination is
@@ -88,7 +88,7 @@ It lets the user browse local storage (internal, SD, USB/external drives, NVMe i
 4. Resolve relative paths against the inspected file location.
 5. Report missing dependencies by name and expected path.
 6. Preview referenced audio when it can be resolved in the source.
-7. Never claim full project playback preview unless proven on hardware.
+7. Never claim full project playback preview unless decided on hardware.
 
 ### Import and copy
 
@@ -98,7 +98,7 @@ It lets the user browse local storage (internal, SD, USB/external drives, NVMe i
 3. Show queue, progress, speed, and remaining files.
 4. Handle name clashes with skip, or rename-the-incoming-copy choices. Never overwrite an existing file.
 5. Retry failed files without restarting the whole queue.
-6. Verify copied size, and checksum when practical.
+6. check copied size, and checksum when practical.
 7. Keep partial files clearly marked or remove them on failure.
 
 ### Kit builder, in consolidated build
@@ -108,8 +108,7 @@ It lets the user browse local storage (internal, SD, USB/external drives, NVMe i
 3. Set mute or choke groups.
 4. Audition pads before saving.
 5. Copy samples into the program data folder beside the program.
-6. Expansion export only if it fits the consolidated build
-   without weakening kit save proof.
+6. Expansion export scope is decision needed from Kramer.
 7. See [Kit-builder references](KIT-BUILDER-REFERENCES.md).
 
 ### Full-screen takeover UI
@@ -123,20 +122,18 @@ It lets the user browse local storage (internal, SD, USB/external drives, NVMe i
    after crash or hang. No stranded black screen. Restore is
    idempotent.
 4. Touch input required for all normal use. Pads, buttons, and
-   encoder mapping included only where proven; unproven controls
-   stay unknown and are not labelled as working.
-5. Display resolution, framebuffer or DRM/KMS route, evdev touch,
-   rotation, refresh, and display recovery verified before UI
-   coding claims are made.
-6. Audio preview output route verified on hardware with MPC
-   stopped, including clean release before MPC restarts.
-7. Framework: LVGL, chosen. No planned fallback and no silent
-   framework switch. If LVGL display or input backend cannot
-   work, report evidence as unknown or blocked.
-   Licence, aarch64 static packaging, display backend, and input
-   backend verified before coding the UI. Proven, documented-only,
-   and unknown reported separately.
-8. Web UI is not the main UI. Whether a secondary debug/admin web surface is included is decision needed from Kramer.
+   encoder mapping are decision needed from Kramer.
+5. LVGL Linux DRM/evdev design. No separate proof phase.
+   Enumerate `/dev/dri/card*` and `/dev/input/event*`, read panel
+   mode from DRM, software rendering, double buffering and page
+   flip, evdev touch calibration and axis handling.
+6. Audio preview is direct ALSA output, runtime card enumeration,
+   candidate `hw:CARD=Audio,DEV=0`, device query, resample, close
+   ALSA before MPC restore.
+7. Framework: LVGL. No silent framework switch. If the DRM/KMS
+   route fails, report error evidence for Kramer's decision.
+   Dependency licence notices are included in packaging.
+8. Web UI is not the main UI. Secondary debug is built-in SSH.
    Normal use never needs another device.
 9. No plugin touchscreen UI.
 
@@ -189,7 +186,7 @@ It lets the user browse local storage (internal, SD, USB/external drives, NVMe i
 
 1. AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage are implemented in the consolidated build, together with local storage and SMB.
 2. Each fits the same browsing, preview, inspection, import, cache, and kit-builder model through `RemoteSource`.
-3. Licence, account approval, quota, privacy, rate-limit, and maintenance evidence is recorded per source. A blocker is reported as proven/documented/unknown/blocked, never silently dropped.
+3. Licence, account approval, quota, privacy, rate-limit, and maintenance evidence is recorded per source. A source error is reported as decided/documented/decision-needed/stopped by an error, never silently dropped.
 
 ### Google Drive
 
@@ -199,7 +196,7 @@ It lets the user browse local storage (internal, SD, USB/external drives, NVMe i
 3. Browse My Drive and shared drives when the account allows them.
 4. Shortcuts resolve to their target or are labelled unresolved.
 5. Google-native documents are excluded from audio and MPC preview.
-6. Token storage, refresh, expiry, and revoke must be designed before
+6. Token storage, refresh, expiry, and expiry handling must be designed before
    coding. Tokens never appear in repo, logs, or screenshots.
 7. Quota and rate-limit errors are shown plainly with retry guidance.
 
@@ -213,7 +210,7 @@ It lets the user browse local storage (internal, SD, USB/external drives, NVMe i
 - No plain-text password storage.
 - No credential material in logs, crash reports, or screenshots.
 - LAN sources work on home LAN. Account/cloud sources use official sign-in and API rules; exposing the MPC itself to the public internet is out of scope.
-- Clear unknown labels where platform behaviour is not proven.
+- Clear decision-needed labels where platform behaviour is not decided.
 
 ## User stories
 
@@ -250,12 +247,102 @@ Local storage acceptance:
   folders, symlink loop/escape, and same-drive copy clash are
   handled without data loss or false success.
 
+## Decided design
+
+Kramer decided this design. Muse researches design choices and
+recommends to Kramer first. Kramer decides. Gemini implements the
+decided design and parse-checks it. Gemini does not choose a design
+route. A design choice not decided by Kramer is marked decision
+needed from Kramer.
+
+Implementation order decided by Kramer: start with items 1-7, then
+items 8-9. Item 10 from the earlier list is included into item 3, so
+all sources are in item 3 together.
+
+1. Launcher, full-screen takeover app, and packaging.
+2. `RemoteSource` core.
+3. All sources together: local storage, SMB, AFP, Google Drive,
+   Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible
+   storage.
+4. Audio preview and cache.
+5. MPC file inspection.
+6. Import and copy.
+7. Full-screen takeover UI.
+8. Kit builder.
+9. Tests, docs, and packaging.
+
+Stack decided by Kramer:
+
+- C++17 native app.
+- CMake.
+- LVGL.
+- libcurl for HTTP, WebDAV, and cloud sources.
+- Native C libraries behind `RemoteSource`.
+- SMB library: `libsmb2` behind `RemoteSource`.
+
+Sources and credentials:
+
+- Every source is read-only.
+- No delete, move, rename, or overwrite-in-place.
+- Explicit copy/import to a chosen local destination is included.
+- Saved secrets go in a libsodium encrypted vault.
+- Kramer unlocks the vault with PIN or passphrase.
+- Kramer can key in PIN or passphrase once and choose
+  "don't ask again", so later starts auto-unlock saved secrets.
+- Kramer can turn "don't ask again" off.
+- No plain-text secrets.
+- No secrets in logs, repository, fixtures, or screenshots.
+- Saved profiles show source, host or account label, and username,
+  never password or token.
+
+Audio preview:
+
+- Direct ALSA output from CrateBridge.
+- Enumerate ALSA cards at runtime.
+- Prefer the MPC audio card, candidate `hw:CARD=Audio,DEV=0`.
+- Query rate, format, channels, and period from the device.
+- Use `S32_LE` and the other formats the device reports.
+- Decode to stereo float, resample to the device rate, then convert
+  to the device format.
+- Play, stop, seek, loop, waveform peaks, and network buffering stay
+  inside CrateBridge.
+- Close ALSA before MPC restore on exit, crash, hang, and watchdog
+  restore.
+- The consolidated hardware test checks the exact MPC One G2 result:
+  preview sound, volume behaviour, exit restore, and MPC sound after
+  restore.
+
+Display and touch:
+
+1. LVGL Linux DRM/evdev design. No separate proof phase.
+2. Enumerate `/dev/dri/card*` and `/dev/input/event*` at runtime.
+3. Read panel mode from DRM: width, height, refresh, connector,
+   and plane.
+4. Software rendering. No GPU or EGL dependency.
+5. Double buffering and page flip where DRM allows it.
+6. Read touch through evdev, with calibration and axis handling
+   matching the MPC touchscreen.
+7. Restore MPC cleanly on exit, crash, hang, and watchdog restore.
+   No stranded black screen.
+8. The consolidated hardware test checks touch accuracy, scroll,
+   keyboard entry, exit restore, and MPC screen after restore.
+9. If the DRM/KMS route fails on the exact unit, report error
+   evidence for Kramer's decision. No silent framework switch.
+
+Debug:
+
+- Main UI is the LVGL full-screen takeover UI.
+- Secondary debug is built-in SSH.
+- SSH debug is key-only safe.
+- No password-auth assumption.
+- No credentials or tokens in logs or repository.
+
 ## All browsing sources included
 
 - Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
 - Every listed source is included in the consolidated build. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
 - Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested. The app never asks for an account password where official sign-in exists.
-- Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, revoke/sign-out, and account switching are explicit. Saved profiles show only safe labels.
+- Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, account switching is explicit. Saved profiles show only safe labels.
 - Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
 - Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.
-- If a provider API, licence, account approval, or platform route blocks a source, Gemini reports proven, documented, unknown, and blocked evidence for that source. A blocked source is never silently dropped or claimed working.
+- If a provider API, licence, account approval, or platform route stops a source working, Gemini reports error evidence for Kramer's decision. A source with an error is never silently dropped or claimed working.

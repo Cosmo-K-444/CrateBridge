@@ -7,11 +7,10 @@ Muse provides plan, requirements, review, then builds, packages,
 and tests once consolidated. Kramer does one consolidated hardware
 test run, not piecemeal rounds.
 
-The list below is a scope inventory, not an implementation order.
-Kramer decides implementation order. Technical dependencies may be
-explained as dependencies only.
-They are not separate Kramer approvals, builds, installs, or tests.
-Nothing is claimed working until the consolidated test run proves it.
+Implementation order decided by Kramer: start with items 1-7, then
+items 8-9. All sources are in item 3 together. Technical
+dependencies are explained as dependencies only. They are not
+separate Kramer approvals, builds, installs, or tests.
 
 ## Consolidated scope
 
@@ -20,32 +19,35 @@ Nothing is claimed working until the consolidated test run proves it.
      See [Official SDK](OFFICIAL-SDK.md).
    - `Launchers` folder, `launcher.json`, 70x70 `button.png` icon (launcher works without the icon), POSIX `sh` entry script.
    - Mode-menu appearance, rescan without restart, start, logging,
-     read-only-drive log fallback, single-instance guard.
+     read-only-drive alternate log, single-instance guard.
    - Save-work warning before takeover. MPC app stopped or
      suspended only by the documented route.
    - Full-screen UI owns the MPC touchscreen. Clean exit restores
      MPC. Supervisor or watchdog restores MPC after crash or hang.
      No stranded black screen.
-   - Verify before UI coding: display resolution, framebuffer or
-     DRM/KMS route, evdev touch input, rotation and refresh,
-     pads, buttons, and encoder mapping where proven, and audio
-     preview output route. Label unproven items unknown.
-   - Network access and local storage write access proven or
-     labelled unknown with fallback.
+   - LVGL Linux DRM/evdev design. No separate proof phase.
+   - Enumerate `/dev/dri/card*` and `/dev/input/event*`, read panel
+     mode from DRM, software rendering, double buffering and page
+     flip, evdev touch calibration and axis handling.
+   - Pads, buttons, and encoder mapping are decision needed from
+     Kramer.
 2. `RemoteSource` core
    - Interface, capability flags, auth states, source registry,
      errors, profiles, and fake second source for tests.
    - Browse, preview, inspection, import, and kit building depend
      only on this abstraction, never on SMB-specific types.
-3. SMB2/3 client and local storage source
-   - Library choice from licence, auth, signing, encryption, range
-     reads, ARM64 build, and maintenance evidence.
+3. All sources together: local storage, SMB, AFP, Google Drive,
+   Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible
+   storage
+   - SMB library is `libsmb2` behind `RemoteSource`.
+   - Stack is C++17, CMake, LVGL, libcurl for HTTP, WebDAV, and
+     cloud sources, native C libraries behind `RemoteSource`.
    - Manual server entry, connection test, share and folder listing,
      sorting, filtering, search, saved profiles without plain-text
      passwords, clear errors, SMB1 refusal.
    - Discovery is included: manual entry, mDNS, and WS-Discovery.
-     Blocked discovery methods are reported with evidence; manual
-     entry always works.
+     Manual entry always works. Discovery errors are reported with
+     error evidence for Kramer's decision.
 4. Audio preview and cache
    - Range-read streaming reader.
    - Decoders for WAV, AIFF/AIF, FLAC, MP3, and OGG.
@@ -58,25 +60,24 @@ Nothing is claimed working until the consolidated test run proves it.
      referenced-audio preview links.
 6. Import and copy
    - Destination picker, copy queue, progress, retry, clash
-     handling, size verification, checksum when practical, and
+     handling, size check, checksum when practical, and
      network-interruption recovery.
 7. Full-screen takeover UI
    - Sources, browse, search, preview, inspection, import queue,
      kit builder, settings, health and error states, on the MPC
-     touchscreen. Touch is primary input; hardware controls only where proven.
-   - LVGL is the chosen framework. No planned fallback and no
-     silent framework switch. If LVGL display or input backend
-     cannot work, report evidence as unknown or blocked.
-   - Gemini verifies framework licence, aarch64 static packaging,
-     display backend, and input backend before coding the UI, and
-     reports proven, documented-only, and unknown separately.
-   - Web UI is not the main UI; secondary debug/admin web surface is decision needed from Kramer.
+     touchscreen. Touch is primary input; pads, buttons, and encoder mapping are decision needed from Kramer.
+   - LVGL Linux DRM/evdev design. No separate proof phase.
+   - No silent framework switch. If the DRM/KMS route fails,
+     report error evidence for Kramer's decision.
+   - Dependency licence notices are included in packaging.
+   - Web UI is not the main UI. Secondary debug is built-in SSH.
    - No plugin touchscreen UI.
 8. Kit builder
    - Select samples from browse and preview.
    - Pad assignment, mute/choke groups, audition.
    - Save drum kit `.xpm` with copied samples in program data
-     folder. Verify exact layout with fixtures and hardware.
+     folder. Exact layout is checked with fixtures and in the
+     consolidated hardware test.
    - References and licence notes:
      [Kit-builder references](KIT-BUILDER-REFERENCES.md).
 9. Tests, docs, packaging
@@ -85,58 +86,29 @@ Nothing is claimed working until the consolidated test run proves it.
    - Install, stop, remove, and recovery instructions.
    - One consolidated hardware test plan: exact steps in order,
      expected screen, sound, and file results, pass, fail, and
-     unknown outcomes, and how to stop and remove CrateBridge.
+     decision-needed outcomes, and how to stop and remove CrateBridge.
 
 ## All sources implemented in this build
 
-AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage are implemented behind `RemoteSource`, together with local storage and SMB. Every source is included; blockers require proven/documented/unknown/blocked evidence.
+AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage are implemented behind `RemoteSource`, together with local storage and SMB. Every source is included; source errors are reported with error evidence for Kramer's decision.
 
 Google Drive design notes stay in [Protocols](PROTOCOLS.md):
 OAuth device or companion flow, least-privilege read-only scope,
 shared drives, shortcuts, Google-native exclusion, token storage,
-refresh, revoke, quota, and rate limits.
+refresh, quota, and rate limits.
 
-## Risks
+## Decision-needed items
 
-- Launcher is headless while MPC runs, so takeover must stop or
-  suspend MPC by the documented route before CrateBridge can draw.
-- Takeover risks unsaved MPC work, stranded black screen, and
-  failed MPC restore. Save-work warning, watchdog, idempotent
-  restore, and crash recovery are required.
-- Launcher crash is silent in MPC. Logging, supervisor, and health
-  checks are required.
-- Launcher runs with MPC app rights. Credential and log handling
-  must match that risk.
-- SMB library may be GPL, unmaintained, or weak on auth.
-- Credential storage on device may be limited.
-- Large folders may be slow without indexing.
-- MPC file formats may expose less metadata than hoped.
-- Referenced paths may be absolute, moved, or case-mismatched.
-- Preview audio route after MPC stops may fail, conflict, or not
-  release cleanly before MPC restarts.
-- Kit `.xpm` layout may differ by MPC OS version.
+- Pads, buttons, and encoder mapping in takeover.
+- AFP library choice.
+- Expansion export scope.
+- Exact kit program-data layout details not decided by Kramer.
+- MPC metadata fields not decided by Kramer are left blank in UI.
 
-## Unknowns to label, not guess
+Muse researches each item and recommends to Kramer first. Kramer
+decides. Gemini implements the decided design and parse-checks it.
 
-- Exact current launcher schema at build time. Re-check SDK.
-- Documented MPC stop or suspend route, save-work warning surface,
-  and clean restore after exit, crash, hang, and power loss.
-- Display resolution, framebuffer or DRM/KMS route, evdev touch,
-  rotation, refresh, and display recovery.
-- Pads, buttons, and encoder mapping in takeover. Unknown until
-  proven; do not claim unproven controls.
-- Audio preview output route with MPC stopped, and clean release
-  before MPC restarts.
-- LVGL licence, aarch64 static packaging, display and input
-  backends. If LVGL cannot work, evidence is reported as unknown
-  or blocked; no silent framework switch.
-- Best SMB library for ARM64 MPC builds.
-- Credential storage mechanism.
-- Waveform performance on very long files.
-- Which MPC metadata fields are reliably readable.
-- Exact kit program-data layout on MPC OS 3.11.
-
-## Consolidated hardware verification
+## Consolidated hardware test
 
 One run, in order:
 
@@ -168,12 +140,102 @@ Local storage work inside the same consolidated build:
 5. Same LVGL browse/search/preview/inspect/import/cache/kit flow as
    SMB, including kit samples sourced from local drives.
 
+## Decided design
+
+Kramer decided this design. Muse researches design choices and
+recommends to Kramer first. Kramer decides. Gemini implements the
+decided design and parse-checks it. Gemini does not choose a design
+route. A design choice not decided by Kramer is marked decision
+needed from Kramer.
+
+Implementation order decided by Kramer: start with items 1-7, then
+items 8-9. Item 10 from the earlier list is included into item 3, so
+all sources are in item 3 together.
+
+1. Launcher, full-screen takeover app, and packaging.
+2. `RemoteSource` core.
+3. All sources together: local storage, SMB, AFP, Google Drive,
+   Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible
+   storage.
+4. Audio preview and cache.
+5. MPC file inspection.
+6. Import and copy.
+7. Full-screen takeover UI.
+8. Kit builder.
+9. Tests, docs, and packaging.
+
+Stack decided by Kramer:
+
+- C++17 native app.
+- CMake.
+- LVGL.
+- libcurl for HTTP, WebDAV, and cloud sources.
+- Native C libraries behind `RemoteSource`.
+- SMB library: `libsmb2` behind `RemoteSource`.
+
+Sources and credentials:
+
+- Every source is read-only.
+- No delete, move, rename, or overwrite-in-place.
+- Explicit copy/import to a chosen local destination is included.
+- Saved secrets go in a libsodium encrypted vault.
+- Kramer unlocks the vault with PIN or passphrase.
+- Kramer can key in PIN or passphrase once and choose
+  "don't ask again", so later starts auto-unlock saved secrets.
+- Kramer can turn "don't ask again" off.
+- No plain-text secrets.
+- No secrets in logs, repository, fixtures, or screenshots.
+- Saved profiles show source, host or account label, and username,
+  never password or token.
+
+Audio preview:
+
+- Direct ALSA output from CrateBridge.
+- Enumerate ALSA cards at runtime.
+- Prefer the MPC audio card, candidate `hw:CARD=Audio,DEV=0`.
+- Query rate, format, channels, and period from the device.
+- Use `S32_LE` and the other formats the device reports.
+- Decode to stereo float, resample to the device rate, then convert
+  to the device format.
+- Play, stop, seek, loop, waveform peaks, and network buffering stay
+  inside CrateBridge.
+- Close ALSA before MPC restore on exit, crash, hang, and watchdog
+  restore.
+- The consolidated hardware test checks the exact MPC One G2 result:
+  preview sound, volume behaviour, exit restore, and MPC sound after
+  restore.
+
+Display and touch:
+
+1. LVGL Linux DRM/evdev design. No separate proof phase.
+2. Enumerate `/dev/dri/card*` and `/dev/input/event*` at runtime.
+3. Read panel mode from DRM: width, height, refresh, connector,
+   and plane.
+4. Software rendering. No GPU or EGL dependency.
+5. Double buffering and page flip where DRM allows it.
+6. Read touch through evdev, with calibration and axis handling
+   matching the MPC touchscreen.
+7. Restore MPC cleanly on exit, crash, hang, and watchdog restore.
+   No stranded black screen.
+8. The consolidated hardware test checks touch accuracy, scroll,
+   keyboard entry, exit restore, and MPC screen after restore.
+9. If the DRM/KMS route fails on the exact unit, report error
+   evidence for Kramer's decision. No silent framework switch.
+
+Debug:
+
+- Main UI is the LVGL full-screen takeover UI.
+- Secondary debug is built-in SSH.
+- SSH debug is key-only safe.
+- No password-auth assumption.
+- No credentials or tokens in logs or repository.
+
 ## All browsing sources included
 
 - Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
 - Every listed source is included in the consolidated build. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
 - Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested. The app never asks for an account password where official sign-in exists.
-- Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, revoke/sign-out, and account switching are explicit. Saved profiles show only safe labels.
+- Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, account switching is explicit. Saved profiles show only safe labels.
 - Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
 - Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.
-- If a provider API, licence, account approval, or platform route blocks a source, Gemini reports proven, documented, unknown, and blocked evidence for that source. A blocked source is never silently dropped or claimed working.
+- If a provider API, licence, account approval, or platform route stops a source working, Gemini reports error evidence for Kramer's decision. A source with an error is never silently dropped or claimed working.

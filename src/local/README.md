@@ -11,6 +11,6 @@ Local storage backend behind `RemoteSource`.
 - Handle drive removal/unmount, permissions/read-only media,
   hidden/system folders, large folders, Unicode/long names,
   case clashes, and symlinks safely (no follow outside root,
-  loops, broken links, `..` escape blocked).
+  loops, broken links, `..` escape stopped by an error).
 - Opaque source nodes only; raw filesystem paths do not leak to
   UI, preview, inspection, import, cache, or kit builder.
