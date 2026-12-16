@@ -85,12 +85,9 @@ Nothing is claimed working until the consolidated test run proves it.
      expected screen, sound, and file results, pass, fail, and
      unknown outcomes, and how to stop and remove CrateBridge.
 
-## Designed-for, not implemented in this build
+## All sources implemented in this build
 
-AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index,
-S3-compatible storage stay behind the
-`RemoteSource` design. Do not implement them in the consolidated
-build unless Kramer separately says include that source.
+AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage are implemented behind `RemoteSource`, together with local storage and SMB. None may be omitted or deferred; blockers require proven/documented/unknown/blocked evidence.
 
 Google Drive design notes stay in [Protocols](PROTOCOLS.md):
 OAuth device or companion flow, least-privilege read-only scope,
@@ -168,3 +165,13 @@ Local storage work inside the same consolidated build:
    folder paging/indexing, symlink loop/escape, path canonicalisation.
 5. Same LVGL browse/search/preview/inspect/import/cache/kit flow as
    SMB, including kit samples sourced from local drives.
+
+## All browsing sources included
+
+- Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
+- None is optional, designed-for only, or deferred. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
+- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested first. The app never asks for an account password where official sign-in exists.
+- Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, revoke/sign-out, and account switching are explicit. Saved profiles show only safe labels.
+- Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
+- Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.
+- If a provider API, licence, account approval, or platform route blocks a source, Gemini reports proven, documented, unknown, and blocked evidence for that source. A blocked source is never silently dropped, renamed optional, or claimed working.

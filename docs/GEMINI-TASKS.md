@@ -57,8 +57,7 @@ patch, with deviation and unknown list.
 - Web UI optional debug or admin only, if trivial. Not main UI.
 - No plugin touchscreen UI.
 - No native drive mount claims.
-- AFP and extra cloud sources are designed-for only. Do not
-  implement them unless Kramer separately says include that source.
+- AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage are included. Never omit or defer a listed source; report blockers with evidence.
 - Tests are required across the whole scope.
 - One review branch for the consolidated build.
 - Branch or patch must list tests run, deviations, and unknowns.
@@ -70,9 +69,7 @@ patch, with deviation and unknown list.
    [Official SDK](OFFICIAL-SDK.md) and current official SDK docs.
 2. `RemoteSource` core, registry, capabilities, auth states,
    errors, profiles, fake second source.
-3. SMB2/3 client and local storage source (internal, SD,
-   USB/external, NVMe if present), browse, search, saved SMB
-   profiles, clear errors, same preview/import/kit flow.
+3. Every source backend: local internal/SD/USB/external/NVMe-if-present, SMB2/3, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, S3-compatible storage; browse, search, safe auth/profiles, clear errors, same preview/import/cache/kit flow.
 4. Audio preview, waveform, cache, network-drop handling.
 5. MPC file inspection and missing-dependency report.
 6. Import and copy queue with progress, retry, clash handling.
@@ -98,5 +95,14 @@ Local storage is required in the consolidated build, first-class
 with SMB. Implement it behind `RemoteSource`, read-only by default,
 explicit copy destinations, no delete/move, and safe handling of
 drive removal/unmount, permissions, hidden/system folders, large
-folders, and symlinks. Do not treat local folder/USB as designed-for
-only.
+folders, and symlinks.
+
+## All browsing sources included
+
+- Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
+- None is optional, designed-for only, or deferred. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
+- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested first. The app never asks for an account password where official sign-in exists.
+- Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, revoke/sign-out, and account switching are explicit. Saved profiles show only safe labels.
+- Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
+- Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.
+- If a provider API, licence, account approval, or platform route blocks a source, Gemini reports proven, documented, unknown, and blocked evidence for that source. A blocked source is never silently dropped, renamed optional, or claimed working.

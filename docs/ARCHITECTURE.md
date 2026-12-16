@@ -3,10 +3,7 @@
 ## Principle
 
 One browsing, preview, inspection, import, and kit-builder model.
-SMB and local storage in the consolidated build. AFP, Google
-Drive, and other
-sources are designed-for behind
-the same interface. No feature above the interface may depend on
+Local storage, SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage are all included in the consolidated build behind the same interface. No feature above the interface may depend on
 SMB-specific types, paths, errors, or auth.
 
 ## Modules
@@ -28,7 +25,7 @@ RemoteSource
   connect(profile) -> session
   list(node) -> entries
   stat(node) -> metadata
-  search(query, scope) -> entries        (optional capability)
+  search(query, scope) -> entries        (server search or local-index fallback)
   read_range(node, offset, length) -> bytes
   download(node, destination, progress) -> result
   disconnect()
@@ -44,8 +41,7 @@ Rules:
 - Range reads are required for preview and inspection. A source
   without range-read must declare it, and preview falls back to cache
   download or is disabled with a plain message.
-- Search is optional. Sources without search use folder browsing and
-  local index search only.
+- Search is included for every source: provider/server search where available, otherwise bounded local index/cache search with limits declared.
 - Write is optional and off by default. Consolidated build is read, preview,
   and copy-to-local only.
 - Errors are typed: unreachable, auth, expired sign-in, not found,
@@ -71,16 +67,15 @@ Rules:
 - Share listing when supported.
 - Manual host entry always available.
 
-### AFP backend, designed-for only
+### AFP backend, required
 
 - Same `RemoteSource` interface.
-- Added only after decision and licence check.
+- Licence/API evidence recorded; blockers reported, never silently dropped.
 - No AFP-specific UI unless a real difference needs it.
 
-### Future source backends, designed-for only
+### Account and network source backends, required
 
-Candidate sources, each behind `RemoteSource` and each needing its own
-decision before coding:
+Included sources, each behind `RemoteSource`:
 
 1. Google Drive.
 2. Dropbox.
@@ -262,3 +257,13 @@ still be proven on hardware.
 - Symlinks not followed outside selected root by default; loop,
   broken, and escaping links labelled; canonical path checks block
   `..` escape.
+
+## All browsing sources included
+
+- Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
+- None is optional, designed-for only, or deferred. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
+- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested first. The app never asks for an account password where official sign-in exists.
+- Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, revoke/sign-out, and account switching are explicit. Saved profiles show only safe labels.
+- Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
+- Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.
+- If a provider API, licence, account approval, or platform route blocks a source, Gemini reports proven, documented, unknown, and blocked evidence for that source. A blocked source is never silently dropped, renamed optional, or claimed working.

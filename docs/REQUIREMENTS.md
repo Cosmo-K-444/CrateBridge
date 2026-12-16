@@ -5,18 +5,11 @@
 CrateBridge is a userspace sound-file source client for MPC standalone
 units.
 
-It lets the user browse SMB shares and local MPC storage (internal,
-SD, USB/external drives, NVMe if fitted/present), preview audio,
-inspect MPC
-files, and copy selected material to local MPC storage, from a
-full-screen takeover UI on the MPC touchscreen. The design must
-leave room for other sources later, such as Google Drive, without
-rewriting browse, preview, inspection, import, or kit building.
+It lets the user browse local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage, preview audio, inspect MPC files, and copy selected material to local MPC storage, from a full-screen takeover UI on the MPC touchscreen.
 
 ## Users
 
-- MPC standalone owner with samples on a NAS, computer share, or later
-  another supported source such as cloud storage.
+- MPC standalone owner with samples on local drives, NAS/computer shares, account/cloud storage, or another included source.
 - Large library user, including libraries over 250 GB.
 - User who wants to audition before copying.
 - User who wants to check a project or program before import.
@@ -25,8 +18,7 @@ rewriting browse, preview, inspection, import, or kit building.
 
 ### Sources and connection
 
-1. SMB and local storage are first-class sources. Add a server by hostname or IP address,
-   share name, username, and password.
+1. All sources are included: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage. Add each with its safe host/account/sign-in flow.
 2. Support guest access only when the server allows it.
 3. Test connection before saving.
 4. Save multiple source profiles.
@@ -167,22 +159,13 @@ rewriting browse, preview, inspection, import, or kit building.
     selected root, handle long names, Unicode, case sensitivity,
     reserved names, and duplicate names differing only by case.
 
-### Designed-for sources, not in consolidated build
+### All included sources
 
-1. AFP is designed-for only, not implemented in the consolidated
-   build unless Kramer separately says include it.
-2. Google Drive is designed-for only, not implemented in the
-   consolidated build unless Kramer separately says include it.
-3. Other candidate sources: Dropbox, OneDrive, WebDAV, SFTP, HTTP
-   index, and S3-compatible storage.
-4. Each source starts only after a written decision.
-5. Each source must fit the same browsing, preview, inspection, import,
-   and kit-builder model through the common abstraction.
-6. Licence, account, quota, privacy, and maintenance risks must be
-   recorded first.
-7. Order of Google Drive against AFP is an open decision.
+1. AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage are implemented in the consolidated build, together with local storage and SMB.
+2. Each fits the same browsing, preview, inspection, import, cache, and kit-builder model through `RemoteSource`.
+3. Licence, account approval, quota, privacy, rate-limit, and maintenance evidence is recorded per source. A blocker is reported as proven/documented/unknown/blocked, never silently dropped.
 
-### Optional Google Drive
+### Google Drive
 
 1. Sign-in uses OAuth device flow or companion sign-in. No password is
    typed into or stored by the app.
@@ -203,9 +186,7 @@ rewriting browse, preview, inspection, import, or kit building.
 - Safe handling of network drops and server sleep.
 - No plain-text password storage.
 - No credential material in logs, crash reports, or screenshots.
-- SMB works on home LAN first. Cloud sources, if added, use their
-  official account sign-in and API rules; exposing the MPC itself to
-  the public internet is out of scope.
+- LAN sources work on home LAN. Account/cloud sources use official sign-in and API rules; exposing the MPC itself to the public internet is out of scope.
 - Clear unknown labels where platform behaviour is not proven.
 
 ## User stories
@@ -216,8 +197,7 @@ rewriting browse, preview, inspection, import, or kit building.
 4. As a user, I copy a chosen kit folder to local storage.
 5. As a user, I see exactly which referenced files are missing.
 6. As a user, I reconnect after NAS sleep without retyping everything.
-7. As a user, I later add Google Drive and preview samples there with
-   the same browse and preview flow as SMB.
+7. As a user, I sign in to Google Drive, Dropbox, or OneDrive and preview samples there with the same browse and preview flow as every other source.
 
 ## Acceptance criteria
 
@@ -243,3 +223,13 @@ Local storage acceptance:
 - Drive removal, permission denial, hidden/system folders, large
   folders, symlink loop/escape, and same-drive copy clash are
   handled without data loss or false success.
+
+## All browsing sources included
+
+- Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
+- None is optional, designed-for only, or deferred. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
+- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested first. The app never asks for an account password where official sign-in exists.
+- Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, revoke/sign-out, and account switching are explicit. Saved profiles show only safe labels.
+- Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
+- Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.
+- If a provider API, licence, account approval, or platform route blocks a source, Gemini reports proven, documented, unknown, and blocked evidence for that source. A blocked source is never silently dropped, renamed optional, or claimed working.
