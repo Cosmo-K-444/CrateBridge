@@ -21,13 +21,14 @@
 - The app browses, previews, inspects, and copies.
 - It must not assume the share appears as a native MPC drive.
 
-### D3. SMB first, other sources optional
+### D3. SMB in consolidated build, other sources designed-for
 
 - Status: closed.
-- SMB2/3 is the required first source.
+- SMB2/3 is implemented in the one consolidated build.
 - AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index,
-  local folder or USB, and S3-compatible storage are optional later
-  sources. Each needs its own approval.
+  local folder or USB, and S3-compatible storage are designed-for
+  behind `RemoteSource`, not implemented unless Kramer separately
+  says include that source.
 - Preview, inspection, import, and kit building depend only on the
   `RemoteSource` abstraction, never on SMB-specific types.
 
@@ -41,20 +42,19 @@
 ### D5. Language and runtime
 
 - Status: open.
-- Decide after platform spike and SMB library evaluation.
+- Gemini proposes in parse-check, from SMB library and launcher
+  evidence. Kramer confirms before coding.
 
 ### D6. UI shell route
 
-- Status: open, with recommended first route.
+- Status: closed for consolidated build, hardware proof still needed.
 - Official SDK facts: [Official SDK](OFFICIAL-SDK.md).
 - MPC 3.11 launcher is headless while MPC runs. It cannot show the
   browser on the MPC screen by itself.
-- Recommended first: launcher-started headless service plus web or
-  companion UI.
-- Evaluate app-like plugin for on-device touchscreen UI as a spike.
-- Full-screen takeover only as a later spike, with save-work warning
-  and proven MPC restore.
-- Final decision from hardware proof, not preference alone.
+- Consolidated build route: launcher-started headless service plus
+  web UI.
+- No app-like plugin UI and no full-screen takeover in this build.
+- Do not stop the MPC app or its services.
 
 ### D7. SMB library
 
@@ -65,13 +65,14 @@
 ### D8. AFP in or out
 
 - Status: open.
-- Decide after SMB works and AFP need is re-checked.
+- Designed-for only in consolidated build. Decide separately if
+  Kramer later says include AFP.
 
 ### D11. Extra source order
 
 - Status: open.
-- Decide whether Google Drive, AFP, or another source comes first
-  after SMB core.
+- Designed-for only in consolidated build. Decide separately if
+  Kramer later says include an extra source.
 - Google Drive needs OAuth flow, scope, token storage, shared-drive,
   shortcut, quota, and rate-limit design before coding.
 
@@ -87,3 +88,16 @@
 - Status: open.
 - Preview route must be proven on hardware.
 - Fallback is cache download plus local handoff, if available.
+
+### D12. One consolidated build, no small phases
+
+- Status: closed.
+- Kramer: no small phases, waste of time and tokens.
+- Gemini does launcher service, `RemoteSource` core, SMB client,
+  browse and search, preview, inspection, import and cache, web UI,
+  kit builder, tests, packaging, and docs in one pass.
+- Internal milestones are work order only, not separate approvals,
+  builds, installs, or hardware test rounds.
+- Parse-check first, wait Kramer confirmation, then whole scope.
+- Muse builds, packages, and tests once consolidated.
+- One consolidated hardware test plan and one hardware test run.

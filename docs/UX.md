@@ -10,8 +10,10 @@
   visible in the web UI.
 - Second launcher start behaviour must be plain: already running,
   restarted, or stopped, never silent confusion.
-- On-device touchscreen UI needs the plugin route, if limits allow.
-- Full-screen takeover, if ever built, must warn about unsaved work
+- Consolidated build UI is web UI. No plugin touchscreen UI in
+  this build.
+- No full-screen takeover in consolidated build. Any future
+  takeover must warn about unsaved work
   before stopping MPC and must show how to return.
 
 ## Main screens

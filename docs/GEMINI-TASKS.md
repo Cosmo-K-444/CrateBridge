@@ -1,21 +1,33 @@
 # Gemini tasks
 
 Gemini does the coding. Muse provides plan, requirements, review,
-build, packaging, and hardware test coordination.
+then builds, packages, and tests once consolidated.
+
+## No small phases
+
+One consolidated Gemini build scope in one pass. Do not split core
+SMB, preview, inspection, import, web UI, or kit builder into
+separate phases, approvals, builds, or hardware test rounds.
+
+Internal milestones are work order inside the same build only.
 
 ## First step: parse-check
 
 Before coding, Gemini restates in plain English:
 
-1. Scope.
+1. Whole consolidated scope.
 2. Exclusions.
-3. Open decisions.
+3. Open decisions and proposed defaults.
 4. Deliverables.
-5. Hardware unknowns.
+5. Hardware unknowns and fallbacks.
+6. Exact files planned.
+7. Tests planned.
 
-Wait for confirmation before implementation.
+Wait for Kramer confirmation before implementation. After
+confirmation, Gemini does the whole scope and returns one branch or
+patch, with deviation and unknown list.
 
-## Rules for every task
+## Rules
 
 - No guessing platform behaviour.
 - Label unknown behaviour as unknown.
@@ -28,79 +40,37 @@ Wait for confirmation before implementation.
 - Preview, inspection, import, and kit-builder code must not import
   SMB-specific types. Use `RemoteSource` and capability flags only.
 - No copyrighted samples or private projects as fixtures.
-- Tests are required for each task packet.
-- Small branch per task packet.
-- Pull request or patch must list tests run and unknowns left.
+- No full-screen takeover. Do not stop the MPC app or its services.
+- No native drive mount claims.
+- AFP and extra cloud sources are designed-for only. Do not
+  implement them unless Kramer separately says include that source.
+- Tests are required across the whole scope.
+- One review branch for the consolidated build.
+- Branch or patch must list tests run, deviations, and unknowns.
 
-## Task packets, in order
+## Consolidated build scope
 
-### Task 1: platform spike
+1. Launcher service and packaging, following
+   [Official SDK](OFFICIAL-SDK.md) and current official SDK docs.
+2. `RemoteSource` core, registry, capabilities, auth states,
+   errors, profiles, fake second source.
+3. SMB2/3 client, browse, search, saved profiles, clear errors.
+4. Audio preview, waveform, cache, network-drop handling.
+5. MPC file inspection and missing-dependency report.
+6. Import and copy queue with progress, retry, clash handling.
+7. Web UI for sources, browse, search, preview, inspection,
+   import, kit builder, settings, health, and errors.
+8. Kit builder: pad assignment, mute/choke groups, audition,
+   `.xpm` save with copied samples.
+9. Tests, docs, decision updates, install and removal instructions.
+10. One consolidated hardware test plan for MPC One G2.
 
-- Read [Official SDK](OFFICIAL-SDK.md) and current SDK launcher docs.
-- Build minimal launcher folder with `launcher.json`, optional 70x70
-  `button.png`, and POSIX `sh` entry script.
-- Prove mode-menu listing, rescan without restart, service start,
-  logging, read-only-drive log fallback, single-instance guard,
-  stop path, and silent-crash detection.
-- Prove network, storage write, web UI reachability, and audio
-  output, or report limits plainly.
-- Spike app-like plugin limits separately. Do not mix plugin and
-  launcher assumptions.
-- No full-screen takeover in this task.
-- Deliverable: spike report and decision updates.
+## Deliverables
 
-### Task 2: SMB library evaluation
-
-- Compare candidate libraries.
-- Record licence, dialect, auth, signing, encryption, range reads,
-  ARM64 build, and maintenance.
-- Deliverable: recommendation with evidence.
-
-### Task 3: RemoteSource core
-
-- Implement interface, capability flags, auth states, source registry,
-  errors, profiles, and fake backend.
-- Add a fake second source with different capabilities, for example
-  search without write, to prove the abstraction.
-- Unit tests for nodes, capabilities, errors, and redaction.
-- Deliverable: core module and tests.
-
-### Task 4: SMB browse
-
-- Connect, list shares where possible, browse folders.
-- Manual host and share entry.
-- Deliverable: browse flow against real test share.
-
-### Task 5: audio preview
-
-- Streaming reader, decoders, player, waveform, cache.
-- Deliverable: preview on hardware with latency notes.
-
-### Task 6: MPC inspection
-
-- Readers for file types in [File types](FILE-TYPES.md).
-- Dependency resolution and missing report.
-- Deliverable: fixture-backed inspection reports.
-
-### Task 7: import queue
-
-- Destination picker, queue, progress, retry, clash handling.
-- Deliverable: copy tests including interruption.
-
-### Task 8: discovery and polish
-
-- mDNS and WS-Discovery evaluation.
-- Search index, saved servers, settings.
-- Deliverable: large-library test report.
-
-### Optional Task 9: extra source evaluation
-
-- Candidates: Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP
-  index, local folder or USB, S3-compatible storage, AFP.
-- Need, support, licence, auth, quota, and maintenance check first.
-- Google Drive packet must cover OAuth device or companion flow,
-  least-privilege read-only scope, shared drives, shortcuts,
-  Google-native exclusion, token refresh and revoke, quota and rate
-  limits.
-- Code only after written approval for that source.
-- Deliverable: go or no-go report before implementation.
+1. One branch name and commit SHA, or one patch if push fails.
+2. Diff summary by area.
+3. Test results.
+4. Deviation list: anything changed from these docs, and why.
+5. Unknown list: proven, documented-only, and unknown kept separate.
+6. Decision updates with reasons.
+7. One consolidated hardware test plan.

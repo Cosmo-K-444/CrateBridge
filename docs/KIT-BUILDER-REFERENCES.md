@@ -1,6 +1,6 @@
 # Kit-builder references
 
-Later-phase idea: build a drum kit program from samples browsed and
+Consolidated-build feature: build a drum kit program from samples browsed and
 previewed on a network drive, without leaving the MPC.
 
 This is research notes only. Gemini must verify each repository,
@@ -15,11 +15,12 @@ licence, and current status before copying any code or assets.
 5. Save a drum kit `.xpm` program.
 6. Copy samples into the program data folder, planned as
    `_[ProgramData]` beside the program, exact layout to verify.
-7. Optional later: expansion export.
+7. Expansion export only if it fits without weakening kit proof.
 
 Rules:
 
-- Kit building is later than SMB browse, preview, inspection, import.
+- Kit building is in the same consolidated build as SMB browse,
+  preview, inspection, and import. Internal order only.
 - Exact `.xpm` layout must be verified with fixture files and hardware.
 - Referenced sample paths must survive copying to local storage.
 - Missing or unsupported samples are reported, not hidden.
