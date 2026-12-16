@@ -1,6 +1,6 @@
 # Protocols and sources
 
-SMB is the first source. This document also records the boundary for
+SMB and local storage are first-class sources. This document also records the boundary for
 later sources so they can be added without redesign. Filename stays
 `PROTOCOLS.md` for link stability.
 
@@ -79,7 +79,6 @@ Candidate sources:
 4. WebDAV.
 5. SFTP.
 6. HTTP index.
-7. Local folder or USB.
 8. S3-compatible storage.
 
 ### Google Drive notes
@@ -109,3 +108,16 @@ Candidate sources:
   Exposing the MPC itself to the public internet is out of scope.
 - Account tokens get the same protection as passwords.
 - Server identity changes should be surfaced to the user.
+
+## Local storage, required
+
+- Internal storage, SD card, USB/external drives, NVMe if
+  fitted/present, behind the same `RemoteSource` interface.
+- Read-only browse/search/preview/inspect by default; writes only
+  via explicit import/copy destination or kit save.
+- No delete/move/rename/overwrite-in-place in this build.
+- Handle removal/unmount, permissions/read-only media, hidden and
+  system folders, large folders, Unicode/long names, case clashes,
+  and symlinks (no follow outside root, loops, broken links).
+- Local source is not a network protocol and needs no credentials;
+  do not expose raw filesystem paths to UI/preview/kit layers.

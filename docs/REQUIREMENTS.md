@@ -5,7 +5,9 @@
 CrateBridge is a userspace sound-file source client for MPC standalone
 units.
 
-It lets the user browse an SMB share first, preview audio, inspect MPC
+It lets the user browse SMB shares and local MPC storage (internal,
+SD, USB/external drives, NVMe if fitted/present), preview audio,
+inspect MPC
 files, and copy selected material to local MPC storage, from a
 full-screen takeover UI on the MPC touchscreen. The design must
 leave room for other sources later, such as Google Drive, without
@@ -23,7 +25,7 @@ rewriting browse, preview, inspection, import, or kit building.
 
 ### Sources and connection
 
-1. SMB is the first source. Add a server by hostname or IP address,
+1. SMB and local storage are first-class sources. Add a server by hostname or IP address,
    share name, username, and password.
 2. Support guest access only when the server allows it.
 3. Test connection before saving.
@@ -74,7 +76,8 @@ rewriting browse, preview, inspection, import, or kit building.
 ### Import and copy
 
 1. Copy one file, several files, or a folder.
-2. Choose destination on internal, SD, or USB storage.
+2. Choose explicit destination on internal, SD, USB/external,
+   or NVMe storage if present. Show source and destination.
 3. Show queue, progress, speed, and remaining files.
 4. Handle name clashes with skip, replace, or rename choices.
 5. Retry failed files without restarting the whole queue.
@@ -120,6 +123,50 @@ rewriting browse, preview, inspection, import, or kit building.
    Normal use never needs another device.
 9. No plugin touchscreen UI.
 
+### Local storage source, required
+
+1. Local storage is a first-class source in the consolidated build,
+   equal to SMB, not a later extra.
+2. Browse MPC internal storage, SD card, USB/external drives, and
+   NVMe if fitted and present. Absent drives are shown as absent or
+   omitted plainly, never as empty working drives.
+3. Same LVGL full-screen UI and same browse, search, sort, filter,
+   preview, MPC inspection, import/copy, cache, and kit-builder flow
+   as SMB.
+4. Local backend implements the same `RemoteSource` abstraction
+   (local source behind the common interface). UI, preview,
+   inspection, import, cache, and kit builder must not depend on
+   local filesystem paths or SMB types.
+5. Read-only browsing and preview by default. Browsing, searching,
+   previewing, inspecting, and kit audition must not modify source
+   files, timestamps where avoidable, or folder contents.
+6. Import/copy destinations are explicit: user picks destination
+   drive and folder, sees source and destination, clash handling,
+   and progress. Copying within same drive, between local drives,
+   and SMB-to-local/local-to-local all use the same queue rules.
+7. No delete, move, rename, overwrite-in-place, or cleanup of local
+   files in this build unless a separate explicit feature is later
+   approved. Import never deletes the source.
+8. Handle drive removal, unmount, sleep, and reinsertion during
+   browse, preview, search, import, and kit building: stop safely,
+   mark source unavailable, keep partial-copy state honest, offer
+   retry/resume only when safe, never claim success.
+9. Handle permissions and read-only drives: unreadable folders/files
+   show a clear reason, are skipped in search with a count, and do
+   not crash browsing.
+10. Hidden and system folders: hidden by default, with an explicit
+    show-hidden setting. System/reserved folders are labelled and
+    protected from import destination mistakes where identifiable.
+11. Large folders and libraries: incremental/paged listing, search
+    index/cache with invalidation, cancelable scan, progress, no UI
+    freeze, bounded memory.
+12. Symlinks: do not follow by default outside the selected drive
+    root; detect loops, broken links, and links escaping the root,
+    label them, and require explicit setting before following.
+13. Path safety: canonicalise paths, prevent `..` escape from the
+    selected root, handle long names, Unicode, case sensitivity,
+    reserved names, and duplicate names differing only by case.
+
 ### Designed-for sources, not in consolidated build
 
 1. AFP is designed-for only, not implemented in the consolidated
@@ -127,7 +174,7 @@ rewriting browse, preview, inspection, import, or kit building.
 2. Google Drive is designed-for only, not implemented in the
    consolidated build unless Kramer separately says include it.
 3. Other candidate sources: Dropbox, OneDrive, WebDAV, SFTP, HTTP
-   index, local folder or USB, and S3-compatible storage.
+   index, and S3-compatible storage.
 4. Each source starts only after a written decision.
 5. Each source must fit the same browsing, preview, inspection, import,
    and kit-builder model through the common abstraction.
@@ -187,3 +234,12 @@ rewriting browse, preview, inspection, import, or kit building.
 - Save-work warning, takeover, clean exit, crash restore, and hang
   watchdog restore all pass on MPC hardware with no black screen.
 - Hardware limits are documented from tests, not guessed.
+
+Local storage acceptance:
+
+- Internal, SD, USB/external, and NVMe-if-present appear in source
+  picker with present/absent/read-only state.
+- Browse/search/preview/inspect/import/kit flow matches SMB.
+- Drive removal, permission denial, hidden/system folders, large
+  folders, symlink loop/escape, and same-drive copy clash are
+  handled without data loss or false success.

@@ -64,3 +64,10 @@ Rules:
 - Expansion inspection is not installation.
 - Unknown fields stay unknown.
 - Damaged or newer-format files get a plain error.
+
+Local storage note: the same audio and MPC file-type detection,
+preview, referenced-sample resolution, missing-file reporting, and
+kit-builder rules apply to files on internal, SD, USB/external, and
+NVMe-if-present drives as to SMB files. Referenced paths resolve
+relative to the containing folder/drive first; escaping symlink or
+`..` resolution is blocked unless explicitly allowed by settings.

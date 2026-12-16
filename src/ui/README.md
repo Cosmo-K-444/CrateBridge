@@ -12,3 +12,5 @@ Full-screen takeover UI for the MPC touchscreen.
 
 See [Architecture](../../docs/ARCHITECTURE.md),
 [UX](../../docs/UX.md), and [Decisions](../../docs/DECISIONS.md) D6.
+
+Source picker and browse/search/preview/import/kit UI must treat local storage (internal, SD, USB/external, NVMe if present) first-class with SMB, read-only by default, explicit copy destinations, no delete/move UI.

@@ -107,7 +107,32 @@ Targets to verify on hardware, not promises:
 2. Crash and hang recovery through watchdog, no black screen.
 3. Browse real NAS from the MPC touchscreen.
 4. Preview audio through the verified output route.
-5. Import to internal, SD, and USB storage.
+5. Import/copy SMB-to-local and local-to-local to explicit
+   internal, SD, USB/external, and NVMe-if-present destinations.
 6. Exit to MPC and load imported files in normal MPC workflow.
 7. Recover from Wi-Fi drop, NAS sleep, and wrong password.
 8. Confirm no password or token appears in logs or screenshots.
+
+## Local storage tests
+
+1. Source picker: internal, SD, USB/external, NVMe if present;
+   absent drive state; read-only drive state; free space if known.
+2. Browse/search/sort/filter/preview/inspect/kit-build from each
+   present local drive, same flow as SMB.
+3. Read-only proof: browse/search/preview/inspect/kit audition do
+   not modify source files; no delete/move/rename UI exists.
+4. Explicit destination: same-drive copy, cross-drive copy,
+   SMB-to-local, destination inside source folder, name clash,
+   case-only clash, insufficient space.
+5. Drive removal/unmount during browse, preview, search/index,
+   import, and kit save; reinsertion and retry; partial copy is
+   marked incomplete, never success.
+6. Permissions: unreadable folder/file, read-only media, skipped
+   search count, clear error, no crash.
+7. Hidden/system folders: hidden by default, show-hidden setting,
+   system folder labelling/destination protection.
+8. Large folder/library: paging, cancelable index/search, bounded
+   memory, UI responsive, cache invalidation after drive change.
+9. Symlinks: internal link, escaping link, loop, broken link;
+   default no-follow outside root; path `..` escape blocked.
+10. Unicode, long names, duplicate names, deep nesting.

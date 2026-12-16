@@ -35,3 +35,5 @@ Rules:
 - Crash is silent in MPC. Watchdog restore, status file, logs, and
   next-start health display must make failure visible.
 - No credentials or tokens in logs, status, or package files.
+
+Package must not assume a fixed local drive letter/path. Discover internal, SD, USB/external, and NVMe-if-present at runtime; handle absent/read-only/unmounted drives and log fallback without writing to a removed drive.

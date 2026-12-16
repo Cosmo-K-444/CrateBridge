@@ -16,3 +16,5 @@ See [Official SDK](../../docs/OFFICIAL-SDK.md) and
 UI framework: LVGL, chosen. Platform work verifies LVGL display and
 input backends. No silent framework switch; failure is reported as
 unknown or blocked with evidence.
+
+Platform layer reports local drives (internal, SD, USB/external, NVMe if fitted/present), present/absent/read-only/unmounted state, removal events where available, free space, and safe path canonicalisation. Unknown drive routes stay unknown.

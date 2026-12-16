@@ -21,12 +21,15 @@
 - The app browses, previews, inspects, and copies.
 - It must not assume the share appears as a native MPC drive.
 
-### D3. SMB in consolidated build, other sources designed-for
+### D3. SMB and local storage in consolidated build, other sources designed-for
 
 - Status: closed.
-- SMB2/3 is implemented in the one consolidated build.
+- SMB2/3 and local storage (internal, SD, USB/external, NVMe if
+  fitted/present) are implemented in the one consolidated build.
+- Local browsing/preview is read-only by default; import/copy
+  destinations are explicit; no delete/move in this build.
 - AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index,
-  local folder or USB, and S3-compatible storage are designed-for
+  S3-compatible storage are designed-for
   behind `RemoteSource`, not implemented unless Kramer separately
   says include that source.
 - Preview, inspection, import, and kit building depend only on the
@@ -120,3 +123,13 @@
 - Parse-check first, wait Kramer confirmation, then whole scope.
 - Muse builds, packages, and tests once consolidated.
 - One consolidated hardware test plan and one hardware test run.
+
+### D13. Local storage first-class source
+
+- Decided: include local storage browsing in consolidated build.
+- Drives: internal, SD, USB/external, NVMe if fitted/present.
+- Same LVGL UI and browse/search/preview/import/cache/kit flow as SMB.
+- Behind `RemoteSource`; read-only by default; explicit destinations;
+  no delete/move/rename unless separately approved later.
+- Removal/unmount, permissions, hidden/system folders, large
+  folders, and symlinks must be handled safely and honestly.

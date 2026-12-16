@@ -101,3 +101,23 @@
 Framework: LVGL, chosen. No planned fallback and no silent framework
 switch. If LVGL display or input backend cannot work, report evidence
 as unknown or blocked.
+
+## Local storage UX
+
+- Source picker lists Internal, SD Card, USB/External drives, and
+  NVMe if fitted/present, each with present, absent, read-only, or
+  unavailable state and free space when known.
+- Same browse/search/preview/inspect/import/kit screens as SMB.
+  Source badge stays visible so local vs SMB is never ambiguous.
+- Read-only by default: no delete/move/rename buttons in this build.
+- Import/copy always shows source, destination drive/folder, clash
+  choice, and progress. Same-drive copy warns if destination is
+  inside source folder.
+- Drive removed/unmounted: clear banner, operations stop safely,
+  partial copy marked incomplete, retry offered after reinsertion.
+- Hidden/system folders hidden by default; show-hidden is explicit
+  setting; system folders labelled.
+- Large folders load incrementally with progress and cancel; search
+  shows indexing/skipped-unreadable counts.
+- Symlinks labelled; escaping/loop/broken links not followed by
+  default, with reason shown.

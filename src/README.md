@@ -15,3 +15,6 @@ Scaffold only. No implementation yet.
 - `platform/` — shell route, storage, audio output, credential store.
 
 Core must not depend on UI shell or protocol backend details.
+
+- `local/` — local storage backend (internal, SD, USB/external,
+  NVMe if present) behind `RemoteSource`, read-only by default.
