@@ -18,11 +18,12 @@
 - Anything not yet decided by Kramer is marked
   "decision needed from Kramer" in the parse-check. Gemini asks;
   Gemini does not decide it alone.
-- Current decision-needed items: source write/delete/move/rename
-  behaviour, and whether a secondary debug/admin web surface is
-  included. The main UI is the LVGL takeover UI either way.
-  Browsing and preview must not modify source files while that
-  decision is pending.
+- Current decision-needed item: whether a secondary debug/admin web
+  surface is included. The main UI is the LVGL takeover UI either way.
+- Decided by Kramer: every source is read-only. No delete, move,
+  rename, or overwrite-in-place. Browsing and preview must not modify
+  source files. Explicit copy/import to a chosen local destination is
+  included; it must not mutate the source.
 
 ## Closed decisions
 
@@ -49,8 +50,9 @@
 
 - Status: closed.
 - Every source is implemented in the one consolidated build: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
-- Local browsing/preview is read-only by default; import/copy
-  destinations are explicit; delete/move/rename is decision needed from Kramer.
+- Every source is read-only, decided by Kramer: no delete, move,
+  rename, or overwrite-in-place. Import/copy destinations are explicit
+  and copy/import must not mutate the source.
 - Every listed source is included in the consolidated build. Provider/API/licence/platform blockers are reported with proven/documented/unknown/blocked evidence, never silently dropped.
 - Preview, inspection, import, and kit building depend only on the
   `RemoteSource` abstraction, never on SMB-specific types.
@@ -145,10 +147,21 @@
 - Decided: include local storage browsing in consolidated build.
 - Drives: internal, SD, USB/external, NVMe if fitted/present.
 - Same LVGL UI and browse/search/preview/import/cache/kit flow as SMB.
-- Behind `RemoteSource`; read-only by default; explicit destinations;
-  delete/move/rename is decision needed from Kramer.
+- Behind `RemoteSource`; read-only, decided by Kramer: no delete,
+  move, rename, or overwrite-in-place. Explicit copy/import
+  destinations; copy/import must not mutate the source.
 - Removal/unmount, permissions, hidden/system folders, large
   folders, and symlinks must be handled safely and honestly.
+
+### D14. Every source is read-only
+
+- Status: closed, decided by Kramer.
+- No delete, move, rename, overwrite-in-place, cleanup, or other
+  source mutation for any source.
+- Explicit copy/import to a chosen local destination is included.
+  Copy/import creates new destination files and must not mutate the
+  source. Name clashes use skip, or rename the incoming copy; never
+  overwrite an existing file.
 
 ## All browsing sources included
 

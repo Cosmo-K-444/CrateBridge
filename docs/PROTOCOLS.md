@@ -80,8 +80,7 @@ Source auth and behaviour:
   or stores the account password.
 - API use: file listing and metadata for browse and search; file
   download with range requests for preview and inspection.
-- Scope: least privilege, read-only. Write scope only with a
-  separate decision.
+- Scope: least privilege, read-only. No write scope.
 - Shared drives: list and browse when the account permits.
 - Shortcuts: resolve to target metadata, or label unresolved.
 - Google-native files: excluded from audio and MPC preview/import.
@@ -106,8 +105,8 @@ Source auth and behaviour:
 
 - Internal storage, SD card, USB/external drives, NVMe if
   fitted/present, behind the same `RemoteSource` interface.
-- Read-only browse/search/preview/inspect by default; writes only
-  via explicit import/copy destination or kit save.
+- Read-only browse/search/preview/inspect for every source; writes
+  only as new files via explicit import/copy destination or kit save.
 - No delete/move/rename/overwrite-in-place in this build.
 - Handle removal/unmount, permissions/read-only media, hidden and
   system folders, large folders, Unicode/long names, case clashes,

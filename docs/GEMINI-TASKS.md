@@ -21,11 +21,12 @@ then builds, packages, and tests once consolidated.
 - Anything not yet decided by Kramer is marked
   "decision needed from Kramer" in the parse-check. Gemini asks;
   Gemini does not decide it alone.
-- Current decision-needed items: source write/delete/move/rename
-  behaviour, and whether a secondary debug/admin web surface is
-  included. The main UI is the LVGL takeover UI either way.
-  Browsing and preview must not modify source files while that
-  decision is pending.
+- Current decision-needed item: whether a secondary debug/admin web
+  surface is included. The main UI is the LVGL takeover UI either way.
+- Decided by Kramer: every source is read-only. No delete, move,
+  rename, or overwrite-in-place. Browsing and preview must not modify
+  source files. Explicit copy/import to a chosen local destination is
+  included; it must not mutate the source.
 
 ## No small phases
 
@@ -118,8 +119,9 @@ patch, with deviation and unknown list.
 7. One consolidated hardware test plan.
 
 Local storage is required in the consolidated build, included equally
-with SMB. Implement it behind `RemoteSource`, read-only by default,
-explicit copy destinations, delete/move/rename decision needed from Kramer, and safe handling of
+with SMB. Implement it behind `RemoteSource`, read-only with no
+delete, move, rename, or overwrite-in-place, explicit copy/import
+destinations that do not mutate the source, and safe handling of
 drive removal/unmount, permissions, hidden/system folders, large
 folders, and symlinks.
 

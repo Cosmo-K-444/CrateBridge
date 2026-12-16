@@ -72,7 +72,7 @@
 - Queue list with per-file progress.
 - Overall progress.
 - Pause, cancel, and retry failed.
-- Clash choices before overwrite.
+- Clash choices: skip, or rename the incoming copy. Never overwrite an existing file.
 - Completion summary with failures listed.
 
 ## Source and credential entry
@@ -110,7 +110,7 @@ as unknown or blocked.
   unavailable state and free space when known.
 - Same browse/search/preview/inspect/import/kit screens as SMB.
   Source badge stays visible so local vs SMB is never ambiguous.
-- Read-only by default: no delete/move/rename buttons in this build.
+- Read-only for every source: no delete/move/rename/overwrite-in-place buttons.
 - Import/copy always shows source, destination drive/folder, clash
   choice, and progress. Same-drive copy warns if destination is
   inside source folder.

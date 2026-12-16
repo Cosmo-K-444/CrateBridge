@@ -25,11 +25,12 @@ It lets the user browse local storage (internal, SD, USB/external drives, NVMe i
 - Anything not yet decided by Kramer is marked
   "decision needed from Kramer" in the parse-check. Gemini asks;
   Gemini does not decide it alone.
-- Current decision-needed items: source write/delete/move/rename
-  behaviour, and whether a secondary debug/admin web surface is
-  included. The main UI is the LVGL takeover UI either way.
-  Browsing and preview must not modify source files while that
-  decision is pending.
+- Current decision-needed item: whether a secondary debug/admin web
+  surface is included. The main UI is the LVGL takeover UI either way.
+- Decided by Kramer: every source is read-only. No delete, move,
+  rename, or overwrite-in-place. Browsing and preview must not modify
+  source files. Explicit copy/import to a chosen local destination is
+  included; it must not mutate the source.
 
 ## Users
 
@@ -50,7 +51,7 @@ It lets the user browse local storage (internal, SD, USB/external drives, NVMe i
    expired account sign-in.
 6. Never log passwords, tokens, or full credential material.
 7. Every source declares its capabilities before use: browse,
-   range-read, search, write, offline cache, and account auth.
+   range-read, search, offline cache, and account auth.
 8. UI hides or disables actions the selected source cannot do.
 9. Preview, inspection, import, and kit building use only the common
    source abstraction. They must not depend on SMB types.
@@ -95,7 +96,7 @@ It lets the user browse local storage (internal, SD, USB/external drives, NVMe i
 2. Choose explicit destination on internal, SD, USB/external,
    or NVMe storage if present. Show source and destination.
 3. Show queue, progress, speed, and remaining files.
-4. Handle name clashes with skip, replace, or rename choices.
+4. Handle name clashes with skip, or rename-the-incoming-copy choices. Never overwrite an existing file.
 5. Retry failed files without restarting the whole queue.
 6. Verify copied size, and checksum when practical.
 7. Keep partial files clearly marked or remove them on failure.
@@ -153,17 +154,17 @@ It lets the user browse local storage (internal, SD, USB/external drives, NVMe i
    (local source behind the common interface). UI, preview,
    inspection, import, cache, and kit builder must not depend on
    local filesystem paths or SMB types.
-5. Read-only browsing and preview by default. Browsing, searching,
+5. Read-only browsing and preview for every source. Browsing, searching,
    previewing, inspecting, and kit audition must not modify source
    files, timestamps where avoidable, or folder contents.
 6. Import/copy destinations are explicit: user picks destination
    drive and folder, sees source and destination, clash handling,
    and progress. Copying within same drive, between local drives,
    and SMB-to-local/local-to-local all use the same queue rules.
-7. Delete, move, rename, overwrite-in-place, and cleanup behaviour
-   is decision needed from Kramer. Until Kramer decides, browsing
-   and preview do not modify source files, and import never deletes
-   the source.
+7. Decided by Kramer: every source is read-only. No delete, move,
+   rename, overwrite-in-place, cleanup, or other source mutation.
+   Browsing and preview do not modify source files, and import never
+   deletes or changes the source.
 8. Handle drive removal, unmount, sleep, and reinsertion during
    browse, preview, search, import, and kit building: stop safely,
    mark source unavailable, keep partial-copy state honest, offer
