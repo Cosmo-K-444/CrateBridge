@@ -47,7 +47,8 @@ patch, with deviation and unknown list.
   the documented route. Clean exit restores MPC. Supervisor or
   watchdog restores MPC after crash or hang. No stranded black
   screen.
-- LVGL first choice; Dear ImGui plus SDL fallback. Verify licence,
+- LVGL is the chosen framework. No planned fallback and no silent
+  framework switch. Verify licence,
   aarch64 static packaging, display backend, and input backend
   before coding the UI. Report proven, documented-only, unknown.
 - Verify display resolution, framebuffer or DRM/KMS, evdev touch,

@@ -199,10 +199,11 @@ Route:
 
 Framework:
 
-- First choice: LVGL. Embedded touch UI, lists, buttons, sliders,
-  keyboard, light runtime.
-- Fallback: Dear ImGui plus SDL, only if LVGL display or input
-  backend, licence, or aarch64 static packaging fails verification.
+- Chosen framework: LVGL. Embedded touch UI, lists, buttons,
+  sliders, keyboard, light runtime.
+- No planned framework fallback and no silent framework switch.
+  If LVGL display or input backend cannot work, stop and report
+  the evidence as unknown or blocked for Kramer's decision.
 - Gemini must verify licence, aarch64 static packaging, display
   backend, and input backend before coding the UI, and report
   proven, documented-only, and unknown separately.

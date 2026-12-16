@@ -97,3 +97,7 @@
 - Never show passwords or tokens in error text.
 - Quota and rate-limit errors say when to retry.
 - Network drop during preview stops cleanly and offers retry.
+
+Framework: LVGL, chosen. No planned fallback and no silent framework
+switch. If LVGL display or input backend cannot work, report evidence
+as unknown or blocked.

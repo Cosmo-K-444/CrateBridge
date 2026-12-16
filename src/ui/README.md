@@ -2,9 +2,10 @@
 
 Full-screen takeover UI for the MPC touchscreen.
 
-- LVGL first choice. Dear ImGui plus SDL fallback only if LVGL
-  licence, aarch64 static packaging, display backend, or input
-  backend fails verification.
+- LVGL is the chosen framework. No planned fallback and no
+  silent framework switch. Verify LVGL licence, aarch64 static
+  packaging, display backend, and input backend. If LVGL cannot
+  work, report evidence as unknown or blocked.
 - Touch first. Pads, buttons, and encoder only where proven.
 - Web UI optional debug or admin only, if trivial. Not main UI.
 - No plugin touchscreen UI.

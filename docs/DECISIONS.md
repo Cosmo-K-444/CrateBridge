@@ -64,10 +64,12 @@
 - Verify before UI coding: display resolution, framebuffer or
   DRM/KMS route, evdev touch and controls, rotation, refresh,
   display recovery, and audio preview output route.
-- Framework: LVGL first choice. Dear ImGui plus SDL fallback only
-  if LVGL licence, aarch64 static packaging, display backend, or
-  input backend fails verification. Gemini reports proven,
-  documented-only, and unknown separately.
+- Framework: LVGL, decided by Kramer. No planned fallback and
+  no silent framework switch. Gemini verifies LVGL licence,
+  aarch64 static packaging, display backend, and input backend.
+  If LVGL cannot work, Gemini reports evidence as unknown or
+  blocked for Kramer's decision. Proven, documented-only, and
+  unknown stay separate.
 - Web UI optional debug or admin only, if trivial. Not main UI.
 - No plugin touchscreen UI.
 
