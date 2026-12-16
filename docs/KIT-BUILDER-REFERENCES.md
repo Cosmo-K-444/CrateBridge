@@ -20,7 +20,7 @@ licence, and current status before copying any code or assets.
 Rules:
 
 - Kit building is in the same consolidated build as SMB browse,
-  preview, inspection, and import. Internal order only.
+  preview, inspection, and import. Scope inventory only; Kramer decides implementation order.
 - Exact `.xpm` layout must be verified with fixture files and hardware.
 - Referenced sample paths must survive copying to local storage.
 - Missing or unsupported samples are reported, not hidden.

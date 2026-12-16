@@ -3,6 +3,11 @@
 ## Scope authority
 
 - Kramer decides what is included, excluded, or decision-needed.
+- Kramer also decides implementation order. Muse and Gemini do
+  not decide what is implemented first or later. Lists are scope
+  inventories, not order. Technical dependencies may be explained
+  as dependencies only. If an order decision is needed, mark it
+  decision needed from Kramer.
   Muse and Gemini do not decide scope exclusions.
 - Everything Kramer listed is included in the consolidated build:
   every browsing source, discovery, browse, search, preview,
@@ -67,7 +72,7 @@
 
 - Status: decided. Full-screen takeover app. Hardware proof still
   needed for display, input, audio, and restore routes.
-- Kramer decision supersedes web or companion UI first and plugin UI.
+- Kramer decision supersedes web or companion UI as main UI and plugin UI.
 - Official SDK facts: [Official SDK](OFFICIAL-SDK.md).
 - MPC 3.11 launcher is headless while MPC runs. It cannot show the
   browser on the MPC screen by itself.
@@ -104,7 +109,7 @@
 ### D11. All extra sources included
 
 - Status: closed. Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage are implemented in the consolidated build.
-- Account sources use safe OAuth/device-code/companion sign-in, read-only scopes first, token storage/refresh/revoke, shared-drive/folder, shortcut, quota, and rate-limit handling.
+- Account sources use safe OAuth/device-code/companion sign-in, read-only scopes, token storage/refresh/revoke, shared-drive/folder, shortcut, quota, and rate-limit handling.
 
 ### D9. Credential storage
 
@@ -128,13 +133,14 @@
   preview, inspection, import and cache, kit builder, tests,
   packaging, and docs in one pass. D6 takeover is inside the same
   consolidated build, not a separate phase.
-- Internal milestones are work order only, not separate approvals,
-  builds, installs, or hardware test rounds.
-- Parse-check first, wait Kramer confirmation, then whole scope.
+- Lists are scope inventories, not implementation order. Kramer
+  decides implementation order; technical dependencies are
+  explained as dependencies only.
+- Parse-check, wait Kramer confirmation, then whole scope.
 - Muse builds, packages, and tests once consolidated.
 - One consolidated hardware test plan and one hardware test run.
 
-### D13. Local storage first-class source
+### D13. Local storage included source
 
 - Decided: include local storage browsing in consolidated build.
 - Drives: internal, SD, USB/external, NVMe if fitted/present.
@@ -148,7 +154,7 @@
 
 - Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
 - Every listed source is included in the consolidated build. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
-- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested first. The app never asks for an account password where official sign-in exists.
+- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested. The app never asks for an account password where official sign-in exists.
 - Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, revoke/sign-out, and account switching are explicit. Saved profiles show only safe labels.
 - Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
 - Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.

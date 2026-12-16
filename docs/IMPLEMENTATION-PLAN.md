@@ -7,7 +7,9 @@ Muse provides plan, requirements, review, then builds, packages,
 and tests once consolidated. Kramer does one consolidated hardware
 test run, not piecemeal rounds.
 
-Internal milestones below are work order inside the same build only.
+The list below is a scope inventory, not an implementation order.
+Kramer decides implementation order. Technical dependencies may be
+explained as dependencies only.
 They are not separate Kramer approvals, builds, installs, or tests.
 Nothing is claimed working until the consolidated test run proves it.
 
@@ -61,7 +63,7 @@ Nothing is claimed working until the consolidated test run proves it.
 7. Full-screen takeover UI
    - Sources, browse, search, preview, inspection, import queue,
      kit builder, settings, health and error states, on the MPC
-     touchscreen. Touch first; hardware controls only where proven.
+     touchscreen. Touch is primary input; hardware controls only where proven.
    - LVGL is the chosen framework. No planned fallback and no
      silent framework switch. If LVGL display or input backend
      cannot work, report evidence as unknown or blocked.
@@ -170,7 +172,7 @@ Local storage work inside the same consolidated build:
 
 - Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
 - Every listed source is included in the consolidated build. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
-- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested first. The app never asks for an account password where official sign-in exists.
+- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested. The app never asks for an account password where official sign-in exists.
 - Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, revoke/sign-out, and account switching are explicit. Saved profiles show only safe labels.
 - Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
 - Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.

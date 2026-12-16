@@ -68,7 +68,7 @@ Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible sto
 
 Source auth and behaviour:
 
-1. Google Drive, Dropbox, OneDrive: OAuth/device-code/companion sign-in, read-only scope first, token refresh/revoke, shared drives/folders/team spaces, shortcuts/links, provider search and range download where API permits.
+1. Google Drive, Dropbox, OneDrive: OAuth/device-code/companion sign-in, read-only scope, token refresh/revoke, shared drives/folders/team spaces, shortcuts/links, provider search and range download where API permits.
 2. WebDAV: HTTPS preferred, guest/basic/digest or provider token where supported, PROPFIND pagination/depth limits, range reads, clear insecure-HTTP warning.
 3. SFTP: password and key authentication, host-key verification/change warning, private keys never logged or committed, range reads and resumable download where safe.
 4. HTTP index: HTTP/HTTPS directory indexes and direct file URLs, guest/basic auth where offered, redirect/range/content-type handling, no assumption that every index is searchable.
@@ -80,7 +80,7 @@ Source auth and behaviour:
   or stores the account password.
 - API use: file listing and metadata for browse and search; file
   download with range requests for preview and inspection.
-- Scope: least privilege first, read-only. Write scope only after a
+- Scope: least privilege, read-only. Write scope only with a
   separate decision.
 - Shared drives: list and browse when the account permits.
 - Shortcuts: resolve to target metadata, or label unresolved.
@@ -97,7 +97,7 @@ Source auth and behaviour:
 - No plain-text password storage.
 - No SMB1 fallback.
 - Clear warning for guest or unencrypted connections.
-- SMB is LAN-first. Cloud sources use official sign-in and APIs only.
+- SMB is a LAN source. Cloud sources use official sign-in and APIs only.
   Exposing the MPC itself to the public internet is out of scope.
 - Account tokens get the same protection as passwords.
 - Server identity changes should be surfaced to the user.
@@ -119,7 +119,7 @@ Source auth and behaviour:
 
 - Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
 - Every listed source is included in the consolidated build. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
-- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested first. The app never asks for an account password where official sign-in exists.
+- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested. The app never asks for an account password where official sign-in exists.
 - Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, revoke/sign-out, and account switching are explicit. Saved profiles show only safe labels.
 - Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
 - Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.

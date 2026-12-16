@@ -34,7 +34,7 @@ Relevant repositories:
 
 Planning rule:
 
-- Use `mpc-sdk` first for launcher apps.
+- Use `mpc-sdk` for launcher apps.
 - Use `mpc-plugin-builder-sdk` only for the plugin route.
 - Do not mix plugin assumptions into launcher design, or launcher
   assumptions into plugin design.

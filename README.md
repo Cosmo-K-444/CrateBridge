@@ -15,6 +15,11 @@ Planning and scaffold repository. This is not a working app yet.
 ## Scope authority
 
 - Kramer decides what is included, excluded, or decision-needed.
+- Kramer also decides implementation order. Muse and Gemini do
+  not decide what is implemented first or later. Lists are scope
+  inventories, not order. Technical dependencies may be explained
+  as dependencies only. If an order decision is needed, mark it
+  decision needed from Kramer.
   Muse and Gemini do not decide scope exclusions.
 - Everything Kramer listed is included in the consolidated build:
   every browsing source, discovery, browse, search, preview,
@@ -81,8 +86,10 @@ No small phases. One consolidated Gemini build scope in one pass:
 7. Kit builder from browsed samples.
 8. Tests, docs, and one consolidated hardware test plan.
 
-Internal milestones are work order inside the same build only.
-They are not separate approvals, builds, or test rounds.
+The list above is a scope inventory, not an implementation order.
+Kramer decides implementation order. Technical dependencies may be
+explained as dependencies only; they do not become first/later
+scope decisions without Kramer's decision.
 Every listed source is implemented behind `RemoteSource` in the consolidated build. Blockers are reported with evidence, never silently dropped.
 
 ## Documents
@@ -113,7 +120,7 @@ Every listed source is implemented behind `RemoteSource` in the consolidated bui
 - GPL library compatibility still needs exact verification per
   dependency before use.
 - Samba `libsmbclient` and Netatalk Client GPL-2.0 material must be
-  checked for exact licence version and linking method first.
+  checked for exact licence version and linking method.
 - Do not claim compatibility without that verification.
 - See [Decisions](docs/DECISIONS.md).
 
@@ -121,7 +128,7 @@ Every listed source is implemented behind `RemoteSource` in the consolidated bui
 
 - Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
 - Every listed source is included in the consolidated build. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
-- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested first. The app never asks for an account password where official sign-in exists.
+- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested. The app never asks for an account password where official sign-in exists.
 - Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, revoke/sign-out, and account switching are explicit. Saved profiles show only safe labels.
 - Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
 - Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.
