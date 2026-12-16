@@ -76,9 +76,25 @@ Targets to verify on hardware, not promises:
   70x70 `button.png` load correctly.
 - Entry script works with `HOME` and `USER` unset, standard `PATH`,
   launcher folder as working directory, and `AZ0X_SCRIPT_SRCDIR` set.
-- Start, stop, second start, crash, and immediate exit all produce
-  correct log, status, and web UI health states. MPC silence is
-  expected and must not hide failure from the user.
+- Start, second start, crash, hang, and immediate exit all produce
+  correct log and status states, and MPC is restored every time.
+  MPC silence is expected and must not hide failure from the user.
+- Save-work warning appears before takeover, cancel returns to MPC
+  untouched, and confirm takes over only by the documented route.
+- Clean exit restores MPC. Forced crash restores MPC. Forced hang
+  triggers watchdog restore. No stranded black screen in any case.
+- Restore is idempotent: running it twice, and starting CrateBridge
+  again after restore, both behave plainly.
+- Display resolution, framebuffer or DRM/KMS route, rotation,
+  refresh, evdev touch accuracy, and display recovery after exit
+  and crash are recorded as proven, documented-only, or unknown.
+- Pads, buttons, and encoder mapping tested one by one. Unproven
+  controls are labelled unknown and not shown as working.
+- LVGL licence, aarch64 static packaging, display backend, and
+  input backend verified before UI coding. If Dear ImGui plus SDL
+  fallback is used, the LVGL failure evidence is recorded.
+- Audio preview output with MPC stopped, volume behaviour, and
+  clean audio release before MPC restarts.
 - Read-only launcher drive falls back for logging without crashing.
 - Service survives MPC mode changes. Independent lifetime is tested,
   not assumed.
@@ -86,9 +102,11 @@ Targets to verify on hardware, not promises:
 
 ## Hardware gates
 
-1. Browse real NAS from MPC hardware.
-2. Preview audio through chosen output route.
-3. Import to internal, SD, and USB storage.
-4. Load imported files in normal MPC workflow.
-5. Recover from Wi-Fi drop, NAS sleep, and wrong password.
-6. Confirm no password or token appears in logs or screenshots.
+1. Save-work warning, takeover, clean exit, and MPC restore.
+2. Crash and hang recovery through watchdog, no black screen.
+3. Browse real NAS from the MPC touchscreen.
+4. Preview audio through the verified output route.
+5. Import to internal, SD, and USB storage.
+6. Exit to MPC and load imported files in normal MPC workflow.
+7. Recover from Wi-Fi drop, NAS sleep, and wrong password.
+8. Confirm no password or token appears in logs or screenshots.

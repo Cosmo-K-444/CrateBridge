@@ -24,8 +24,10 @@ Planning and scaffold repository. This is not a working app yet.
 - This project therefore plans a userspace client app.
 - Official SDK notes: [Official SDK](docs/OFFICIAL-SDK.md).
   MPC 3.11 Launchers can start apps, not only plugins.
-  A launcher is headless while MPC runs, so the consolidated build route is
-  launcher-started service plus web UI.
+  A launcher is headless while MPC runs, so CrateBridge UI is a
+  full-screen takeover app on the MPC touchscreen: the launcher
+  starts it, the MPC app is stopped or suspended by the documented
+  route, and exit or crash restores MPC cleanly.
 - The app must not assume the network drive appears as a native MPC drive.
 
 ## Non-goals
@@ -50,12 +52,15 @@ Planning and scaffold repository. This is not a working app yet.
 
 No small phases. One consolidated Gemini build scope in one pass:
 
-1. Launcher-started service and packaging.
+1. Launcher-started full-screen takeover app and packaging, with
+   save-work warning, clean exit, crash watchdog, and MPC restore.
 2. `RemoteSource` core with capability flags and fake-source tests.
 3. SMB2/3 client: connect, browse, search, saved profiles.
 4. Audio preview, waveform, cache, and MPC file inspection.
 5. Import and copy queue to local MPC storage.
-6. Web UI for browse, search, preview, inspection, import, and kits.
+6. Full-screen touchscreen UI for browse, search, preview,
+   inspection, import, and kits. LVGL first choice;
+   Dear ImGui plus SDL is the fallback.
 7. Kit builder from browsed samples.
 8. Tests, docs, and one consolidated hardware test plan.
 

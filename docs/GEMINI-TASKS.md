@@ -6,7 +6,8 @@ then builds, packages, and tests once consolidated.
 ## No small phases
 
 One consolidated Gemini build scope in one pass. Do not split core
-SMB, preview, inspection, import, web UI, or kit builder into
+SMB, preview, inspection, import, full-screen takeover UI, or kit
+builder into
 separate phases, approvals, builds, or hardware test rounds.
 
 Internal milestones are work order inside the same build only.
@@ -40,7 +41,20 @@ patch, with deviation and unknown list.
 - Preview, inspection, import, and kit-builder code must not import
   SMB-specific types. Use `RemoteSource` and capability flags only.
 - No copyrighted samples or private projects as fixtures.
-- No full-screen takeover. Do not stop the MPC app or its services.
+- UI is the full-screen takeover app on the MPC touchscreen.
+  This supersedes web or companion UI first and plugin UI.
+- Save-work warning before takeover. Stop or suspend MPC only by
+  the documented route. Clean exit restores MPC. Supervisor or
+  watchdog restores MPC after crash or hang. No stranded black
+  screen.
+- LVGL first choice; Dear ImGui plus SDL fallback. Verify licence,
+  aarch64 static packaging, display backend, and input backend
+  before coding the UI. Report proven, documented-only, unknown.
+- Verify display resolution, framebuffer or DRM/KMS, evdev touch,
+  pads, buttons, and encoder mapping where proven, and audio
+  preview output route. Unproven controls stay unknown.
+- Web UI optional debug or admin only, if trivial. Not main UI.
+- No plugin touchscreen UI.
 - No native drive mount claims.
 - AFP and extra cloud sources are designed-for only. Do not
   implement them unless Kramer separately says include that source.
@@ -50,7 +64,8 @@ patch, with deviation and unknown list.
 
 ## Consolidated build scope
 
-1. Launcher service and packaging, following
+1. Launcher, full-screen takeover app, supervisor or watchdog,
+   MPC restore, and packaging, following
    [Official SDK](OFFICIAL-SDK.md) and current official SDK docs.
 2. `RemoteSource` core, registry, capabilities, auth states,
    errors, profiles, fake second source.
@@ -58,8 +73,9 @@ patch, with deviation and unknown list.
 4. Audio preview, waveform, cache, network-drop handling.
 5. MPC file inspection and missing-dependency report.
 6. Import and copy queue with progress, retry, clash handling.
-7. Web UI for sources, browse, search, preview, inspection,
-   import, kit builder, settings, health, and errors.
+7. Full-screen takeover UI for sources, browse, search, preview,
+   inspection, import, kit builder, settings, health, and errors.
+   Touch first; hardware controls only where proven.
 8. Kit builder: pad assignment, mute/choke groups, audition,
    `.xpm` save with copied samples.
 9. Tests, docs, decision updates, install and removal instructions.

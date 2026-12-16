@@ -1,3 +1,14 @@
 # src/platform
 
-Placeholder. See docs/ARCHITECTURE.md and docs/GEMINI-TASKS.md.
+Launcher, supervisor, watchdog, MPC stop or suspend, display and
+input backends, audio output, and MPC restore.
+
+- Save-work warning before takeover.
+- MPC stopped or suspended only by the documented route.
+- Clean exit, crash, and hang all restore MPC. No black screen.
+- Verify display resolution, framebuffer or DRM/KMS, evdev touch,
+  hardware controls where proven, and audio preview route.
+- Proven, documented-only, and unknown kept separate.
+
+See [Official SDK](../../docs/OFFICIAL-SDK.md) and
+[Architecture](../../docs/ARCHITECTURE.md).

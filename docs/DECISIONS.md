@@ -47,14 +47,29 @@
 
 ### D6. UI shell route
 
-- Status: closed for consolidated build, hardware proof still needed.
+- Status: decided. Full-screen takeover app. Hardware proof still
+  needed for display, input, audio, and restore routes.
+- Kramer decision supersedes web or companion UI first and plugin UI.
 - Official SDK facts: [Official SDK](OFFICIAL-SDK.md).
 - MPC 3.11 launcher is headless while MPC runs. It cannot show the
   browser on the MPC screen by itself.
-- Consolidated build route: launcher-started headless service plus
-  web UI.
-- No app-like plugin UI and no full-screen takeover in this build.
-- Do not stop the MPC app or its services.
+- Route: launcher tile starts CrateBridge, save-work warning before
+  takeover, MPC app stopped or suspended only by the documented
+  route, CrateBridge owns the full MPC touchscreen.
+- Clean exit restores MPC. Supervisor or watchdog restores MPC
+  after crash or hang. No stranded black screen is acceptable.
+  Restore must be idempotent and tested for exit, crash, and hang.
+- Touch input required. Pads, buttons, and encoder mapping only
+  where proven; unproven controls stay unknown.
+- Verify before UI coding: display resolution, framebuffer or
+  DRM/KMS route, evdev touch and controls, rotation, refresh,
+  display recovery, and audio preview output route.
+- Framework: LVGL first choice. Dear ImGui plus SDL fallback only
+  if LVGL licence, aarch64 static packaging, display backend, or
+  input backend fails verification. Gemini reports proven,
+  documented-only, and unknown separately.
+- Web UI optional debug or admin only, if trivial. Not main UI.
+- No plugin touchscreen UI.
 
 ### D7. SMB library
 
@@ -93,9 +108,11 @@
 
 - Status: closed.
 - Kramer: no small phases, waste of time and tokens.
-- Gemini does launcher service, `RemoteSource` core, SMB client,
-  browse and search, preview, inspection, import and cache, web UI,
-  kit builder, tests, packaging, and docs in one pass.
+- Gemini does launcher, full-screen takeover UI, watchdog and MPC
+  restore, `RemoteSource` core, SMB client, browse and search,
+  preview, inspection, import and cache, kit builder, tests,
+  packaging, and docs in one pass. D6 takeover is inside the same
+  consolidated build, not a separate phase.
 - Internal milestones are work order only, not separate approvals,
   builds, installs, or hardware test rounds.
 - Parse-check first, wait Kramer confirmation, then whole scope.

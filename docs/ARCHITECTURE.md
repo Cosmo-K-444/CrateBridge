@@ -117,7 +117,9 @@ Google Drive notes:
   share, username, account label, and options.
 - Password and token storage mechanism is an open decision.
 - Passwords and tokens are never written to logs.
-- Companion or web entry is allowed if on-device typing is poor.
+- On-screen keyboard on the takeover UI is required for server,
+  share, username, and search entry. Optional debug or admin web
+  entry may help only if trivial; it is never required for normal use.
 - Account sources store refresh material only through the chosen
   credential store, with revoke and sign-out actions.
 
@@ -162,43 +164,71 @@ Google Drive notes:
 - Verification by size, checksum when practical.
 - Sync rules only after plain copy is proven.
 
-### UI shell options
+### UI shell: full-screen takeover app
 
+Decided. CrateBridge UI is a full-screen takeover app on the MPC
+touchscreen. This supersedes web or companion UI first and plugin UI.
 Official SDK facts are in [Official SDK](OFFICIAL-SDK.md).
 Key limit: a 3.11 launcher is headless while MPC runs.
 It gets no window, screen, input, or progress display.
 
-1. Launcher-started headless service plus web or companion UI.
-   Consolidated build route. Launcher folder with `launcher.json`
-   starts the service from the mode menu. Browsing, preview control,
-   inspection, import, settings, and credential entry happen in a
-   browser on the local network.
-2. App-like plugin.
-   Touchscreen UI inside MPC, built with the plugin SDK.
-   Not in consolidated build. File, network, helper, background, and audio
-   limits decide fit.
-3. Log or file signalling.
-   Fixed jobs and diagnostics only. Not a browsing UI.
-4. Full-screen takeover.
-   Stop the MPC app service, then run a full-screen program.
-   High risk. Not in consolidated build. Any future use needs
-   save-work warning and proven
-   MPC restore after exit and crash.
+Route:
+
+1. User presses the CrateBridge launcher tile in the mode menu.
+2. Launcher shows or records the save-work warning path required
+   before takeover. Unsaved MPC work must never be lost silently.
+   Exact warning surface before MPC stops is to verify; if no
+   pre-takeover screen is available, the warning and confirmation
+   must happen by the safest documented route and be labelled
+   honestly, never assumed.
+3. MPC app is stopped or suspended only by the documented route.
+   No undocumented kill route as the normal path.
+4. CrateBridge owns the full screen: browse, search, preview,
+   inspection, import queue, kit builder, settings, health, errors.
+5. Clean exit restores MPC. Crash, hang, or watchdog timeout also
+   restores MPC. No stranded black screen is acceptable.
+6. Touch input is required. Pads, buttons, and encoder mapping are
+   included only where proven; unproven controls stay unknown and
+   must not be claimed working.
+7. Display route is to verify before UI coding: resolution,
+   framebuffer or DRM/KMS, evdev touch and controls, rotation,
+   refresh, and recovery of the display after exit and crash.
+8. Audio preview output route is to verify on hardware, including
+   device selection after MPC stops and clean release before MPC
+   restarts.
+
+Framework:
+
+- First choice: LVGL. Embedded touch UI, lists, buttons, sliders,
+  keyboard, light runtime.
+- Fallback: Dear ImGui plus SDL, only if LVGL display or input
+  backend, licence, or aarch64 static packaging fails verification.
+- Gemini must verify licence, aarch64 static packaging, display
+  backend, and input backend before coding the UI, and report
+  proven, documented-only, and unknown separately.
+- Web UI is optional debug or admin only, if trivial. It is not
+  the main UI and must not delay or replace the takeover UI.
+- Plugin touchscreen UI is not the CrateBridge UI.
 
 Core modules must not depend on the shell. Preview audio route must
-still be proven on hardware for every shell.
+still be proven on hardware.
 
-### Launcher service rules
+### Launcher and takeover rules
 
 - Entry script is POSIX `sh`, small, and logs before real work.
 - `HOME` and `USER` are unset. Use `AZ0X_SCRIPT_SRCDIR` and explicit
   paths only.
 - Same rights as the MPC app. Browsed files are data, never code.
-- Silent crash is normal launcher behaviour, so health must be
-  visible in the web UI or a status file.
-- Multiple starts are possible. Single-instance behaviour is required.
+- Silent crash is normal launcher behaviour, so a supervisor or
+  watchdog outside the UI process must detect crash or hang and
+  restore MPC, with status and logs kept for diagnosis.
+- Multiple starts are possible. Single-instance behaviour is
+  required; a second start must not stop MPC twice or strand it.
 - Read-only launcher drive needs a log fallback location.
-- Clear stop path required.
+- Clear exit path on screen, plus a hardware escape route only if
+  proven. Exit, crash, and watchdog restore are all tested.
+- Save-work warning before takeover, every time the risk exists.
+- Restore must be idempotent: running restore twice is safe.
 
 ### Logging and errors
 
