@@ -80,20 +80,23 @@ rewriting browse, preview, inspection, import, or kit building.
 6. Verify copied size, and checksum when practical.
 7. Keep partial files clearly marked or remove them on failure.
 
-### Optional later: kit builder
+### Kit builder, in consolidated build
 
 1. Build a drum kit `.xpm` from browsed or previewed network samples.
 2. Assign samples to pads.
 3. Set mute or choke groups.
 4. Audition pads before saving.
 5. Copy samples into the program data folder beside the program.
-6. Optional later: expansion export.
+6. Expansion export only if it fits the consolidated build
+   without weakening kit save proof.
 7. See [Kit-builder references](KIT-BUILDER-REFERENCES.md).
 
-### Optional later sources
+### Designed-for sources, not in consolidated build
 
-1. AFP is optional and later than SMB.
-2. Google Drive is an optional later source, after SMB core works.
+1. AFP is designed-for only, not implemented in the consolidated
+   build unless Kramer separately says include it.
+2. Google Drive is designed-for only, not implemented in the
+   consolidated build unless Kramer separately says include it.
 3. Other candidate sources: Dropbox, OneDrive, WebDAV, SFTP, HTTP
    index, local folder or USB, and S3-compatible storage.
 4. Each source starts only after a written decision.

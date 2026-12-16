@@ -47,9 +47,10 @@ Notes:
   technical criteria.
 - No library is chosen in this scaffold.
 
-## AFP, optional
+## AFP, designed-for only
 
-- AFP is optional and later than SMB.
+- AFP is not implemented in the consolidated build unless Kramer
+  separately says include it.
 - Target would be AFP 3.x over TCP port 548.
 - Modern macOS and NAS support must be re-checked before coding.
 - AFP must fit the same `RemoteSource` interface as SMB.
@@ -63,7 +64,7 @@ Licence notes:
   must be verified before considering it.
 - Do not copy AFP code into this repository without that check.
 
-## Future sources, optional
+## Future sources, designed-for only
 
 Each candidate source needs a written decision, licence check, auth
 design, and capability declaration before coding. All must fit

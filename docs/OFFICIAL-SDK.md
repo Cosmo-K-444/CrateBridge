@@ -6,7 +6,7 @@ Source checked for planning: inMusic Software GitHub organisation,
 
 These notes summarise public SDK material for CrateBridge planning.
 They are not a substitute for reading the SDK before coding.
-Re-check the current SDK before each implementation phase, because
+Re-check the current SDK before the consolidated build, because
 Launchers are a beta enhancement and details may change.
 
 ## Repository map
@@ -123,7 +123,7 @@ Workable UI routes:
    Stop the MPC app service (`acvs`), then run a full-screen program
    with screen and controls free. High risk: must restore MPC cleanly,
    must warn about unsaved work, and must prove recovery after crash,
-   power loss, and user exit. Later spike only.
+   power loss, and user exit. Not in consolidated build.
 4. Plugin route.
    App-like plugin with touchscreen UI inside MPC, built with the
    plugin SDK. Different packaging, limits, and review needs.
@@ -154,7 +154,7 @@ Design rules for CrateBridge:
 
 ## CrateBridge route recommendation
 
-Recommended first route:
+Consolidated build route:
 
 1. Launcher starts a headless CrateBridge service.
 2. Service serves a local web UI for browsing, preview control,
@@ -164,14 +164,14 @@ Recommended first route:
    cache download plus local handoff where available.
 4. Import copies files to local MPC storage for normal MPC use.
 
-Evaluate in parallel, as a spike only:
+Not in consolidated build:
 
 - App-like plugin for on-device touchscreen browsing and preview.
 - Plugin limits for network, files, helper programs, audio, and
   background work decide whether it can replace or complement the
   web UI.
 
-Later spike only, not first release:
+Not in consolidated build:
 
 - Full-screen takeover after stopping the MPC app service.
 - Entry gate: save-work warning, clean exit, crash recovery, and
@@ -184,4 +184,4 @@ Later spike only, not first release:
 - Best local address discovery for the web UI on user networks.
 - Credential storage mechanism suitable for same-rights execution.
 - Plugin route limits for network, storage, and preview audio.
-- Full-screen takeover restore behaviour. Unknown until spiked.
+- Full-screen takeover restore behaviour. Unknown, out of scope.

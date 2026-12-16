@@ -24,8 +24,8 @@ Planning and scaffold repository. This is not a working app yet.
 - This project therefore plans a userspace client app.
 - Official SDK notes: [Official SDK](docs/OFFICIAL-SDK.md).
   MPC 3.11 Launchers can start apps, not only plugins.
-  A launcher is headless while MPC runs, so first route is
-  launcher-started service plus web or companion UI.
+  A launcher is headless while MPC runs, so the consolidated build route is
+  launcher-started service plus web UI.
 - The app must not assume the network drive appears as a native MPC drive.
 
 ## Non-goals
@@ -46,19 +46,23 @@ Planning and scaffold repository. This is not a working app yet.
 6. Import selected files or folders to a chosen local destination.
 7. Keep a small cache so repeat preview and browsing stay fast.
 
-## Roadmap
+## Build approach: one consolidated build
 
-1. Phase 0: requirements, architecture, library evaluation, spikes.
-2. Phase 1: SMB browse, manual server entry, basic file list.
-3. Phase 2: audio preview and cache.
-4. Phase 3: MPC file inspection and dependency report.
-5. Phase 4: import, copy queue, progress, retry.
-6. Phase 5: discovery, saved servers, polish.
-7. Optional Phase 6: kit builder from browsed samples.
-8. Optional later phase: extra sources such as Google Drive, Dropbox,
-   OneDrive, WebDAV, SFTP, HTTP index, local folder or USB, and
-   S3-compatible storage. Order against AFP is an open decision.
-9. Optional AFP backend evaluation and, only if approved, build.
+No small phases. One consolidated Gemini build scope in one pass:
+
+1. Launcher-started service and packaging.
+2. `RemoteSource` core with capability flags and fake-source tests.
+3. SMB2/3 client: connect, browse, search, saved profiles.
+4. Audio preview, waveform, cache, and MPC file inspection.
+5. Import and copy queue to local MPC storage.
+6. Web UI for browse, search, preview, inspection, import, and kits.
+7. Kit builder from browsed samples.
+8. Tests, docs, and one consolidated hardware test plan.
+
+Internal milestones are work order inside the same build only.
+They are not separate approvals, builds, or test rounds.
+AFP and extra cloud sources are designed-for behind `RemoteSource`,
+not implemented in the consolidated build unless separately approved.
 
 ## Documents
 
@@ -78,7 +82,7 @@ Planning and scaffold repository. This is not a working app yet.
 
 - Scaffold only.
 - No app implementation in this repository yet.
-- Coding tasks are defined for later implementation.
+- One consolidated coding scope is defined for Gemini.
 - Hardware behaviour must be verified before claims are made.
 
 ## Licence

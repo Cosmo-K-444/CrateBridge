@@ -3,7 +3,8 @@
 ## Principle
 
 One browsing, preview, inspection, import, and kit-builder model.
-SMB first. AFP, Google Drive, and other sources optional later behind
+SMB in the consolidated build. AFP, Google Drive, and other
+sources are designed-for behind
 the same interface. No feature above the interface may depend on
 SMB-specific types, paths, errors, or auth.
 
@@ -44,7 +45,7 @@ Rules:
   download or is disabled with a plain message.
 - Search is optional. Sources without search use folder browsing and
   local index search only.
-- Write is optional and off by default. First release is read, preview,
+- Write is optional and off by default. Consolidated build is read, preview,
   and copy-to-local only.
 - Errors are typed: unreachable, auth, expired sign-in, not found,
   permission, quota or rate limit, timeout, unsupported, cancelled.
@@ -69,13 +70,13 @@ Rules:
 - Share listing when supported.
 - Manual host entry always available.
 
-### AFP backend, optional
+### AFP backend, designed-for only
 
 - Same `RemoteSource` interface.
 - Added only after decision and licence check.
 - No AFP-specific UI unless a real difference needs it.
 
-### Future source backends, optional
+### Future source backends, designed-for only
 
 Candidate sources, each behind `RemoteSource` and each needing its own
 decision before coding:
@@ -103,8 +104,10 @@ Google Drive notes:
 
 ### Discovery
 
-- SMB: manual IP or hostname first.
-- mDNS and WS-Discovery evaluation later for LAN sources.
+- SMB: manual IP or hostname, plus discovery evaluation in the
+  same consolidated build.
+- mDNS and WS-Discovery evaluated in the same build; include only
+  if proven without weakening core scope.
 - Account sources use sign-in, not LAN discovery.
 - Discovery failure must never block manual entry or sign-in.
 
@@ -136,7 +139,7 @@ Google Drive notes:
 
 ### Audio decoder and player
 
-- WAV and AIFF/AIF first.
+- WAV, AIFF/AIF, FLAC, MP3, and OGG in consolidated build.
 - FLAC, MP3, and OGG next.
 - Sample-rate conversion only where needed.
 - Audio output route is a hardware-verified decision.
@@ -166,19 +169,20 @@ Key limit: a 3.11 launcher is headless while MPC runs.
 It gets no window, screen, input, or progress display.
 
 1. Launcher-started headless service plus web or companion UI.
-   Recommended first route. Launcher folder with `launcher.json`
+   Consolidated build route. Launcher folder with `launcher.json`
    starts the service from the mode menu. Browsing, preview control,
    inspection, import, settings, and credential entry happen in a
    browser on the local network.
 2. App-like plugin.
    Touchscreen UI inside MPC, built with the plugin SDK.
-   Evaluate as a spike. File, network, helper, background, and audio
+   Not in consolidated build. File, network, helper, background, and audio
    limits decide fit.
 3. Log or file signalling.
    Fixed jobs and diagnostics only. Not a browsing UI.
 4. Full-screen takeover.
    Stop the MPC app service, then run a full-screen program.
-   High risk. Later spike only, with save-work warning and proven
+   High risk. Not in consolidated build. Any future use needs
+   save-work warning and proven
    MPC restore after exit and crash.
 
 Core modules must not depend on the shell. Preview audio route must

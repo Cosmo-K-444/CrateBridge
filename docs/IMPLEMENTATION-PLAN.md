@@ -1,122 +1,88 @@
 # Implementation plan
 
-Coding is planned as task packets for Gemini.
-Muse provides plan, requirements, review, build, packaging, and hardware
-test coordination. No phase is claimed working until tested.
+## One consolidated build, no small phases
 
-## Phase 0: spikes and decisions
+Coding is one consolidated Gemini build scope in one pass.
+Muse provides plan, requirements, review, then builds, packages,
+and tests once consolidated. Kramer does one consolidated hardware
+test run, not piecemeal rounds.
 
-1. Re-read current official SDK launcher material.
-   See [Official SDK](OFFICIAL-SDK.md).
-2. Build a minimal launcher: `Launchers` folder, `launcher.json`,
-   optional 70x70 `button.png`, POSIX `sh` entry script.
-3. Prove mode-menu appearance, rescan without restart, start,
-   logging, single-instance guard, stop path, and silent-crash
-   detection through status or web UI.
-4. Verify network access and local storage write access from the
-   launcher-started service on real hardware.
-5. Verify audio output route for preview.
-6. Spike app-like plugin route for on-device touchscreen UI.
-   Record network, file, helper, background, and audio limits.
-7. Full-screen takeover is not a Phase 0 target. Later spike only,
-   with save-work warning and MPC restore proof.
-8. Evaluate SMB client libraries for licence, SMB2/3, auth, signing,
-   encryption, range reads, and ARM64 build support.
-9. Decide language and runtime.
-10. Decide project licence before importing dependencies.
+Internal milestones below are work order inside the same build only.
+They are not separate Kramer approvals, builds, installs, or tests.
+Nothing is claimed working until the consolidated test run proves it.
 
-Exit gate: written decision records in [Decisions](DECISIONS.md).
+## Consolidated scope
 
-## Phase 1: SMB browse core
+1. Launcher service and packaging
+   - Re-read current official SDK launcher material.
+     See [Official SDK](OFFICIAL-SDK.md).
+   - `Launchers` folder, `launcher.json`, optional 70x70
+     `button.png`, POSIX `sh` entry script.
+   - Mode-menu appearance, rescan without restart, start, logging,
+     read-only-drive log fallback, single-instance guard, stop path,
+     silent-crash detection through status or web UI.
+   - Network access, local storage write access, web UI
+     reachability, and audio output route, proven or labelled
+     unknown with fallback.
+   - No full-screen takeover in this build. Do not stop the MPC app.
+2. `RemoteSource` core
+   - Interface, capability flags, auth states, source registry,
+     errors, profiles, and fake second source for tests.
+   - Browse, preview, inspection, import, and kit building depend
+     only on this abstraction, never on SMB-specific types.
+3. SMB2/3 client
+   - Library choice from licence, auth, signing, encryption, range
+     reads, ARM64 build, and maintenance evidence.
+   - Manual server entry, connection test, share and folder listing,
+     sorting, filtering, search, saved profiles without plain-text
+     passwords, clear errors, SMB1 refusal.
+   - Discovery evaluation included; include discovery only if it
+     works without weakening the consolidated build.
+4. Audio preview and cache
+   - Range-read streaming reader.
+   - Decoders for WAV, AIFF/AIF, FLAC, MP3, and OGG.
+   - Play, stop, seek, loop, waveform peaks, cache, latency and
+     network-drop handling.
+5. MPC file inspection
+   - File-type detection, metadata readers per
+     [File types](FILE-TYPES.md), referenced-sample extraction,
+     relative-path resolution, missing-file report, and
+     referenced-audio preview links.
+6. Import and copy
+   - Destination picker, copy queue, progress, retry, clash
+     handling, size verification, checksum when practical, and
+     network-interruption recovery.
+7. Web UI
+   - Sources, browse, search, preview, inspection, import queue,
+     kit builder, settings, health and error states.
+   - Vanilla HTML/CSS/JavaScript or a light framework such as
+     Preact. No heavy runtime.
+8. Kit builder
+   - Select samples from browse and preview.
+   - Pad assignment, mute/choke groups, audition.
+   - Save drum kit `.xpm` with copied samples in program data
+     folder. Verify exact layout with fixtures and hardware.
+   - References and licence notes:
+     [Kit-builder references](KIT-BUILDER-REFERENCES.md).
+9. Tests, docs, packaging
+   - Unit and fixture tests, fake-source tests, redaction tests.
+   - Updated docs and decision records.
+   - Install, stop, remove, and recovery instructions.
+   - One consolidated hardware test plan: exact steps in order,
+     expected screen, sound, and file results, pass, fail, and
+     unknown outcomes, and how to stop and remove CrateBridge.
 
-1. Define the `RemoteSource` interface, capability flags, auth states,
-   source registry, and a fake second source for tests.
-2. Implement SMB backend behind that interface.
-3. Manual server entry and connection test.
-4. Folder listing, sorting, filtering, and errors.
-5. Saved server profiles without plain-text passwords.
+## Designed-for, not implemented in this build
 
-Exit gate: browse a real NAS share and a computer share. Fake-source
-tests prove preview and import code paths carry no SMB types.
+AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index,
+local folder or USB, and S3-compatible storage stay behind the
+`RemoteSource` design. Do not implement them in the consolidated
+build unless Kramer separately says include that source.
 
-## Phase 2: audio preview
-
-1. Range-read streaming reader.
-2. Decoders for WAV, AIFF/AIF, FLAC, MP3, and OGG.
-3. Preview player with play, stop, seek, and loop.
-4. Waveform peaks and cache.
-5. Latency and network-drop handling.
-
-Exit gate: short and long files preview on hardware.
-
-## Phase 3: MPC file inspection
-
-1. File-type detection by extension and content check.
-2. Metadata readers per type in [File types](FILE-TYPES.md).
-3. Referenced-sample extraction.
-4. Relative-path resolution and missing-file report.
-5. Referenced-audio preview links.
-
-Exit gate: fixture files produce correct, honest reports.
-
-## Phase 4: import and copy
-
-1. Destination picker.
-2. Copy queue with progress and retry.
-3. Clash handling.
-4. Size verification, checksum when practical.
-5. Optional folder sync rules, only after copy is proven.
-
-Exit gate: large folder copy survives network interruption test.
-
-## Phase 5: discovery and polish
-
-1. mDNS and WS-Discovery evaluation.
-2. Saved servers and recent folders.
-3. Search index for large libraries.
-4. Settings for cache size and preview behaviour.
-5. Accessibility and readability pass.
-
-Exit gate: 250 GB-class library browse and search test.
-
-## Optional Phase 6: kit builder
-
-1. Select samples from browse and preview.
-2. Pad assignment, mute/choke groups, audition.
-3. Save drum kit `.xpm` with copied samples in program data folder.
-4. Verify exact layout with fixtures and hardware.
-5. Optional expansion export after kit save is proven.
-6. References and licence notes: [Kit-builder references](KIT-BUILDER-REFERENCES.md).
-
-## Optional later phase: extra sources
-
-Order against AFP is an open decision. Every source is after SMB core,
-preview, inspection, and import are proven.
-
-Candidate sources: Google Drive, Dropbox, OneDrive, WebDAV, SFTP,
-HTTP index, local folder or USB, S3-compatible storage.
-
-Google Drive packet, only if approved:
-
-1. OAuth device flow or companion sign-in design.
-2. Least-privilege read-only scope.
-3. Browse and search through Drive API listing and metadata.
-4. Range download for preview and inspection.
-5. Shared drives, shortcuts, and Google-native file exclusion.
-6. Token storage, refresh, expiry, revoke, quota, and rate limits.
-7. Same browse, preview, import, and error tests as SMB, plus expired
-   sign-in and quota tests.
-
-Exit gate: written go or no-go decision before coding each source.
-
-## Optional AFP phase
-
-1. Re-check AFP need against current NAS and macOS support.
-2. Evaluate client library licence and maintenance.
-3. Prototype behind `RemoteSource` only if approved.
-4. Same browse, preview, import, and error tests as SMB.
-
-Exit gate: written go or no-go decision before coding.
+Google Drive design notes stay in [Protocols](PROTOCOLS.md):
+OAuth device or companion flow, least-privilege read-only scope,
+shared drives, shortcuts, Google-native exclusion, token storage,
+refresh, revoke, quota, and rate limits.
 
 ## Risks
 
@@ -126,34 +92,35 @@ Exit gate: written go or no-go decision before coding.
   required, not optional.
 - Launcher runs with MPC app rights. Credential and log handling
   must match that risk.
-- Plugin sandbox may limit network, files, background work, or audio.
-- Full-screen takeover may lose unsaved work or fail to restore MPC.
 - SMB library may be GPL, unmaintained, or weak on auth.
 - Credential storage on device may be limited.
 - Large folders may be slow without indexing.
 - MPC file formats may expose less metadata than hoped.
 - Referenced paths may be absolute, moved, or case-mismatched.
 - Preview audio route may conflict with MPC playback.
-- Cloud source sign-in may be awkward on device without companion flow.
-- Cloud quota, rate limits, or API policy may limit preview speed.
+- Kit `.xpm` layout may differ by MPC OS version.
 
 ## Unknowns to label, not guess
 
 - Exact current launcher schema at build time. Re-check SDK.
 - Service audio output beside MPC playback.
 - Web UI address discovery on user networks.
-- Exact app-like plugin file and network permissions.
-- Full-screen takeover restore behaviour.
 - Best SMB library for ARM64 MPC builds.
 - Credential storage mechanism.
 - Waveform performance on very long files.
 - Which MPC metadata fields are reliably readable.
-- Whether Google Drive or AFP comes first after SMB core.
+- Exact kit program-data layout on MPC OS 3.11.
 
-## Hardware verification gates
+## Consolidated hardware verification
 
-1. Connect and browse on MPC One G2 class hardware.
-2. Preview audio through the chosen route.
-3. Copy to internal, SD, and USB destinations.
-4. Recover from Wi-Fi drop and NAS sleep.
-5. Confirm copied files load in normal MPC workflow.
+One run, in order:
+
+1. Install launcher, enable enhancements, open mode menu.
+2. Start CrateBridge, open web UI, check health and logs.
+3. Connect to NAS share and computer share, browse and search.
+4. Preview short and long audio, check waveform and cache.
+5. Inspect MPC project, program, and expansion fixtures.
+6. Import to internal, SD, and USB destinations.
+7. Build and save a kit, load it in normal MPC workflow.
+8. Recover from Wi-Fi drop and NAS sleep.
+9. Stop and remove CrateBridge, confirm MPC returns to normal.
