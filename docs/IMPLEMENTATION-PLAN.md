@@ -62,9 +62,9 @@ Nothing is claimed working until the consolidated test run proves it.
    - Sources, browse, search, preview, inspection, import queue,
      kit builder, settings, health and error states, on the MPC
      touchscreen. Touch first; hardware controls only where proven.
-   - LVGL first choice. Dear ImGui plus SDL fallback only if LVGL
-     licence, aarch64 static packaging, display backend, or input
-     backend fails verification.
+   - LVGL is the chosen framework. No planned fallback and no
+     silent framework switch. If LVGL display or input backend
+     cannot work, report evidence as unknown or blocked.
    - Gemini verifies framework licence, aarch64 static packaging,
      display backend, and input backend before coding the UI, and
      reports proven, documented-only, and unknown separately.
@@ -129,7 +129,8 @@ refresh, revoke, quota, and rate limits.
 - Audio preview output route with MPC stopped, and clean release
   before MPC restarts.
 - LVGL licence, aarch64 static packaging, display and input
-  backends; Dear ImGui plus SDL fallback evidence if LVGL fails.
+  backends. If LVGL cannot work, evidence is reported as unknown
+  or blocked; no silent framework switch.
 - Best SMB library for ARM64 MPC builds.
 - Credential storage mechanism.
 - Waveform performance on very long files.

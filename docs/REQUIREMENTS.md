@@ -110,7 +110,9 @@ rewriting browse, preview, inspection, import, or kit building.
    coding claims are made.
 6. Audio preview output route verified on hardware with MPC
    stopped, including clean release before MPC restarts.
-7. Framework LVGL first choice, Dear ImGui plus SDL fallback.
+7. Framework: LVGL, chosen. No planned fallback and no silent
+   framework switch. If LVGL display or input backend cannot
+   work, report evidence as unknown or blocked.
    Licence, aarch64 static packaging, display backend, and input
    backend verified before coding the UI. Proven, documented-only,
    and unknown reported separately.

@@ -12,3 +12,7 @@ input backends, audio output, and MPC restore.
 
 See [Official SDK](../../docs/OFFICIAL-SDK.md) and
 [Architecture](../../docs/ARCHITECTURE.md).
+
+UI framework: LVGL, chosen. Platform work verifies LVGL display and
+input backends. No silent framework switch; failure is reported as
+unknown or blocked with evidence.

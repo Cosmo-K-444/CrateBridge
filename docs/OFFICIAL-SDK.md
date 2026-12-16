@@ -163,7 +163,9 @@ Full-screen takeover app, in the one consolidated build:
 4. CrateBridge full-screen UI on the MPC touchscreen: browsing,
    preview control, inspection, import queue, kit builder,
    settings, health, errors, credential entry.
-5. Framework LVGL first choice, Dear ImGui plus SDL fallback.
+5. Framework: LVGL, chosen. No planned fallback and no silent
+   framework switch. If LVGL cannot work, report unknown or
+   blocked with evidence.
    Licence, aarch64 static packaging, display backend, and input
    backend verified before UI coding.
 6. Clean exit restores MPC. Crash or hang watchdog restores MPC.
@@ -192,5 +194,6 @@ Not the CrateBridge UI:
 - Audio preview output route with MPC stopped, and clean release
   before MPC restarts.
 - LVGL licence, aarch64 static packaging, display and input
-  backends. Dear ImGui plus SDL fallback evidence if LVGL fails.
+  backends. If LVGL cannot work, report unknown or blocked with
+  evidence; no silent framework switch.
 - Credential storage mechanism suitable for same-rights execution.

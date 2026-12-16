@@ -59,8 +59,8 @@ No small phases. One consolidated Gemini build scope in one pass:
 4. Audio preview, waveform, cache, and MPC file inspection.
 5. Import and copy queue to local MPC storage.
 6. Full-screen touchscreen UI for browse, search, preview,
-   inspection, import, and kits. LVGL first choice;
-   Dear ImGui plus SDL is the fallback.
+   inspection, import, and kits. LVGL is the chosen
+   framework.
 7. Kit builder from browsed samples.
 8. Tests, docs, and one consolidated hardware test plan.
 

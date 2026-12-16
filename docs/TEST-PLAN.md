@@ -91,8 +91,9 @@ Targets to verify on hardware, not promises:
 - Pads, buttons, and encoder mapping tested one by one. Unproven
   controls are labelled unknown and not shown as working.
 - LVGL licence, aarch64 static packaging, display backend, and
-  input backend verified before UI coding. If Dear ImGui plus SDL
-  fallback is used, the LVGL failure evidence is recorded.
+  input backend verified before UI coding. If LVGL cannot work,
+  failure evidence is recorded and reported as unknown or blocked;
+  no silent framework switch.
 - Audio preview output with MPC stopped, volume behaviour, and
   clean audio release before MPC restarts.
 - Read-only launcher drive falls back for logging without crashing.

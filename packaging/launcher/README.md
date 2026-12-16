@@ -26,7 +26,8 @@ Rules:
   fallback, enforces single instance, and arms the watchdog.
 - Clean exit restores MPC. Crash or hang watchdog restores MPC.
   Restore is idempotent. No stranded black screen.
-- LVGL first choice, Dear ImGui plus SDL fallback. Framework
+- LVGL is the chosen framework. No planned fallback and no
+  silent framework switch. Framework
   licence, aarch64 static packaging, display and input backends
   verified before UI coding.
 - `HOME` and `USER` are unset. Use explicit paths and
