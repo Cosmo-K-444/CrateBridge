@@ -30,11 +30,12 @@ Planning and scaffold repository. This is not a working app yet.
 - Anything not yet decided by Kramer is marked
   "decision needed from Kramer" in the parse-check. Gemini asks;
   Gemini does not decide it alone.
-- Current decision-needed items: source write/delete/move/rename
-  behaviour, and whether a secondary debug/admin web surface is
-  included. The main UI is the LVGL takeover UI either way.
-  Browsing and preview must not modify source files while that
-  decision is pending.
+- Current decision-needed item: whether a secondary debug/admin web
+  surface is included. The main UI is the LVGL takeover UI either way.
+- Decided by Kramer: every source is read-only. No delete, move,
+  rename, or overwrite-in-place. Browsing and preview must not modify
+  source files. Explicit copy/import to a chosen local destination is
+  included; it must not mutate the source.
 
 ## Why this exists
 
@@ -61,8 +62,8 @@ Planning and scaffold repository. This is not a working app yet.
 
 ## Planned shape
 
-1. Browse any included source, then folders and files. Local browsing is
-   read-only by default; delete/move/rename is decision needed from Kramer.
+1. Browse any included source, then folders and files. Every source is
+   read-only: no delete, move, rename, or overwrite-in-place.
 2. Search and filter large sample libraries.
 3. Preview audio with transport controls and waveform.
 4. Inspect MPC projects, programs, expansions, and related files.

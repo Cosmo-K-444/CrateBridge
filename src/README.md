@@ -14,7 +14,7 @@ Scaffold only. No implementation yet.
 Core must not depend on UI shell or protocol backend details.
 
 - `local/` — local storage backend (internal, SD, USB/external,
-  NVMe if present) behind `RemoteSource`, read-only by default.
+  NVMe if present) behind `RemoteSource`, read-only with no source mutation.
 
 ## All browsing sources included
 

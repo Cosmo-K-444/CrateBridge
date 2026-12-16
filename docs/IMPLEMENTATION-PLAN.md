@@ -161,7 +161,7 @@ Local storage work inside the same consolidated build:
    fitted/present; absent/read-only/unmounted states.
 2. `RemoteSource` local backend: list/stat/search/range-read/
    download-copy, capabilities, opaque nodes, no path leakage.
-3. Read-only browse/preview by default; explicit destination picker;
+3. Read-only browse/preview for every source; explicit destination picker;
    no delete/move/rename/overwrite-in-place.
 4. Removal/unmount, permissions, hidden/system folders, large
    folder paging/indexing, symlink loop/escape, path canonicalisation.

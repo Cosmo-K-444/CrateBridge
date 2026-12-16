@@ -45,14 +45,14 @@ Rules:
   not assumed to be SMB paths. A node carries display name, kind, size,
   modified date, and a stable source-local identifier when available.
 - Capability flags declare what a source can do: browse, range-read,
-  search, write, offline cache, account auth.
+  search, offline cache, account auth.
 - Range reads are required for preview and inspection. A source
   without range-read must declare it, and preview falls back to cache
   download or is disabled with a plain message.
 - Search is included for every source: provider/server search where available, otherwise bounded local index/cache search with limits declared.
-- Source write/delete/move/rename behaviour is decision needed
-  from Kramer. Until Kramer decides, browsing and preview are
-  read-only, plus explicit copy/import to a chosen local destination.
+- Decided by Kramer: every source is read-only. No delete, move,
+  rename, or overwrite-in-place, and no source mutation. Explicit
+  copy/import to a chosen local destination is included.
 - Errors are typed: unreachable, auth, expired sign-in, not found,
   permission, quota or rate limit, timeout, unsupported, cancelled.
 - Backends must not log credentials or tokens.
@@ -163,7 +163,7 @@ Google Drive notes:
 
 - Queue with per-file state.
 - Destination abstraction for local storage.
-- Clash policy: skip, replace, rename.
+- Clash policy: skip, or rename the incoming copy. Never overwrite an existing file.
 - Retry and resume where practical.
 - Verification by size, checksum when practical.
 - Sync rules are included with plain copy; any order decision is
@@ -253,8 +253,9 @@ still be proven on hardware.
 - Drives: internal storage, SD card, USB/external drives, NVMe if
   fitted/present. Discovery is re-checked on source-picker open,
   resume, error, and drive-change event where available.
-- Read-only browse/preview/search/inspect by default. Writes happen
-  only through explicit import/copy destination or kit save.
+- Read-only browse/preview/search/inspect for every source. Writes
+  happen only as new files at an explicit import/copy destination or
+  kit save, never by mutating a source file.
 - No delete/move/rename/overwrite-in-place in this build.
 - Removal/unmount: cancel or pause operations safely, invalidate
   cached listings for that drive, mark partial copies incomplete,
