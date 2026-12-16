@@ -1,5 +1,24 @@
 # Decisions
 
+## Scope authority
+
+- Kramer decides what is included, excluded, or decision-needed.
+  Muse and Gemini do not decide scope exclusions.
+- Everything Kramer listed is included in the consolidated build:
+  every browsing source, discovery, browse, search, preview,
+  inspection, import/copy, cache, kit builder, LVGL full-screen
+  takeover UI, restore/watchdog, tests, docs, and packaging.
+- Nothing listed by Kramer may be labelled as a lesser scope item,
+  dropped, or deferred by Muse or Gemini.
+- Anything not yet decided by Kramer is marked
+  "decision needed from Kramer" in the parse-check. Gemini asks;
+  Gemini does not decide it alone.
+- Current decision-needed items: source write/delete/move/rename
+  behaviour, and whether a secondary debug/admin web surface is
+  included. The main UI is the LVGL takeover UI either way.
+  Browsing and preview must not modify source files while that
+  decision is pending.
+
 ## Closed decisions
 
 ### D1. Project licence: GPL-3.0
@@ -26,8 +45,8 @@
 - Status: closed.
 - Every source is implemented in the one consolidated build: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
 - Local browsing/preview is read-only by default; import/copy
-  destinations are explicit; no delete/move in this build.
-- No listed source is optional, designed-for only, or deferred. Provider/API/licence/platform blockers are reported with proven/documented/unknown/blocked evidence, never silently dropped.
+  destinations are explicit; delete/move/rename is decision needed from Kramer.
+- Every listed source is included in the consolidated build. Provider/API/licence/platform blockers are reported with proven/documented/unknown/blocked evidence, never silently dropped.
 - Preview, inspection, import, and kit building depend only on the
   `RemoteSource` abstraction, never on SMB-specific types.
 
@@ -69,7 +88,7 @@
   If LVGL cannot work, Gemini reports evidence as unknown or
   blocked for Kramer's decision. Proven, documented-only, and
   unknown stay separate.
-- Web UI optional debug or admin only, if trivial. Not main UI.
+- Web UI is not the main UI. Whether a secondary debug/admin web surface is included is decision needed from Kramer.
 - No plugin touchscreen UI.
 
 ### D7. SMB library
@@ -121,16 +140,16 @@
 - Drives: internal, SD, USB/external, NVMe if fitted/present.
 - Same LVGL UI and browse/search/preview/import/cache/kit flow as SMB.
 - Behind `RemoteSource`; read-only by default; explicit destinations;
-  no delete/move/rename unless separately approved later.
+  delete/move/rename is decision needed from Kramer.
 - Removal/unmount, permissions, hidden/system folders, large
   folders, and symlinks must be handled safely and honestly.
 
 ## All browsing sources included
 
 - Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
-- None is optional, designed-for only, or deferred. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
+- Every listed source is included in the consolidated build. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
 - Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested first. The app never asks for an account password where official sign-in exists.
 - Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, revoke/sign-out, and account switching are explicit. Saved profiles show only safe labels.
 - Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
 - Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.
-- If a provider API, licence, account approval, or platform route blocks a source, Gemini reports proven, documented, unknown, and blocked evidence for that source. A blocked source is never silently dropped, renamed optional, or claimed working.
+- If a provider API, licence, account approval, or platform route blocks a source, Gemini reports proven, documented, unknown, and blocked evidence for that source. A blocked source is never silently dropped or claimed working.

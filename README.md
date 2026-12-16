@@ -12,6 +12,25 @@ Planning and scaffold repository. This is not a working app yet.
 - Browse, preview, inspection, import, and kit building depend only on
   a common source abstraction, never on SMB-specific types.
 
+## Scope authority
+
+- Kramer decides what is included, excluded, or decision-needed.
+  Muse and Gemini do not decide scope exclusions.
+- Everything Kramer listed is included in the consolidated build:
+  every browsing source, discovery, browse, search, preview,
+  inspection, import/copy, cache, kit builder, LVGL full-screen
+  takeover UI, restore/watchdog, tests, docs, and packaging.
+- Nothing listed by Kramer may be labelled as a lesser scope item,
+  dropped, or deferred by Muse or Gemini.
+- Anything not yet decided by Kramer is marked
+  "decision needed from Kramer" in the parse-check. Gemini asks;
+  Gemini does not decide it alone.
+- Current decision-needed items: source write/delete/move/rename
+  behaviour, and whether a secondary debug/admin web surface is
+  included. The main UI is the LVGL takeover UI either way.
+  Browsing and preview must not modify source files while that
+  decision is pending.
+
 ## Why this exists
 
 - MPC OS 3.11 Network SMB File Share is server-side.
@@ -38,7 +57,7 @@ Planning and scaffold repository. This is not a working app yet.
 ## Planned shape
 
 1. Browse any included source, then folders and files. Local browsing is
-   read-only by default; delete/move is not in this build.
+   read-only by default; delete/move/rename is decision needed from Kramer.
 2. Search and filter large sample libraries.
 3. Preview audio with transport controls and waveform.
 4. Inspect MPC projects, programs, expansions, and related files.
@@ -101,9 +120,9 @@ Every listed source is implemented behind `RemoteSource` in the consolidated bui
 ## All browsing sources included
 
 - Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
-- None is optional, designed-for only, or deferred. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
+- Every listed source is included in the consolidated build. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
 - Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested first. The app never asks for an account password where official sign-in exists.
 - Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, revoke/sign-out, and account switching are explicit. Saved profiles show only safe labels.
 - Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
 - Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.
-- If a provider API, licence, account approval, or platform route blocks a source, Gemini reports proven, documented, unknown, and blocked evidence for that source. A blocked source is never silently dropped, renamed optional, or claimed working.
+- If a provider API, licence, account approval, or platform route blocks a source, Gemini reports proven, documented, unknown, and blocked evidence for that source. A blocked source is never silently dropped or claimed working.

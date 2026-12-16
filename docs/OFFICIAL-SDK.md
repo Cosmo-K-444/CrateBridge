@@ -59,7 +59,7 @@ Launcher folder format:
 Launchers/
   CrateBridge/
     launcher.json
-    button.png        (optional, 70x70)
+    button.png        (70x70 icon; launcher works without it)
     run.sh            (example entry script)
     ... app files ...
 ```
@@ -69,7 +69,7 @@ Launchers/
 - `name` — display name shown in the mode menu.
 - `file` — entry script or executable, for a single build.
 - Or `file32` and `file64` — separate entries per architecture.
-- `button.png` is optional and should be 70x70 pixels.
+- `button.png` is only the launcher icon and should be 70x70 pixels; the launcher works without it.
 
 Entry point guidance:
 
