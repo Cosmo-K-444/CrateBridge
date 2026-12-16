@@ -1,5 +1,7 @@
 # Gemini tasks
 
+Prompt text: [Gemini prompt](GEMINI-PROMPT.md).
+
 Gemini does the coding. Muse provides plan, requirements, review,
 then builds, packages, and tests once consolidated.
 
