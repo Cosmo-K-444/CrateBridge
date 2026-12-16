@@ -105,6 +105,7 @@ Gemini implements the decided design and parse-checks it.
 - [UX](docs/UX.md)
 - [Test plan](docs/TEST-PLAN.md)
 - [Gemini tasks](docs/GEMINI-TASKS.md)
+- [Gemini prompt](docs/GEMINI-PROMPT.md)
 - [Decisions](docs/DECISIONS.md)
 - [Kit-builder references](docs/KIT-BUILDER-REFERENCES.md)
 - [Official SDK](docs/OFFICIAL-SDK.md)
