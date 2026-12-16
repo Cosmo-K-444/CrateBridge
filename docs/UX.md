@@ -81,8 +81,8 @@
 - Actions a source cannot do are hidden or disabled with a reason.
 - On-device entry must be usable with touch. Hardware controls
   help only where their mapping is proven.
-- On-screen keyboard is required. Optional debug or admin web
-  entry may help only if trivial; normal entry is on the MPC screen.
+- On-screen keyboard is required. Secondary debug/admin web entry
+  is decision needed from Kramer; normal entry is on the MPC screen.
 - Password field is masked. Account sources use sign-in flow, never a
   password field in the app.
 - Test connection or sign-in before save.
