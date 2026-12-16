@@ -121,8 +121,8 @@ Workable UI routes:
    supervisor or watchdog, must warn about unsaved work, and must
    never strand the user on a black screen.
 2. Headless service plus web or companion UI.
-   Superseded as the main UI. Secondary debug/admin web surface is
-   decision needed from Kramer. Normal CrateBridge use is on the
+   Superseded as the main UI. Secondary debug is built-in SSH.
+   Normal CrateBridge use is on the
    MPC touchscreen.
 3. Log or file signalling.
    Launcher does a fixed job and writes status to a log or status file.
@@ -164,37 +164,118 @@ Full-screen takeover app, in the one consolidated build:
 4. CrateBridge full-screen UI on the MPC touchscreen: browsing,
    preview control, inspection, import queue, kit builder,
    settings, health, errors, credential entry.
-5. Framework: LVGL, chosen. No planned fallback and no silent
-   framework switch. If LVGL cannot work, report unknown or
-   blocked with evidence.
-   Licence, aarch64 static packaging, display backend, and input
-   backend verified before UI coding.
+5. Framework: LVGL.
+   LVGL Linux DRM/evdev design. No separate proof phase.
+   No silent framework switch. If the DRM/KMS route
+   fails, report error evidence for Kramer's decision.
 6. Clean exit restores MPC. Crash or hang watchdog restores MPC.
    No stranded black screen.
-7. Preview audio route proven on hardware with MPC stopped, with
-   clean release before MPC restarts. If direct audio output is
-   not clean, label it unknown with an honest fallback; do not
-   claim preview works.
+7. Preview audio is direct ALSA output with runtime card
+   enumeration, candidate `hw:CARD=Audio,DEV=0`, device query,
+   resample, and clean ALSA close before MPC restore.
 8. Import copies files to local MPC storage for normal MPC use
    after exit back to MPC.
 
 Not the CrateBridge UI:
 
-- Web or companion UI as main UI. Secondary debug/admin web surface is decision needed from Kramer.
+- Web or companion UI as main UI. Secondary debug is built-in SSH.
 - Plugin touchscreen UI.
 
-## Unknowns to verify before coding
+## Decision-needed items
 
-- Exact current `launcher.json` schema in the SDK at build time.
-- Documented MPC stop or suspend route, save-work warning surface,
-  and restore behaviour after exit, crash, hang, and power loss.
-- Display resolution, framebuffer or DRM/KMS route, evdev touch,
-  rotation, refresh, and display recovery.
-- Pads, buttons, and encoder mapping in takeover. Unknown until
-  proven on hardware.
-- Audio preview output route with MPC stopped, and clean release
-  before MPC restarts.
-- LVGL licence, aarch64 static packaging, display and input
-  backends. If LVGL cannot work, report unknown or blocked with
-  evidence; no silent framework switch.
-- Credential storage mechanism suitable for same-rights execution.
+- Pads, buttons, and encoder mapping in takeover.
+- AFP library choice.
+- Expansion export scope.
+
+Muse researches each item and recommends to Kramer first. Kramer
+decides. Gemini implements the decided design and parse-checks it.
+
+## Decided design
+
+Kramer decided this design. Muse researches design choices and
+recommends to Kramer first. Kramer decides. Gemini implements the
+decided design and parse-checks it. Gemini does not choose a design
+route. A design choice not decided by Kramer is marked decision
+needed from Kramer.
+
+Implementation order decided by Kramer: start with items 1-7, then
+items 8-9. Item 10 from the earlier list is included into item 3, so
+all sources are in item 3 together.
+
+1. Launcher, full-screen takeover app, and packaging.
+2. `RemoteSource` core.
+3. All sources together: local storage, SMB, AFP, Google Drive,
+   Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible
+   storage.
+4. Audio preview and cache.
+5. MPC file inspection.
+6. Import and copy.
+7. Full-screen takeover UI.
+8. Kit builder.
+9. Tests, docs, and packaging.
+
+Stack decided by Kramer:
+
+- C++17 native app.
+- CMake.
+- LVGL.
+- libcurl for HTTP, WebDAV, and cloud sources.
+- Native C libraries behind `RemoteSource`.
+- SMB library: `libsmb2` behind `RemoteSource`.
+
+Sources and credentials:
+
+- Every source is read-only.
+- No delete, move, rename, or overwrite-in-place.
+- Explicit copy/import to a chosen local destination is included.
+- Saved secrets go in a libsodium encrypted vault.
+- Kramer unlocks the vault with PIN or passphrase.
+- Kramer can key in PIN or passphrase once and choose
+  "don't ask again", so later starts auto-unlock saved secrets.
+- Kramer can turn "don't ask again" off.
+- No plain-text secrets.
+- No secrets in logs, repository, fixtures, or screenshots.
+- Saved profiles show source, host or account label, and username,
+  never password or token.
+
+Audio preview:
+
+- Direct ALSA output from CrateBridge.
+- Enumerate ALSA cards at runtime.
+- Prefer the MPC audio card, candidate `hw:CARD=Audio,DEV=0`.
+- Query rate, format, channels, and period from the device.
+- Use `S32_LE` and the other formats the device reports.
+- Decode to stereo float, resample to the device rate, then convert
+  to the device format.
+- Play, stop, seek, loop, waveform peaks, and network buffering stay
+  inside CrateBridge.
+- Close ALSA before MPC restore on exit, crash, hang, and watchdog
+  restore.
+- The consolidated hardware test checks the exact MPC One G2 result:
+  preview sound, volume behaviour, exit restore, and MPC sound after
+  restore.
+
+Display and touch:
+
+1. LVGL Linux DRM/evdev design. No separate proof phase.
+2. Enumerate `/dev/dri/card*` and `/dev/input/event*` at runtime.
+3. Read panel mode from DRM: width, height, refresh, connector,
+   and plane.
+4. Software rendering. No GPU or EGL dependency.
+5. Double buffering and page flip where DRM allows it.
+6. Read touch through evdev, with calibration and axis handling
+   matching the MPC touchscreen.
+7. Restore MPC cleanly on exit, crash, hang, and watchdog restore.
+   No stranded black screen.
+8. The consolidated hardware test checks touch accuracy, scroll,
+   keyboard entry, exit restore, and MPC screen after restore.
+9. If the DRM/KMS route fails on the exact unit, report error
+   evidence for Kramer's decision. No silent framework switch.
+
+Debug:
+
+- Main UI is the LVGL full-screen takeover UI.
+- Secondary debug is built-in SSH.
+- SSH debug is key-only safe.
+- No password-auth assumption.
+- No credentials or tokens in logs or repository.

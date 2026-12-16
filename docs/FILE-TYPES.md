@@ -15,7 +15,7 @@ possible. It does not automatically mean full playback inside this app.
 
 Audio types listed here are included; decoder and licence checks
 are technical dependencies, not scope order decisions.
-Do not claim support from extension alone; verify file content.
+Do not claim support from extension alone; check file content.
 
 Audio metadata to show when available:
 
@@ -28,7 +28,7 @@ Audio metadata to show when available:
 
 ## MPC files
 
-Extensions below are planning targets. Each reader must be verified
+Extensions below are planning targets. Each reader must be checked
 against real fixture files before support is claimed.
 
 | Type | Extensions | Preview meaning |
@@ -36,11 +36,11 @@ against real fixture files before support is claimed.
 | Project | `.xpj` | Name, tempo, tracks, sequences, referenced samples, missing files |
 | Program | `.xpm` | Pad or keygroup summary, referenced samples, missing files |
 | Expansion | `.xpn` | Contents summary, programs, samples, install/import notes |
-| Track | `.xtd`, `.xty` | Track summary, program links, referenced samples; verify |
-| Pattern | `.mpcpattern` | Pattern summary, length, tempo links; verify |
-| Sequence | `.sxq` | Sequence summary, length, tempo; verify |
+| Track | `.xtd`, `.xty` | Track summary, program links, referenced samples; check |
+| Pattern | `.mpcpattern` | Pattern summary, length, tempo links; check |
+| Sequence | `.sxq` | Sequence summary, length, tempo; check |
 | MIDI | `.mid`, `.midi` | Track count, tempo, length, note range |
-| Preset | `.xpl` | Preset name and target type; verify |
+| Preset | `.xpl` | Preset name and target type; check |
 
 ## Dependency resolution
 
@@ -63,7 +63,7 @@ Rules:
 - Project inspection is not project playback.
 - Program inspection is not pad playback unless separately built.
 - Expansion inspection is not installation.
-- Unknown fields stay unknown.
+- Fields not read are left blank.
 - Damaged or newer-format files get a plain error.
 
 Local storage note: the same audio and MPC file-type detection,
@@ -71,14 +71,104 @@ preview, referenced-sample resolution, missing-file reporting, and
 kit-builder rules apply to files on internal, SD, USB/external, and
 NVMe-if-present drives as to SMB files. Referenced paths resolve
 relative to the containing folder/drive first; escaping symlink or
-`..` resolution is blocked unless explicitly allowed by settings.
+`..` resolution is refused unless explicitly allowed by settings.
+
+## Decided design
+
+Kramer decided this design. Muse researches design choices and
+recommends to Kramer first. Kramer decides. Gemini implements the
+decided design and parse-checks it. Gemini does not choose a design
+route. A design choice not decided by Kramer is marked decision
+needed from Kramer.
+
+Implementation order decided by Kramer: start with items 1-7, then
+items 8-9. Item 10 from the earlier list is included into item 3, so
+all sources are in item 3 together.
+
+1. Launcher, full-screen takeover app, and packaging.
+2. `RemoteSource` core.
+3. All sources together: local storage, SMB, AFP, Google Drive,
+   Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible
+   storage.
+4. Audio preview and cache.
+5. MPC file inspection.
+6. Import and copy.
+7. Full-screen takeover UI.
+8. Kit builder.
+9. Tests, docs, and packaging.
+
+Stack decided by Kramer:
+
+- C++17 native app.
+- CMake.
+- LVGL.
+- libcurl for HTTP, WebDAV, and cloud sources.
+- Native C libraries behind `RemoteSource`.
+- SMB library: `libsmb2` behind `RemoteSource`.
+
+Sources and credentials:
+
+- Every source is read-only.
+- No delete, move, rename, or overwrite-in-place.
+- Explicit copy/import to a chosen local destination is included.
+- Saved secrets go in a libsodium encrypted vault.
+- Kramer unlocks the vault with PIN or passphrase.
+- Kramer can key in PIN or passphrase once and choose
+  "don't ask again", so later starts auto-unlock saved secrets.
+- Kramer can turn "don't ask again" off.
+- No plain-text secrets.
+- No secrets in logs, repository, fixtures, or screenshots.
+- Saved profiles show source, host or account label, and username,
+  never password or token.
+
+Audio preview:
+
+- Direct ALSA output from CrateBridge.
+- Enumerate ALSA cards at runtime.
+- Prefer the MPC audio card, candidate `hw:CARD=Audio,DEV=0`.
+- Query rate, format, channels, and period from the device.
+- Use `S32_LE` and the other formats the device reports.
+- Decode to stereo float, resample to the device rate, then convert
+  to the device format.
+- Play, stop, seek, loop, waveform peaks, and network buffering stay
+  inside CrateBridge.
+- Close ALSA before MPC restore on exit, crash, hang, and watchdog
+  restore.
+- The consolidated hardware test checks the exact MPC One G2 result:
+  preview sound, volume behaviour, exit restore, and MPC sound after
+  restore.
+
+Display and touch:
+
+1. LVGL Linux DRM/evdev design. No separate proof phase.
+2. Enumerate `/dev/dri/card*` and `/dev/input/event*` at runtime.
+3. Read panel mode from DRM: width, height, refresh, connector,
+   and plane.
+4. Software rendering. No GPU or EGL dependency.
+5. Double buffering and page flip where DRM allows it.
+6. Read touch through evdev, with calibration and axis handling
+   matching the MPC touchscreen.
+7. Restore MPC cleanly on exit, crash, hang, and watchdog restore.
+   No stranded black screen.
+8. The consolidated hardware test checks touch accuracy, scroll,
+   keyboard entry, exit restore, and MPC screen after restore.
+9. If the DRM/KMS route fails on the exact unit, report error
+   evidence for Kramer's decision. No silent framework switch.
+
+Debug:
+
+- Main UI is the LVGL full-screen takeover UI.
+- Secondary debug is built-in SSH.
+- SSH debug is key-only safe.
+- No password-auth assumption.
+- No credentials or tokens in logs or repository.
 
 ## All browsing sources included
 
 - Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
 - Every listed source is included in the consolidated build. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
 - Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested. The app never asks for an account password where official sign-in exists.
-- Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, revoke/sign-out, and account switching are explicit. Saved profiles show only safe labels.
+- Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, account switching is explicit. Saved profiles show only safe labels.
 - Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
 - Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.
-- If a provider API, licence, account approval, or platform route blocks a source, Gemini reports proven, documented, unknown, and blocked evidence for that source. A blocked source is never silently dropped or claimed working.
+- If a provider API, licence, account approval, or platform route stops a source working, Gemini reports error evidence for Kramer's decision. A source with an error is never silently dropped or claimed working.
