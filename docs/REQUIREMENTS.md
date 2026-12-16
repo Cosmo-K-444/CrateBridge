@@ -10,6 +10,11 @@ It lets the user browse local storage (internal, SD, USB/external drives, NVMe i
 ## Scope authority
 
 - Kramer decides what is included, excluded, or decision-needed.
+- Kramer also decides implementation order. Muse and Gemini do
+  not decide what is implemented first or later. Lists are scope
+  inventories, not order. Technical dependencies may be explained
+  as dependencies only. If an order decision is needed, mark it
+  decision needed from Kramer.
   Muse and Gemini do not decide scope exclusions.
 - Everything Kramer listed is included in the consolidated build:
   every browsing source, discovery, browse, search, preview,
@@ -109,7 +114,7 @@ It lets the user browse local storage (internal, SD, USB/external drives, NVMe i
 ### Full-screen takeover UI
 
 1. UI is a full-screen takeover app on the MPC touchscreen. This
-   supersedes web or companion UI first and plugin UI.
+   supersedes web or companion UI as main UI and plugin UI.
 2. Launcher starts CrateBridge. Save-work warning before takeover,
    with cancel back to MPC. MPC stopped or suspended only by the
    documented route.
@@ -136,7 +141,7 @@ It lets the user browse local storage (internal, SD, USB/external drives, NVMe i
 
 ### Local storage source, required
 
-1. Local storage is a first-class source in the consolidated build,
+1. Local storage is a included source in the consolidated build,
    equal to SMB and every other included source.
 2. Browse MPC internal storage, SD card, USB/external drives, and
    NVMe if fitted and present. Absent drives are shown as absent or
@@ -189,7 +194,7 @@ It lets the user browse local storage (internal, SD, USB/external drives, NVMe i
 
 1. Sign-in uses OAuth device flow or companion sign-in. No password is
    typed into or stored by the app.
-2. First scope is least privilege, read-only access.
+2. Scope is least privilege, read-only access.
 3. Browse My Drive and shared drives when the account allows them.
 4. Shortcuts resolve to their target or are labelled unresolved.
 5. Google-native documents are excluded from audio and MPC preview.
@@ -248,7 +253,7 @@ Local storage acceptance:
 
 - Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
 - Every listed source is included in the consolidated build. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
-- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested first. The app never asks for an account password where official sign-in exists.
+- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested. The app never asks for an account password where official sign-in exists.
 - Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, revoke/sign-out, and account switching are explicit. Saved profiles show only safe labels.
 - Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
 - Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.

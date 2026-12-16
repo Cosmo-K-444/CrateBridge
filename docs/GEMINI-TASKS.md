@@ -6,6 +6,11 @@ then builds, packages, and tests once consolidated.
 ## Scope authority
 
 - Kramer decides what is included, excluded, or decision-needed.
+- Kramer also decides implementation order. Muse and Gemini do
+  not decide what is implemented first or later. Lists are scope
+  inventories, not order. Technical dependencies may be explained
+  as dependencies only. If an order decision is needed, mark it
+  decision needed from Kramer.
   Muse and Gemini do not decide scope exclusions.
 - Everything Kramer listed is included in the consolidated build:
   every browsing source, discovery, browse, search, preview,
@@ -29,9 +34,11 @@ SMB, preview, inspection, import, full-screen takeover UI, or kit
 builder into
 separate phases, approvals, builds, or hardware test rounds.
 
-Internal milestones are work order inside the same build only.
+The list is a scope inventory, not an implementation order.
+Kramer decides implementation order. Technical dependencies may be
+explained as dependencies only.
 
-## First step: parse-check
+## Parse-check
 
 Before coding, Gemini restates in plain English:
 
@@ -61,7 +68,7 @@ patch, with deviation and unknown list.
   SMB-specific types. Use `RemoteSource` and capability flags only.
 - No copyrighted samples or private projects as fixtures.
 - UI is the full-screen takeover app on the MPC touchscreen.
-  This supersedes web or companion UI first and plugin UI.
+  This supersedes web or companion UI as main UI and plugin UI.
 - Save-work warning before takeover. Stop or suspend MPC only by
   the documented route. Clean exit restores MPC. Supervisor or
   watchdog restores MPC after crash or hang. No stranded black
@@ -94,7 +101,7 @@ patch, with deviation and unknown list.
 6. Import and copy queue with progress, retry, clash handling.
 7. Full-screen takeover UI for sources, browse, search, preview,
    inspection, import, kit builder, settings, health, and errors.
-   Touch first; hardware controls only where proven.
+   Touch is primary input; hardware controls only where proven.
 8. Kit builder: pad assignment, mute/choke groups, audition,
    `.xpm` save with copied samples.
 9. Tests, docs, decision updates, install and removal instructions.
@@ -110,7 +117,7 @@ patch, with deviation and unknown list.
 6. Decision updates with reasons.
 7. One consolidated hardware test plan.
 
-Local storage is required in the consolidated build, first-class
+Local storage is required in the consolidated build, included equally
 with SMB. Implement it behind `RemoteSource`, read-only by default,
 explicit copy destinations, delete/move/rename decision needed from Kramer, and safe handling of
 drive removal/unmount, permissions, hidden/system folders, large
@@ -120,7 +127,7 @@ folders, and symlinks.
 
 - Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
 - Every listed source is included in the consolidated build. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
-- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested first. The app never asks for an account password where official sign-in exists.
+- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested. The app never asks for an account password where official sign-in exists.
 - Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, revoke/sign-out, and account switching are explicit. Saved profiles show only safe labels.
 - Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
 - Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.

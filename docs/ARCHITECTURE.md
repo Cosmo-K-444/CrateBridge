@@ -5,7 +5,9 @@
 Kramer decides included, excluded, and decision-needed scope.
 Claude and Gemini do not decide scope exclusions. Everything
 Kramer listed is included. Anything not yet decided by Kramer is
-marked decision needed from Kramer.
+marked decision needed from Kramer. Kramer also decides
+implementation order; lists are scope inventories, not order, and
+technical dependencies are explained as dependencies only.
 
 
 One browsing, preview, inspection, import, and kit-builder model.
@@ -97,7 +99,7 @@ Google Drive notes:
 - OAuth device flow or companion sign-in. No password handling.
 - Drive API listing and metadata for browse and search.
 - File download with range requests for preview and inspection.
-- Least-privilege read-only scope first.
+- Least-privilege read-only scope.
 - Shared drives and shortcuts handled explicitly.
 - Google-native files excluded from preview and import as audio or MPC
   files.
@@ -144,7 +146,7 @@ Google Drive notes:
 ### Audio decoder and player
 
 - WAV, AIFF/AIF, FLAC, MP3, and OGG in consolidated build.
-- FLAC, MP3, and OGG next.
+- FLAC, MP3, and OGG are included.
 - Sample-rate conversion only where needed.
 - Audio output route is a hardware-verified decision.
 
@@ -164,12 +166,13 @@ Google Drive notes:
 - Clash policy: skip, replace, rename.
 - Retry and resume where practical.
 - Verification by size, checksum when practical.
-- Sync rules only after plain copy is proven.
+- Sync rules are included with plain copy; any order decision is
+  decision needed from Kramer.
 
 ### UI shell: full-screen takeover app
 
 Decided. CrateBridge UI is a full-screen takeover app on the MPC
-touchscreen. This supersedes web or companion UI first and plugin UI.
+touchscreen. This supersedes web or companion UI as main UI and plugin UI.
 Official SDK facts are in [Official SDK](OFFICIAL-SDK.md).
 Key limit: a 3.11 launcher is headless while MPC runs.
 It gets no window, screen, input, or progress display.
@@ -270,7 +273,7 @@ still be proven on hardware.
 
 - Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
 - Every listed source is included in the consolidated build. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
-- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested first. The app never asks for an account password where official sign-in exists.
+- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested. The app never asks for an account password where official sign-in exists.
 - Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, revoke/sign-out, and account switching are explicit. Saved profiles show only safe labels.
 - Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
 - Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.
