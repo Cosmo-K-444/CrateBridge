@@ -3,7 +3,8 @@
 ## Principle
 
 One browsing, preview, inspection, import, and kit-builder model.
-SMB in the consolidated build. AFP, Google Drive, and other
+SMB and local storage in the consolidated build. AFP, Google
+Drive, and other
 sources are designed-for behind
 the same interface. No feature above the interface may depend on
 SMB-specific types, paths, errors, or auth.
@@ -87,7 +88,6 @@ decision before coding:
 4. WebDAV.
 5. SFTP.
 6. HTTP index.
-7. Local folder or USB.
 8. S3-compatible storage.
 
 Google Drive notes:
@@ -238,3 +238,27 @@ still be proven on hardware.
 - Network errors keep source, location, and operation context without
   credentials or tokens.
 - Unknown platform behaviour is labelled unknown in docs and UI.
+
+### Local storage backend, required
+
+- Implements `RemoteSource`; nodes remain opaque references, with
+  drive identity, present/absent/read-only state, and capability
+  flags. No local path leaks into UI/preview/kit code.
+- Drives: internal storage, SD card, USB/external drives, NVMe if
+  fitted/present. Discovery is re-checked on source-picker open,
+  resume, error, and drive-change event where available.
+- Read-only browse/preview/search/inspect by default. Writes happen
+  only through explicit import/copy destination or kit save.
+- No delete/move/rename/overwrite-in-place in this build.
+- Removal/unmount: cancel or pause operations safely, invalidate
+  cached listings for that drive, mark partial copies incomplete,
+  never report success, allow retry after reinsertion.
+- Permissions/read-only: per-folder/file errors with context;
+  search skips unreadable entries and reports skipped count.
+- Hidden/system folders hidden by default; explicit show-hidden
+  setting; system folders labelled/protected as destinations.
+- Large folders: paged/incremental listing, cancelable indexing,
+  bounded memory, UI stays responsive.
+- Symlinks not followed outside selected root by default; loop,
+  broken, and escaping links labelled; canonical path checks block
+  `..` escape.

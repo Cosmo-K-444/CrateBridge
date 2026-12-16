@@ -36,7 +36,7 @@ Nothing is claimed working until the consolidated test run proves it.
      errors, profiles, and fake second source for tests.
    - Browse, preview, inspection, import, and kit building depend
      only on this abstraction, never on SMB-specific types.
-3. SMB2/3 client
+3. SMB2/3 client and local storage source
    - Library choice from licence, auth, signing, encryption, range
      reads, ARM64 build, and maintenance evidence.
    - Manual server entry, connection test, share and folder listing,
@@ -88,7 +88,7 @@ Nothing is claimed working until the consolidated test run proves it.
 ## Designed-for, not implemented in this build
 
 AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index,
-local folder or USB, and S3-compatible storage stay behind the
+S3-compatible storage stay behind the
 `RemoteSource` design. Do not implement them in the consolidated
 build unless Kramer separately says include that source.
 
@@ -150,7 +150,21 @@ One run, in order:
 4. Connect to NAS share and computer share, browse and search.
 5. Preview short and long audio, check waveform, cache, and sound.
 6. Inspect MPC project, program, and expansion fixtures.
-7. Import to internal, SD, and USB destinations.
+7. Import/copy to explicit internal, SD, USB/external, and
+   NVMe-if-present destinations; local-to-local and SMB-to-local.
 8. Build and save a kit, exit to MPC, load it in normal workflow.
 9. Recover from Wi-Fi drop and NAS sleep.
 10. Exit, remove CrateBridge, confirm MPC returns to normal.
+
+Local storage work inside the same consolidated build:
+
+1. Drive discovery/state for internal, SD, USB/external, NVMe if
+   fitted/present; absent/read-only/unmounted states.
+2. `RemoteSource` local backend: list/stat/search/range-read/
+   download-copy, capabilities, opaque nodes, no path leakage.
+3. Read-only browse/preview by default; explicit destination picker;
+   no delete/move/rename/overwrite-in-place.
+4. Removal/unmount, permissions, hidden/system folders, large
+   folder paging/indexing, symlink loop/escape, path canonicalisation.
+5. Same LVGL browse/search/preview/inspect/import/cache/kit flow as
+   SMB, including kit samples sourced from local drives.

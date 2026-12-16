@@ -70,7 +70,9 @@ patch, with deviation and unknown list.
    [Official SDK](OFFICIAL-SDK.md) and current official SDK docs.
 2. `RemoteSource` core, registry, capabilities, auth states,
    errors, profiles, fake second source.
-3. SMB2/3 client, browse, search, saved profiles, clear errors.
+3. SMB2/3 client and local storage source (internal, SD,
+   USB/external, NVMe if present), browse, search, saved SMB
+   profiles, clear errors, same preview/import/kit flow.
 4. Audio preview, waveform, cache, network-drop handling.
 5. MPC file inspection and missing-dependency report.
 6. Import and copy queue with progress, retry, clash handling.
@@ -91,3 +93,10 @@ patch, with deviation and unknown list.
 5. Unknown list: proven, documented-only, and unknown kept separate.
 6. Decision updates with reasons.
 7. One consolidated hardware test plan.
+
+Local storage is required in the consolidated build, first-class
+with SMB. Implement it behind `RemoteSource`, read-only by default,
+explicit copy destinations, no delete/move, and safe handling of
+drive removal/unmount, permissions, hidden/system folders, large
+folders, and symlinks. Do not treat local folder/USB as designed-for
+only.

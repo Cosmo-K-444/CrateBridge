@@ -5,10 +5,12 @@ Planning and scaffold repository. This is not a working app yet.
 ## Goal
 
 - Let an MPC standalone unit browse sound-file sources as a client.
-- First source: SMB2/3, for NAS and computer shares.
+- First-class sources: SMB2/3 for NAS/computer shares, and local
+  storage: MPC internal storage, SD card, USB/external drives,
+  and NVMe if fitted/present.
 - Later sources may include AFP, Google Drive, Dropbox, OneDrive,
-  WebDAV, SFTP, HTTP index, local folder or USB, and S3-compatible
-  storage, each only after its own decision.
+  WebDAV, SFTP, HTTP index, and S3-compatible storage, each only
+  after its own decision.
 - Preview audio files from the source inside the app.
 - Inspect MPC file types from the source inside the app.
 - Copy or sync selected files to local MPC storage for normal use.
@@ -40,7 +42,9 @@ Planning and scaffold repository. This is not a working app yet.
 
 ## Planned shape
 
-1. Browse a source: server, share or account, folders, and files.
+1. Browse a source: SMB server/share, local drive, or later
+   account source; then folders and files. Local browsing is
+   read-only by default; delete/move is not in this build.
 2. Search and filter large sample libraries.
 3. Preview audio with transport controls and waveform.
 4. Inspect MPC projects, programs, expansions, and related files.
@@ -55,7 +59,9 @@ No small phases. One consolidated Gemini build scope in one pass:
 1. Launcher-started full-screen takeover app and packaging, with
    save-work warning, clean exit, crash watchdog, and MPC restore.
 2. `RemoteSource` core with capability flags and fake-source tests.
-3. SMB2/3 client: connect, browse, search, saved profiles.
+3. SMB2/3 client plus local storage source (internal, SD,
+   USB/external, NVMe if present): browse, search, preview,
+   import/copy, kit building through the same flow.
 4. Audio preview, waveform, cache, and MPC file inspection.
 5. Import and copy queue to local MPC storage.
 6. Full-screen touchscreen UI for browse, search, preview,
