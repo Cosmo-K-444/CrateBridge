@@ -65,7 +65,7 @@ patch, with deviation and Decision-needed list.
 - This project is GPL-3.0. Include dependency licence notices in
   packaging.
 - SMB library is `libsmb2` behind `RemoteSource`.
-- AFP library choice is decision needed from Kramer.
+- AFP uses the decided Netatalk Client GPL-2.0 separate-helper design.
 - No credentials or account tokens in code, tests, logs, or fixtures.
 - Preview, inspection, import, and kit-builder code must not import
   SMB-specific types. Use `RemoteSource` and capability flags only.
@@ -87,7 +87,7 @@ patch, with deviation and Decision-needed list.
 - Web UI is not the main UI. Secondary debug is built-in SSH.
 - No plugin touchscreen UI.
 - No native drive mount claims.
-- AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage are included. Never omit or defer a listed source; report source errors with evidence for Kramer's decision.
+- AFP, Google Drive, Dropbox, and OneDrive are included. Never omit or defer a listed source; report source errors with evidence for Kramer's decision.
 - Tests are required across the whole scope.
 - One review branch for the consolidated build.
 - Branch or patch must list tests run, deviations, and decision-needed items.
@@ -99,7 +99,7 @@ patch, with deviation and Decision-needed list.
    [Official SDK](OFFICIAL-SDK.md) and current official SDK docs.
 2. `RemoteSource` core, registry, capabilities, auth states,
    errors, profiles, fake second source.
-3. Every source backend: local internal/SD/USB/external/NVMe-if-present, SMB2/3, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, S3-compatible storage; browse, search, safe auth/profiles, clear errors, same preview/import/cache/kit flow.
+3. Every source backend: local internal/SD/USB/external/NVMe-if-present, SMB2/3, AFP, Google Drive, Dropbox, OneDrive; browse, search, safe auth/profiles, clear errors, same preview/import/cache/kit flow.
 4. Audio preview, waveform, cache, network-drop handling.
 5. MPC file inspection and missing-dependency report.
 6. Import and copy queue with progress, retry, clash handling.
@@ -112,6 +112,61 @@ patch, with deviation and Decision-needed list.
 9. Tests, docs, decision updates, install and removal instructions.
 One consolidated hardware test plan for MPC One G2 is part of
 item 9.
+
+## AFP and preview warp specifics
+
+AFP design, decided by Kramer:
+
+- Treat Netatalk Client as GPL-2.0.
+- Do not link Netatalk Client code into the GPL-3.0 CrateBridge
+  binary. Do not copy Netatalk Client code into CrateBridge source.
+- AFP runs in a separate helper process using Netatalk Client.
+- CrateBridge talks to the AFP helper through defined local IPC.
+  The helper sits behind `RemoteSource`, with the same browse,
+  search, preview, MPC inspection, import/cache, and kit-builder
+  flow as every other source.
+- Package ships GPL-2.0 licence notices for the helper and the
+  corresponding source offer/source for the helper.
+- Gemini must not decide the licence, guess or-later status,
+  switch AFP library, or drop AFP.
+- If the helper route cannot build or run, Gemini reports error
+  evidence for Kramer's decision.
+
+Preview warp, decided by Kramer:
+
+- Preview engine warps BPM and pitch to match current MPC
+  settings.
+- BPM warp has its own on/off toggle. Pitch warp has its own
+  on/off toggle. The toggles are separate.
+- Warp style is the Ableton-style Complex Pro job: polyphonic
+  time-stretch and pitch shift with transient preservation.
+  No Ableton code and no zplane elastique code. UI label is
+  "Warp", not "Complex Pro".
+- Warp engines included: Rubber Band R3 and Signalsmith Stretch.
+  UI has an engine choice option. Default engine is Rubber Band
+  R3. SoundTouch is not included.
+- BPM warp on: time-stretch from original BPM to target BPM,
+  pitch preserved unless pitch warp is also on.
+- Pitch warp on: pitch-shift from original key/root to target
+  key/root, tempo preserved unless BPM warp is also on.
+- Both on: one warp process with time ratio and pitch shift
+  together, no double processing.
+- Preview shows original BPM/key, target BPM/key, stretch ratio,
+  semitone shift, and source/confidence of BPM/key values.
+- Manual override for original BPM, original key/root, target
+  BPM, and target key/root.
+
+Preview warp setting sources: decision needed from Kramer.
+Muse recommendation only, not decided:
+
+- Target BPM/key: read the saved current MPC project `.xpj`
+  after the save-first warning; manual entry fallback in
+  CrateBridge, remembering last values.
+- Sample original BPM/key: file metadata first, filename second,
+  detection third with confidence shown, manual override always.
+- Low-confidence sample: warp stays off for that sample until
+  Kramer sets original BPM/key. No silent wrong warp.
+- Gemini must not guess the setting-source route.
 
 ## Deliverables
 
@@ -145,8 +200,7 @@ all sources are in item 3 together.
 1. Launcher, full-screen takeover app, and packaging.
 2. `RemoteSource` core.
 3. All sources together: local storage, SMB, AFP, Google Drive,
-   Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible
-   storage.
+   Dropbox, and OneDrive.
 4. Audio preview and cache.
 5. MPC file inspection.
 6. Import and copy.
@@ -159,7 +213,7 @@ Stack decided by Kramer:
 - C++17 native app.
 - CMake.
 - LVGL.
-- libcurl for HTTP, WebDAV, and cloud sources.
+- libcurl for HTTP and cloud sources.
 - Native C libraries behind `RemoteSource`.
 - SMB library: `libsmb2` behind `RemoteSource`.
 
@@ -222,7 +276,7 @@ Debug:
 
 ## All browsing sources included
 
-- Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
+- Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, and OneDrive.
 - Every listed source is included in the consolidated build. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
 - Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested. The app never asks for an account password where official sign-in exists.
 - Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, account switching is explicit. Saved profiles show only safe labels.
