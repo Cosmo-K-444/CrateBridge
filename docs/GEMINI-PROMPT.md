@@ -31,7 +31,7 @@ Implementation order I decided: start with items 1-7, then items 8-9. Item 10 fr
 
 1. Launcher, full-screen takeover app, and packaging.
 2. RemoteSource core.
-3. All sources together: local storage, SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
+3. All sources together: local storage, SMB, AFP, Google Drive, Dropbox, and OneDrive.
 4. Audio preview and cache.
 5. MPC file inspection.
 6. Import and copy.
@@ -40,7 +40,7 @@ Implementation order I decided: start with items 1-7, then items 8-9. Item 10 fr
 9. Tests, docs, and packaging.
 
 Decided design:
-1. Stack: C++17 native app, CMake, LVGL, libcurl for HTTP, WebDAV, and cloud sources, native C libraries behind RemoteSource.
+1. Stack: C++17 native app, CMake, LVGL, libcurl for HTTP and cloud sources, native C libraries behind RemoteSource.
 2. SMB library: libsmb2 behind RemoteSource.
 3. Every source is read-only. No delete, move, rename, or overwrite-in-place. Explicit copy/import to a chosen local destination is included and must not mutate the source.
 4. Saved secrets go in a libsodium encrypted vault. I unlock the vault with PIN or passphrase. I can key in PIN or passphrase once and choose "don't ask again", so later starts auto-unlock saved secrets. I can turn "don't ask again" off. No plain-text secrets. No secrets in logs, repository, fixtures, or screenshots.
@@ -57,12 +57,12 @@ Decided design:
    9. If the DRM/KMS route fails on the exact unit, report error evidence for my decision. No silent framework switch.
 7. Main UI is the LVGL full-screen takeover UI. Secondary debug is built-in SSH, key-only safe, with no password-auth assumption and no credentials or tokens in logs or repository.
 8. Pads, buttons, and encoder mapping are decision needed from me.
-9. AFP library choice is decision needed from me.
+9. Preview warp setting sources are decision needed from me. Muse recommendation is stated in the preview warp section; it is not decided.
 10. Expansion export scope is decision needed from me.
 
 What CrateBridge is:
 1. An app for MPC standalone units, starting with my MPC One G2 on MPC OS 3.11.
-2. It browses sound-file sources as a client. Every browsing source is included: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage.
+2. It browses sound-file sources as a client. Every browsing source is included: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, and OneDrive.
 3. Each source implements RemoteSource list, stat, search, range-read, download, auth state, and capabilities, using the same browse, preview, inspection, import/cache, and kit flow.
 4. Account sources use OAuth, device-code, or companion sign-in with read-only scopes. Guest, password, or key authentication is used only where the protocol supports it. The app never asks for an account password where official sign-in exists.
 5. Shared drives, shared folders, team spaces, shortcuts, links, quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial range-read failure map to plain retryable errors.
@@ -97,7 +97,7 @@ Then stop and wait for my confirmation. Do not code before I confirm the parse-c
 After I confirm, do the whole scope in my decided order:
 1. Launcher, supervisor, watchdog, MPC restore, and packaging: launcher.json, 70x70 button.png icon, POSIX sh entry script, logging, alternate log location, single-instance guard, save-work warning before takeover, documented MPC stop or suspend route, clean exit restore, crash and hang watchdog restore, idempotent restore, health signal. No stranded black screen.
 2. RemoteSource core: interface, capability flags, auth states, source registry, errors, profiles, fake second source for tests.
-3. All sources together: local storage, SMB with libsmb2, AFP, Google Drive, Dropbox, OneDrive, WebDAV, SFTP, HTTP index, and S3-compatible storage. Manual server entry, share and folder browse, search, sorting, filtering, saved profiles with secrets in the decided credential vault, clear errors, SMB1-only refusal, discovery by manual entry, mDNS, and WS-Discovery. Every source is read-only. Explicit import/copy destinations do not mutate the source. Safe drive removal and unmount, permissions, hidden and system folders, large-folder paging and cancelable indexing, symlink loop, broken link, and escape handling with no follow outside root by default.
+3. All sources together: local storage, SMB with libsmb2, AFP, Google Drive, Dropbox, and OneDrive. Manual server entry, share and folder browse, search, sorting, filtering, saved profiles with secrets in the decided credential vault, clear errors, SMB1-only refusal, discovery by manual entry, mDNS, and WS-Discovery. Every source is read-only. Explicit import/copy destinations do not mutate the source. Safe drive removal and unmount, permissions, hidden and system folders, large-folder paging and cancelable indexing, symlink loop, broken link, and escape handling with no follow outside root by default.
 4. Audio preview and cache: range-read streaming, WAV, AIFF/AIF, FLAC, MP3, and OGG decoders, direct ALSA output as decided above, play, stop, seek, loop, waveform peaks, cache, latency and network-drop handling.
 5. MPC file inspection: file-type detection by content, metadata, referenced-sample extraction, relative-path resolution, missing-file report, referenced-audio preview links. Fields not read are left blank.
 6. Import and copy: explicit destination picker for internal, SD, USB/external, and NVMe if present, queue, progress, retry, clash and case-clash handling, same-drive and cross-drive copy, destination-inside-source warning, insufficient-space handling, size check, checksum check when practical, network and drive-removal interruption recovery with partial copies marked incomplete. Never overwrite an existing file.
@@ -134,3 +134,58 @@ Deliverables when done:
 7. The one consolidated hardware test plan.
 
 Start with the parse-check only, then wait for my confirmation.
+
+AFP and preview warp specifics:
+
+AFP design, decided by Kramer:
+
+- Treat Netatalk Client as GPL-2.0.
+- Do not link Netatalk Client code into the GPL-3.0 CrateBridge
+  binary. Do not copy Netatalk Client code into CrateBridge source.
+- AFP runs in a separate helper process using Netatalk Client.
+- CrateBridge talks to the AFP helper through defined local IPC.
+  The helper sits behind `RemoteSource`, with the same browse,
+  search, preview, MPC inspection, import/cache, and kit-builder
+  flow as every other source.
+- Package ships GPL-2.0 licence notices for the helper and the
+  corresponding source offer/source for the helper.
+- Gemini must not decide the licence, guess or-later status,
+  switch AFP library, or drop AFP.
+- If the helper route cannot build or run, Gemini reports error
+  evidence for Kramer's decision.
+
+Preview warp, decided by Kramer:
+
+- Preview engine warps BPM and pitch to match current MPC
+  settings.
+- BPM warp has its own on/off toggle. Pitch warp has its own
+  on/off toggle. The toggles are separate.
+- Warp style is the Ableton-style Complex Pro job: polyphonic
+  time-stretch and pitch shift with transient preservation.
+  No Ableton code and no zplane elastique code. UI label is
+  "Warp", not "Complex Pro".
+- Warp engines included: Rubber Band R3 and Signalsmith Stretch.
+  UI has an engine choice option. Default engine is Rubber Band
+  R3. SoundTouch is not included.
+- BPM warp on: time-stretch from original BPM to target BPM,
+  pitch preserved unless pitch warp is also on.
+- Pitch warp on: pitch-shift from original key/root to target
+  key/root, tempo preserved unless BPM warp is also on.
+- Both on: one warp process with time ratio and pitch shift
+  together, no double processing.
+- Preview shows original BPM/key, target BPM/key, stretch ratio,
+  semitone shift, and source/confidence of BPM/key values.
+- Manual override for original BPM, original key/root, target
+  BPM, and target key/root.
+
+Preview warp setting sources: decision needed from Kramer.
+Muse recommendation only, not decided:
+
+- Target BPM/key: read the saved current MPC project `.xpj`
+  after the save-first warning; manual entry fallback in
+  CrateBridge, remembering last values.
+- Sample original BPM/key: file metadata first, filename second,
+  detection third with confidence shown, manual override always.
+- Low-confidence sample: warp stays off for that sample until
+  Kramer sets original BPM/key. No silent wrong warp.
+- Gemini must not guess the setting-source route.
