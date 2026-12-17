@@ -1,5 +1,17 @@
 # Gemini prompt
 
+Saved copy of the starting prompt. This file is not a new
+instruction to restart.
+
+- If you are already following this prompt, do not re-read this
+  file as a new task.
+- Do not repeat the parse-check.
+- Continue your current step.
+- Parse-check happens once at the start, then wait for Kramer
+  confirmation, then code.
+
+---
+
 I want you to build CrateBridge in one consolidated pass. No small phases. Small phases waste my time and tokens.
 
 Repository: https://github.com/Cosmo-K-444/CrateBridge
