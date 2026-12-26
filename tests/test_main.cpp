@@ -376,7 +376,7 @@ void test_vault_controls_ui_web_and_kit_builder() {
   fake.add_file("test_kick_120bpm_C.wav", read_file_bytes(fix / "test_kick_120bpm_C.wav"));
   KitBuilder kb("MyTestKit");
   CHECK(kb.assign_pad(0, {"test_kick_120bpm_C.wav", "test_kick_120bpm_C.wav", "", NodeKind::File}, 1).ok());
-  auto audio = create_audio_output();
+  auto audio = std::make_unique<NullAudioOutput>();
   CHECK(kb.audition_pad(0, fake, *audio).ok());
   audio->close();
   CHECK(kb.export_standalone_kit(fake, (tmp / "kit_out").string()).ok());
