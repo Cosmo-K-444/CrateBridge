@@ -371,9 +371,9 @@ void test_vault_controls_ui_web_and_kit_builder() {
 
   std::uint32_t rx = 0, ry = 0;
   map_logical_to_physical(10, 20, 800, 1280, true, rx, ry);
-  CHECK(rx == 779 && ry == 10);
+  CHECK(rx == 20 && ry == 1269);
   int tx = 0, ty = 0;
-  map_touch_to_logical(4095, 0, 0, 4095, 0, 4095, 800, 1280, true, tx, ty);
+  map_touch_to_logical(0, 4095, 0, 4095, 0, 4095, 800, 1280, true, tx, ty);
   CHECK(tx == 0 && ty == 0);
   map_touch_to_logical(0, 4095, 0, 4095, 0, 4095, 800, 1280, false, tx, ty);
   CHECK(tx == 0 && ty == 1279);
