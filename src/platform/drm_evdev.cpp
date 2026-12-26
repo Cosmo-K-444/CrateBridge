@@ -566,6 +566,7 @@ Error DrmEvdevBackend::initialize() {
 void DrmEvdevBackend::flush_rect(int x1, int y1, int x2, int y2,
                                  const std::uint32_t* src_xrgb,
                                  int src_stride_px) {
+  std::lock_guard<std::mutex> lock(fb_mutex_);
   if (!active_ || !map_ptr_ || !src_xrgb) return;
   std::uint32_t bpp = bytes_per_pixel(mode_.format);
   int lx_min = std::max(0, x1);
@@ -588,6 +589,51 @@ void DrmEvdevBackend::flush_rect(int x1, int y1, int x2, int y2,
       }
     }
   }
+}
+
+bool DrmEvdevBackend::capture_logical_rgb(std::vector<std::uint8_t>& out_rgb,
+                                          std::uint32_t& out_w,
+                                          std::uint32_t& out_h) const {
+  std::lock_guard<std::mutex> lock(fb_mutex_);
+  if (!active_ || !map_ptr_ || !mode_.real_drm ||
+      mode_.width == 0 || mode_.height == 0) {
+    return false;
+  }
+  out_w = mode_.width;
+  out_h = mode_.height;
+  out_rgb.resize(static_cast<std::size_t>(out_w) * out_h * 3u);
+  std::uint32_t bpp = bytes_per_pixel(mode_.format);
+
+  for (std::uint32_t ly = 0; ly < out_h; ++ly) {
+    for (std::uint32_t lx = 0; lx < out_w; ++lx) {
+      std::uint32_t px = 0, py = 0;
+      map_logical_to_physical(lx, ly, mode_.physical_width, mode_.physical_height,
+                              mode_.rotated_90_cw, px, py);
+      std::size_t off = static_cast<std::size_t>(py) * dumb_pitch_ +
+                        static_cast<std::size_t>(px) * bpp;
+      std::size_t dst_off = (static_cast<std::size_t>(ly) * out_w + lx) * 3u;
+      if (off + bpp > dumb_size_) {
+        out_rgb[dst_off] = out_rgb[dst_off + 1] = out_rgb[dst_off + 2] = 0;
+        continue;
+      }
+      const std::uint8_t* src = map_ptr_ + off;
+      if (mode_.format == DrmPixelFormat::Xrgb8888) {
+        out_rgb[dst_off] = src[2];      // R
+        out_rgb[dst_off + 1] = src[1];  // G
+        out_rgb[dst_off + 2] = src[0];  // B
+      } else if (mode_.format == DrmPixelFormat::Xbgr8888) {
+        out_rgb[dst_off] = src[0];      // R
+        out_rgb[dst_off + 1] = src[1];  // G
+        out_rgb[dst_off + 2] = src[2];  // B
+      } else {
+        std::uint16_t v = static_cast<std::uint16_t>(src[0] | (src[1] << 8));
+        out_rgb[dst_off] = static_cast<std::uint8_t>(((v >> 11) & 0x1Fu) * 255u / 31u);
+        out_rgb[dst_off + 1] = static_cast<std::uint8_t>(((v >> 5) & 0x3Fu) * 255u / 63u);
+        out_rgb[dst_off + 2] = static_cast<std::uint8_t>((v & 0x1Fu) * 255u / 31u);
+      }
+    }
+  }
+  return true;
 }
 
 void DrmEvdevBackend::poll_touch(TouchState& out) {
@@ -624,6 +670,7 @@ void DrmEvdevBackend::poll_touch(TouchState& out) {
 }
 
 void DrmEvdevBackend::shutdown() {
+  std::lock_guard<std::mutex> lock(fb_mutex_);
   close_evdev_touch();
 #if CRATEBRIDGE_HAVE_LIBDRM
   if (drm_fd_ >= 0) {

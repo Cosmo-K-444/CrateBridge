@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -76,6 +77,12 @@ class DrmEvdevBackend {
   void flush_rect(int x1, int y1, int x2, int y2,
                   const std::uint32_t* src_xrgb, int src_stride_px);
 
+  // Thread-safe capture of the upright logical framebuffer as packed RGB888.
+  // Returns false when no active mapped DRM dumb buffer is present.
+  bool capture_logical_rgb(std::vector<std::uint8_t>& out_rgb,
+                           std::uint32_t& out_w,
+                           std::uint32_t& out_h) const;
+
   // Non-blocking evdev touch poll (protocol B slot 0 or single-touch ABS_X/Y).
   void poll_touch(TouchState& out);
 
@@ -98,6 +105,7 @@ class DrmEvdevBackend {
   std::uint64_t dumb_size_ = 0;
   std::uint32_t dumb_pitch_ = 0;
   std::uint8_t* map_ptr_ = nullptr;
+  mutable std::mutex fb_mutex_;
   void* saved_crtc_ = nullptr;  // drmModeCrtc* when CRATEBRIDGE_HAVE_LIBDRM == 1
 
   int touch_fd_ = -1;

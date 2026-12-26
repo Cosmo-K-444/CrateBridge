@@ -43,6 +43,7 @@ class SmbSource : public RemoteSource {
                     ProgressCallback progress = nullptr) override;
 
   static bool is_smb1_error_message(const std::string& msg);
+  static std::string format_errno_message(int rc, const char* libsmb2_msg = nullptr);
 
  private:
   smb2_context* ctx_ = nullptr;

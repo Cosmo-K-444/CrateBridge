@@ -31,6 +31,7 @@ struct AppSettings {
   std::uint16_t web_companion_port = 8765;
   bool web_companion_enabled = true;
   bool vault_dont_ask_again = false;  // Convenience-only (D9)
+  std::string screenshot_dir;
   WarpSettings warp;
   std::vector<SourceProfile> profiles;
 

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <fstream>
@@ -35,6 +36,36 @@ bool SmbSource::is_smb1_error_message(const std::string& msg) {
          lower.find("dialect") != std::string::npos ||
          lower.find("nt lm 0.12") != std::string::npos ||
          lower.find("protocol not supported") != std::string::npos;
+}
+
+std::string SmbSource::format_errno_message(int rc, const char* libsmb2_msg) {
+  std::string raw = (libsmb2_msg && libsmb2_msg[0] != '\0') ? std::string(libsmb2_msg) : std::string{};
+  int errnum = 0;
+  if (rc < 0) {
+    errnum = -rc;
+  } else {
+    const std::string prefix = "Unknown error -";
+    std::size_t pos = raw.find(prefix);
+    if (pos != std::string::npos) {
+      std::size_t start = pos + prefix.size();
+      std::size_t end = start;
+      while (end < raw.size() && std::isdigit(static_cast<unsigned char>(raw[end]))) {
+        ++end;
+      }
+      if (end > start) {
+        errnum = std::atoi(raw.substr(start, end - start).c_str());
+      }
+    }
+  }
+  bool is_unknown_neg = (raw.find("Unknown error -") != std::string::npos) || raw.empty();
+  if (errnum > 0 && is_unknown_neg) {
+    const char* s = std::strerror(errnum);
+    if (s && s[0] != '\0') {
+      return std::string(s) + " (" + std::to_string(errnum) + ")";
+    }
+    return "errno " + std::to_string(errnum);
+  }
+  return raw.empty() ? ("SMB error " + std::to_string(rc)) : raw;
 }
 
 CapabilityFlags SmbSource::capabilities() const {
@@ -74,7 +105,7 @@ Error SmbSource::connect(const SourceProfile& profile,
   const char* user_arg = creds.guest ? "guest" : creds.username.c_str();
   int rc = smb2_connect_share(ctx_, profile.host.c_str(), profile.share.c_str(), user_arg);
   if (rc < 0) {
-    std::string err = smb2_get_error(ctx_) ? smb2_get_error(ctx_) : "SMB connect failed";
+    std::string err = format_errno_message(rc, smb2_get_error(ctx_));
     Logger::instance().log(LogLevel::Error, "smb",
                            "connect failed host=" + profile.host + " share=" + profile.share +
                                " err=" + err);
@@ -111,7 +142,7 @@ Result<ListResult> SmbSource::list(const Node& node, const ListOptions& options)
 
   smb2dir* dir = smb2_opendir(ctx_, to_smb_path(norm.value).c_str());
   if (!dir) {
-    std::string err = smb2_get_error(ctx_) ? smb2_get_error(ctx_) : "opendir failed";
+    std::string err = format_errno_message(0, smb2_get_error(ctx_));
     return Result<ListResult>::failure(
         Error::make(ErrorCode::IoError, err, true, label_, "list"));
   }
@@ -154,8 +185,9 @@ Result<NodeMetadata> SmbSource::stat(const Node& node) {
   if (!norm.ok()) return Result<NodeMetadata>::failure(norm.error);
 
   struct smb2_stat_64 st{};
-  if (smb2_stat(ctx_, to_smb_path(norm.value).c_str(), &st) < 0) {
-    std::string err = smb2_get_error(ctx_) ? smb2_get_error(ctx_) : "stat failed";
+  int src_rc = smb2_stat(ctx_, to_smb_path(norm.value).c_str(), &st);
+  if (src_rc < 0) {
+    std::string err = format_errno_message(src_rc, smb2_get_error(ctx_));
     return Result<NodeMetadata>::failure(
         Error::make(ErrorCode::NotFound, err, false, label_, "stat"));
   }
@@ -200,7 +232,7 @@ Result<std::vector<std::uint8_t>> SmbSource::read_range(
 
   smb2fh* fh = smb2_open(ctx_, to_smb_path(norm.value).c_str(), O_RDONLY);
   if (!fh) {
-    std::string err = smb2_get_error(ctx_) ? smb2_get_error(ctx_) : "open failed";
+    std::string err = format_errno_message(0, smb2_get_error(ctx_));
     return Result<std::vector<std::uint8_t>>::failure(
         Error::make(ErrorCode::NotFound, err, true, label_, "read_range"));
   }
@@ -267,7 +299,7 @@ Error SmbSource::upload_save(const Node& target_dir,
   int flags = O_WRONLY | O_CREAT | (overwrite ? O_TRUNC : O_EXCL);
   smb2fh* fh = smb2_open(ctx_, smb_path.c_str(), flags);
   if (!fh) {
-    std::string err = smb2_get_error(ctx_) ? smb2_get_error(ctx_) : "open for write failed";
+    std::string err = format_errno_message(0, smb2_get_error(ctx_));
     if (!overwrite && err.find("EXISTS") != std::string::npos) {
       return Error::make(ErrorCode::AlreadyExists, "Remote file already exists");
     }

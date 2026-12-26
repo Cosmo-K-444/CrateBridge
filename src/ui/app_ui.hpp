@@ -83,6 +83,7 @@ class AppUi {
   void trigger_network_save_selected(bool confirmed_overwrite);
   void trigger_inspect_selected();
   void trigger_add_selected_to_kit();
+  void trigger_screenshot();
   void refresh_diagnostics();
 
   bool is_initialized() const { return initialized_; }

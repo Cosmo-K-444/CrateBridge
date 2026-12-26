@@ -19,6 +19,7 @@
 #include "platform/control_map.hpp"
 #include "platform/drm_evdev.hpp"
 #include "platform/rawmidi_input.hpp"
+#include "platform/screenshot.hpp"
 #include "platform/vault.hpp"
 #include "platform/web_companion.hpp"
 #include "preview/alsa_output.hpp"
@@ -121,6 +122,9 @@ void test_fake_source_and_network_save() {
   CHECK(fake.connect({}, {}).code == ErrorCode::Smb1Refused);
 #if CRATEBRIDGE_HAVE_LIBSMB2
   CHECK(SmbSource::is_smb1_error_message("Server only supports SMB1 NT LM 0.12"));
+  std::string msg111 = SmbSource::format_errno_message(-111, "Unknown error -111");
+  CHECK(msg111.find("Unknown error -111") == std::string::npos);
+  CHECK(msg111.find("111") != std::string::npos);
 #endif
 }
 
@@ -440,6 +444,17 @@ void test_vault_controls_ui_web_and_kit_builder() {
   CHECK(fs::exists(tmp / "kit_out" / "MyTestKit.xpm"));
   CHECK(fs::exists(tmp / "kit_out" / "MyTestKit_[ProgramData]" / "test_kick_120bpm_C.wav"));
   CHECK(!fs::exists(tmp / "kit_out" / "Expansion.xml"));  // Full expansions deferred!
+
+  // Synthetic RGB888 PNG screenshot export via stb_image_write.h (no DRM needed).
+  {
+    std::vector<std::uint8_t> rgb(4 * 4 * 3, 0x7Fu);
+    fs::path shot_path = tmp / "shot-test.png";
+    Error se = save_rgb_png(shot_path.string(), rgb, 4, 4);
+    CHECK(se.ok());
+    auto png = read_file_bytes(shot_path);
+    CHECK(png.size() > 24 && png[0] == 0x89 && png[1] == 'P' &&
+          png[2] == 'N' && png[3] == 'G');
+  }
 
   fs::remove_all(tmp);
 }

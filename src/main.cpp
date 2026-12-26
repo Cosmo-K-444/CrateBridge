@@ -1,6 +1,7 @@
 #include <chrono>
 #include <csignal>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -42,6 +43,8 @@ int main(int argc, char** argv) {
   cratebridge::AppState state;
   bool self_check = false;
   bool allow_headless = false;
+  std::string log_file_path;
+  std::string explicit_shot_dir;
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
     if (arg == "--self-check") self_check = true;
@@ -51,8 +54,22 @@ int main(int argc, char** argv) {
       state.health.mode = (m == "overlay") ? cratebridge::RunMode::OverlayAddIn
                                            : cratebridge::RunMode::StandaloneTakeover;
     } else if (arg == "--log" && i + 1 < argc) {
-      cratebridge::Logger::instance().set_log_file(argv[++i]);
+      log_file_path = argv[++i];
+      cratebridge::Logger::instance().set_log_file(log_file_path);
+    } else if (arg == "--screenshot-dir" && i + 1 < argc) {
+      explicit_shot_dir = argv[++i];
     }
+  }
+  if (!explicit_shot_dir.empty()) {
+    state.settings.screenshot_dir = explicit_shot_dir;
+  } else if (!log_file_path.empty()) {
+    std::filesystem::path lp(log_file_path);
+    if (lp.has_parent_path()) {
+      state.settings.screenshot_dir = (lp.parent_path() / "screenshots").string();
+    }
+  }
+  if (state.settings.screenshot_dir.empty()) {
+    state.settings.screenshot_dir = "/tmp/cratebridge-screenshots";
   }
 
   auto reg = cratebridge::SourceRegistry::create_default();
