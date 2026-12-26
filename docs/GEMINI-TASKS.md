@@ -23,12 +23,15 @@ then builds, packages, and tests once consolidated.
 - Anything not yet decided by Kramer is marked
   "decision needed from Kramer" in the parse-check. Gemini asks;
   Gemini does not decide it alone.
-- Decided by Kramer: main UI is the LVGL full-screen takeover UI.
-  Secondary debug is built-in SSH, not a web debug/admin surface.
-- Decided by Kramer: every source is read-only. No delete, move,
-  rename, or overwrite-in-place. Browsing and preview must not modify
-  source files. Explicit copy/import to a chosen local destination is
-  included; it must not mutate the source.
+- Decided by Kramer: main UI is the LVGL UI on the MPC touchscreen,
+  with a local web UI / companion page allowed for configuring mounts
+  and credentials alongside the on-device UI. Secondary debug is
+  built-in key-only SSH.
+- Decided by Kramer: Network mounts allow Load and Save (with
+  overwrite). Explicitly no delete, no rename, and no move for now.
+  Browsing and preview must not modify source files. Explicit
+  Copy/Import to a chosen local destination is included; it must not
+  mutate the source.
 
 ## No small phases
 
@@ -64,109 +67,88 @@ patch, with deviation and Decision-needed list.
 - Mark behaviour not decided by Kramer as decision needed from Kramer.
 - This project is GPL-3.0. Include dependency licence notices in
   packaging.
-- SMB library is `libsmb2` behind `RemoteSource`.
-- AFP uses the decided Netatalk Client GPL-2.0 separate-helper design.
+- SMB library is `libsmb2` behind `RemoteSource` (SMB1 refused).
+- AFP uses `Netatalk/netatalk-client` (GPL-2.0) separate helper
+  calling `libafpsl` / `libafpclient` over a Unix domain socket (see
+  [Decisions](DECISIONS.md#d8-afp-included--pinned-upstream-and-ipc)).
 - No credentials or account tokens in code, tests, logs, or fixtures.
 - Preview, inspection, import, and kit-builder code must not import
   SMB-specific types. Use `RemoteSource` and capability flags only.
 - No copyrighted samples or private projects as fixtures.
-- UI is the full-screen takeover app on the MPC touchscreen.
-  This supersedes web or companion UI as main UI and plugin UI.
-- Save-work warning before takeover. Stop or suspend MPC only by
-  the documented route. Clean exit restores MPC. Supervisor or
-  watchdog restores MPC after crash or hang. No stranded black
-  screen.
-- LVGL Linux DRM/evdev design. No separate proof phase.
-- No silent framework switch. Dependency licence notices are
-  included in packaging.
-- LVGL Linux DRM/evdev design. No separate proof phase.
+- UI uses the hybrid Launcher + one-time opt-in startup add-in
+  (OpenMPC v3.0 style, leaves `autorun.sh` free, adds 3rd **Network**
+  option in stock MPC Save/Load). Standalone fallback stops `acvs` on
+  Launcher tap (save-first commitment, **no fake pre-takeover Cancel
+  popup**), with clean exit and watchdog restore.
+- LVGL Linux DRM/evdev design for standalone takeover. No separate
+  proof phase. No silent framework switch. Dependency licence notices
+  are included in packaging.
 - Direct ALSA audio output with runtime card enumeration and clean
   ALSA close before MPC restore.
-- Pads, buttons, and encoder mapping are decision needed from
-  Kramer.
-- Web UI is not the main UI. Secondary debug is built-in SSH.
+- Baseline control map is locked in (shared MPC One G2 / Live III;
+  touchscreen primary). See
+  [Decisions](DECISIONS.md#d6-ui-shell-route--hybrid-launcher--one-time-startup-add-in).
+- Local web UI / companion page is allowed for configuring mounts and
+  credentials alongside the on-device LVGL UI. Secondary debug is
+  built-in key-only SSH.
 - No plugin touchscreen UI.
-- No native drive mount claims.
-- AFP, Google Drive, Dropbox, and OneDrive are included. Never omit or defer a listed source; report source errors with evidence for Kramer's decision.
+- No OS/kernel native drive mount claims.
+- Core sources: Local storage, SMB2/3, and AFP helper. Cloud OAuth
+  sources (Google Drive, Dropbox, OneDrive) are deferred to an
+  expansion stage. Never silently drop a core source; report errors
+  with evidence for Kramer's decision.
 - Tests are required across the whole scope.
 - One review branch for the consolidated build.
 - Branch or patch must list tests run, deviations, and decision-needed items.
 
 ## Consolidated build scope
 
-1. Launcher, full-screen takeover app, supervisor or watchdog,
-   MPC restore, and packaging, following
-   [Official SDK](OFFICIAL-SDK.md) and current official SDK docs.
+1. Hybrid Launcher (`Launchers/CrateBridge/`), one-time opt-in startup
+   add-in (OpenMPC v3.0 style, leaves `autorun.sh` free, adds 3rd
+   **Network** option beside **Internal** and **External** in stock MPC
+   Save/Load), standalone takeover fallback (no fake Cancel popup),
+   supervisor/watchdog, MPC restore, and packaging, following
+   [Official SDK](OFFICIAL-SDK.md).
 2. `RemoteSource` core, registry, capabilities, auth states,
    errors, profiles, fake second source.
-3. Every source backend: local internal/SD/USB/external/NVMe-if-present, SMB2/3, AFP, Google Drive, Dropbox, OneDrive; browse, search, safe auth/profiles, clear errors, same preview/import/cache/kit flow.
-4. Audio preview, waveform, cache, network-drop handling.
+3. Core source backends: local internal/SD/USB/external/NVMe-if-present,
+   SMB2/3 (`libsmb2`, SMB1 refused), and AFP
+   (`Netatalk/netatalk-client` GPL-2.0 helper via Unix domain socket);
+   cloud OAuth sources deferred to an expansion stage.
+4. Audio preview, waveform, Warp (Rubber Band R3 default + Signalsmith
+   Stretch; R3 pre-render with `"Rendering Warp..."` + one-tap manual
+   switch; `.xpj` target + metadata → filename → detection → manual
+   override; low-confidence unwarped), cache, network-drop handling.
 5. MPC file inspection and missing-dependency report.
-6. Import and copy queue with progress, retry, clash handling.
-7. Full-screen takeover UI for sources, browse, search, preview,
-   inspection, import, kit builder, settings, health, and errors.
-   Touch is primary input. Pads, buttons, and encoder mapping are
-   decision needed from Kramer.
-8. Kit builder: pad assignment, mute/choke groups, audition,
-   `.xpm` save with copied samples.
+6. Copy/Import queue with progress, retry, clash handling (skip or
+   rename-incoming), and Network Load/Save (with overwrite; no rename
+   or move).
+7. LVGL UI (+ optional local web UI / companion page for mount and
+   credential config) for sources, browse, search, preview, inspection,
+   import, kit builder, settings, health, and errors. Touch is primary;
+   shared One G2 / Live III baseline control map locked in.
+8. Kit builder: pad assignment, mute/choke groups, audition, standalone
+   `.xpm` drum kits + sample folders only (full MPC Expansion bundles
+   deferred).
 9. Tests, docs, decision updates, install and removal instructions.
-One consolidated hardware test plan for MPC One G2 is part of
-item 9.
+   Exit criteria: prove consolidated build + tests on **host Linux
+   first**, then pin/verify target MPC cross-compile sysroot and
+   `file32`/`file64` arch in `launcher.json` before hardware-ready
+   packaging (noting One G2 / Live III share Gen 2 8-core ARM platform).
 
 ## AFP and preview warp specifics
 
-AFP design, decided by Kramer:
+See [Decisions](DECISIONS.md) for the full pinned rules:
 
-- Treat Netatalk Client as GPL-2.0.
-- Do not link Netatalk Client code into the GPL-3.0 CrateBridge
-  binary. Do not copy Netatalk Client code into CrateBridge source.
-- AFP runs in a separate helper process using Netatalk Client.
-- CrateBridge talks to the AFP helper through defined local IPC.
-  The helper sits behind `RemoteSource`, with the same browse,
-  search, preview, MPC inspection, import/cache, and kit-builder
-  flow as every other source.
-- Package ships GPL-2.0 licence notices for the helper and the
-  corresponding source offer/source for the helper.
-- Gemini must not decide the licence, guess or-later status,
-  switch AFP library, or drop AFP.
-- If the helper route cannot build or run, Gemini reports error
-  evidence for Kramer's decision.
-
-Preview warp, decided by Kramer:
-
-- Preview engine warps BPM and pitch to match current MPC
-  settings.
-- BPM warp has its own on/off toggle. Pitch warp has its own
-  on/off toggle. The toggles are separate.
-- Warp style is the Ableton-style Complex Pro job: polyphonic
-  time-stretch and pitch shift with transient preservation.
-  No Ableton code and no zplane elastique code. UI label is
-  "Warp", not "Complex Pro".
-- Warp engines included: Rubber Band R3 and Signalsmith Stretch.
-  UI has an engine choice option. Default engine is Rubber Band
-  R3. SoundTouch is not included.
-- BPM warp on: time-stretch from original BPM to target BPM,
-  pitch preserved unless pitch warp is also on.
-- Pitch warp on: pitch-shift from original key/root to target
-  key/root, tempo preserved unless BPM warp is also on.
-- Both on: one warp process with time ratio and pitch shift
-  together, no double processing.
-- Preview shows original BPM/key, target BPM/key, stretch ratio,
-  semitone shift, and source/confidence of BPM/key values.
-- Manual override for original BPM, original key/root, target
-  BPM, and target key/root.
-
-Preview warp setting sources: decision needed from Kramer.
-Muse recommendation only, not decided:
-
-- Target BPM/key: read the saved current MPC project `.xpj`
-  after the save-first warning; manual entry fallback in
-  CrateBridge, remembering last values.
-- Sample original BPM/key: file metadata first, filename second,
-  detection third with confidence shown, manual override always.
-- Low-confidence sample: warp stays off for that sample until
-  Kramer sets original BPM/key. No silent wrong warp.
-- Gemini must not guess the setting-source route.
+- **AFP (`D8`):** `Netatalk/netatalk-client` (GPL-2.0) in a separate
+  helper process calling `libafpsl` / `libafpclient` C API directly,
+  over a Unix domain socket (length-prefixed JSON control + raw binary
+  data stream). Ship GPL-2.0 notices + corresponding source/offer.
+- **Preview Warp (`D15`):** Rubber Band R3 (default) + Signalsmith
+  Stretch, separate BPM/Pitch toggles, UI label `"Warp"`, R3
+  pre-render (`"Rendering Warp..."`) + one-tap manual switch, `.xpj`
+  target + metadata → filename → detection (confidence) → manual
+  override, low-confidence stays unwarped.
 
 ## Deliverables
 
@@ -178,108 +160,14 @@ Muse recommendation only, not decided:
 6. Decision updates with reasons.
 7. One consolidated hardware test plan.
 
-Local storage is required in the consolidated build, included equally
-with SMB. Implement it behind `RemoteSource`, read-only with no
-delete, move, rename, or overwrite-in-place, explicit copy/import
-destinations that do not mutate the source, and safe handling of
-drive removal/unmount, permissions, hidden/system folders, large
-folders, and symlinks.
+Local storage is a core source in the consolidated build, included
+equally with SMB2/3 and AFP. Implement it behind `RemoteSource`, with
+no delete/move/rename, explicit Copy/Import destinations that do not
+mutate the source (Network mounts allow Load and Save with overwrite),
+and safe handling of drive removal/unmount, permissions, hidden/system
+folders, large folders, and symlinks.
 
 ## Decided design
 
-Kramer decided this design. Muse researches design choices and
-recommends to Kramer first. Kramer decides. Gemini implements the
-decided design and parse-checks it. Gemini does not choose a design
-route. A design choice not decided by Kramer is marked decision
-needed from Kramer.
-
-Implementation order decided by Kramer: start with items 1-7, then
-items 8-9. Item 10 from the earlier list is included into item 3, so
-all sources are in item 3 together.
-
-1. Launcher, full-screen takeover app, and packaging.
-2. `RemoteSource` core.
-3. All sources together: local storage, SMB, AFP, Google Drive,
-   Dropbox, and OneDrive.
-4. Audio preview and cache.
-5. MPC file inspection.
-6. Import and copy.
-7. Full-screen takeover UI.
-8. Kit builder.
-9. Tests, docs, and packaging.
-
-Stack decided by Kramer:
-
-- C++17 native app.
-- CMake.
-- LVGL.
-- libcurl for HTTP and cloud sources.
-- Native C libraries behind `RemoteSource`.
-- SMB library: `libsmb2` behind `RemoteSource`.
-
-Sources and credentials:
-
-- Every source is read-only.
-- No delete, move, rename, or overwrite-in-place.
-- Explicit copy/import to a chosen local destination is included.
-- Saved secrets go in a libsodium encrypted vault.
-- Kramer unlocks the vault with PIN or passphrase.
-- Kramer can key in PIN or passphrase once and choose
-  "don't ask again", so later starts auto-unlock saved secrets.
-- Kramer can turn "don't ask again" off.
-- No plain-text secrets.
-- No secrets in logs, repository, fixtures, or screenshots.
-- Saved profiles show source, host or account label, and username,
-  never password or token.
-
-Audio preview:
-
-- Direct ALSA output from CrateBridge.
-- Enumerate ALSA cards at runtime.
-- Prefer the MPC audio card, candidate `hw:CARD=Audio,DEV=0`.
-- Query rate, format, channels, and period from the device.
-- Use `S32_LE` and the other formats the device reports.
-- Decode to stereo float, resample to the device rate, then convert
-  to the device format.
-- Play, stop, seek, loop, waveform peaks, and network buffering stay
-  inside CrateBridge.
-- Close ALSA before MPC restore on exit, crash, hang, and watchdog
-  restore.
-- The consolidated hardware test checks the exact MPC One G2 result:
-  preview sound, volume behaviour, exit restore, and MPC sound after
-  restore.
-
-Display and touch:
-
-1. LVGL Linux DRM/evdev design. No separate proof phase.
-2. Enumerate `/dev/dri/card*` and `/dev/input/event*` at runtime.
-3. Read panel mode from DRM: width, height, refresh, connector,
-   and plane.
-4. Software rendering. No GPU or EGL dependency.
-5. Double buffering and page flip where DRM allows it.
-6. Read touch through evdev, with calibration and axis handling
-   matching the MPC touchscreen.
-7. Restore MPC cleanly on exit, crash, hang, and watchdog restore.
-   No stranded black screen.
-8. The consolidated hardware test checks touch accuracy, scroll,
-   keyboard entry, exit restore, and MPC screen after restore.
-9. If the DRM/KMS route fails on the exact unit, report error
-   evidence for Kramer's decision. No silent framework switch.
-
-Debug:
-
-- Main UI is the LVGL full-screen takeover UI.
-- Secondary debug is built-in SSH.
-- SSH debug is key-only safe.
-- No password-auth assumption.
-- No credentials or tokens in logs or repository.
-
-## All browsing sources included
-
-- Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, and OneDrive.
-- Every listed source is included in the consolidated build. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
-- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested. The app never asks for an account password where official sign-in exists.
-- Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, account switching is explicit. Saved profiles show only safe labels.
-- Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
-- Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.
-- If a provider API, licence, account approval, or platform route stops a source working, Gemini reports error evidence for Kramer's decision. A source with an error is never silently dropped or claimed working.
+See [Decisions](DECISIONS.md) for the single source of truth covering
+all locked-in design decisions (including the 26 Dec 2026 updates).
