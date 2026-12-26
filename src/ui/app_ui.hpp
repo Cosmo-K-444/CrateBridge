@@ -1,35 +1,62 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "core/app_state.hpp"
+#include "core/remote_source.hpp"
 #include "platform/control_map.hpp"
 
 namespace cratebridge {
 
+class AudioOutput;
+class CredentialVault;
 class DrmEvdevBackend;
+class KitBuilder;
+class PreviewCache;
+class PreviewPlayer;
+class RawMidiInput;
+class SourceRegistry;
+class TransferQueue;
+class WebCompanionServer;
 
-enum class UiScreen {
-  Sources,
-  Browse,
-  PreviewWarp,
-  Inspect,
-  ImportQueue,
-  KitBuilder,
-  SettingsVault,
+// Injected backend services for AppUi (no global singletons).
+struct AppServices {
+  SourceRegistry* registry = nullptr;
+  AudioOutput* audio = nullptr;
+  PreviewCache* cache = nullptr;
+  PreviewPlayer* player = nullptr;
+  TransferQueue* transfers = nullptr;
+  KitBuilder* kit = nullptr;
+  CredentialVault* vault = nullptr;
+  WebCompanionServer* web = nullptr;
+  DrmEvdevBackend* display = nullptr;
+  RawMidiInput* rawmidi = nullptr;
 };
 
-// LVGL full-screen/overlay UI (software rendering, touchscreen primary).
-// Wires display flush + evdev touch callbacks when attached to a live
-// DrmEvdevBackend, and also works headless for unit tests.
+enum class UiScreen {
+  Browse,
+  KitBuilder,
+  MountsVault,
+  Diagnostics,
+};
+
+// Full 1280x800 touch-first dark LVGL UI (software rendering, touchscreen primary).
+// Wired directly to existing backend engines via AppServices.
+// Explicitly NO delete, rename, move, or "sync" controls anywhere (D14).
 class AppUi {
  public:
-  explicit AppUi(AppState& state);
+  explicit AppUi(AppState& state, AppServices services = {});
   ~AppUi();
 
   void attach_display(DrmEvdevBackend* backend);
+  void set_services(AppServices services);
 
   bool initialize(std::uint32_t width = 1280, std::uint32_t height = 800);
   void shutdown();
@@ -46,23 +73,122 @@ class AppUi {
   void apply_manual_switch_to_signalsmith();
   void handle_control_event(const MappedEvent& ev);
 
+  // Triggered by sidebar tabs or tests.
+  void select_source(SourceKind kind);
+  void open_local_drive(const std::string& mount_path, const std::string& label);
+  void navigate_up();
+  void open_selected();
+  void trigger_preview_play_stop();
+  void trigger_copy_selected();
+  void trigger_network_save_selected(bool confirmed_overwrite);
+  void trigger_inspect_selected();
+  void trigger_add_selected_to_kit();
+  void refresh_diagnostics();
+
   bool is_initialized() const { return initialized_; }
   std::string last_warp_indicator() const { return warp_indicator_; }
   bool signalsmith_switch_offered() const { return offer_signalsmith_switch_; }
   std::string vault_notice() const;
 
  private:
+  void enqueue_worker_task(std::function<void()> fn);
+  void drain_ui_updates();
+  void post_ui_update(std::function<void()> fn);
+  void stop_worker();
+
+  void build_layout(std::uint32_t width, std::uint32_t height);
+  void rebuild_file_list();
+  void rebuild_kit_grid();
+  void rebuild_mount_list();
+  void update_transport_labels();
+  void update_top_bar();
+  void show_keyboard_for(void* textarea);
+  void hide_keyboard();
+  void show_overwrite_modal(const std::string& filename);
+  void hide_overwrite_modal();
+  void switch_center_panel(UiScreen screen);
+  std::string format_selected_badge() const;
+
   AppState& state_;
-  DrmEvdevBackend* display_backend_ = nullptr;
-  void* status_label_ = nullptr;  // lv_obj_t* when CRATEBRIDGE_HAVE_LVGL == 1
-  void* warp_label_ = nullptr;    // lv_obj_t* when CRATEBRIDGE_HAVE_LVGL == 1
-  UiScreen active_screen_ = UiScreen::Sources;
+  AppServices svc_;
+  UiScreen active_screen_ = UiScreen::Browse;
   bool initialized_ = false;
   bool exit_requested_ = false;
+
+  // Navigation / browse state
+  std::unique_ptr<RemoteSource> active_source_;
+  SourceKind active_kind_ = SourceKind::Local;
+  std::string current_dir_id_;
+  std::string current_source_label_ = "Local";
+  std::string local_root_path_;
+  std::vector<Node> entries_;
+  int selected_index_ = -1;
+  std::uint32_t last_tap_index_ = 0xFFFFFFFFu;
+  std::uint32_t last_tap_tick_ms_ = 0;
+  std::uint32_t ui_clock_ms_ = 0;
   std::string status_text_;
+  std::string inspect_text_;
   std::string warp_indicator_;
   bool offer_signalsmith_switch_ = false;
+  float preview_volume_ = 0.8f;
+  float seek_ratio_ = 0.0f;
+  int pitch_override_semitones_ = 0;
+  int selected_kit_pad_ = 0;
+  bool web_bind_lan_ = false;
+  bool overwrite_modal_visible_ = false;
+  std::string pending_save_filename_;
+  std::vector<std::uint8_t> pending_save_bytes_;
+
+  // Single worker thread keeps SMB/AFP/Warp R3 off the 60 Hz LVGL/heartbeat loop.
+  std::mutex ui_queue_mutex_;
+  std::vector<std::function<void()>> ui_updates_;
+  std::atomic<bool> worker_busy_{false};
+  std::thread worker_thread_;
+
+  // LVGL widget pointers (stored opaque in header so tests build without LVGL headers).
   std::vector<std::uint8_t> framebuffer_;
+  void* ind_ctx_ = nullptr;
+  void* breadcrumb_label_ = nullptr;
+  void* warp_pill_btn_ = nullptr;
+  void* warp_pill_label_ = nullptr;
+  void* vault_web_label_ = nullptr;
+  void* status_label_ = nullptr;
+  void* warp_label_ = nullptr;
+  void* panel_browse_ = nullptr;
+  void* panel_kit_ = nullptr;
+  void* panel_mounts_ = nullptr;
+  void* panel_diag_ = nullptr;
+  void* file_list_ = nullptr;
+  void* file_detail_label_ = nullptr;
+  void* kit_grid_ = nullptr;
+  void* kit_name_ta_ = nullptr;
+  void* kit_status_label_ = nullptr;
+  void* mount_list_ = nullptr;
+  void* mount_host_ta_ = nullptr;
+  void* mount_share_ta_ = nullptr;
+  void* mount_user_ta_ = nullptr;
+  void* mount_pass_ta_ = nullptr;
+  void* mount_kind_dd_ = nullptr;
+  void* mount_guest_sw_ = nullptr;
+  void* mount_status_label_ = nullptr;
+  void* vault_pin_ta_ = nullptr;
+  void* vault_auto_sw_ = nullptr;
+  void* vault_status_label_ = nullptr;
+  void* web_status_label_ = nullptr;
+  void* web_lan_sw_ = nullptr;
+  void* diag_text_label_ = nullptr;
+  void* diag_midi_label_ = nullptr;
+  void* play_btn_label_ = nullptr;
+  void* warp_btn_ = nullptr;
+  void* warp_btn_label_ = nullptr;
+  void* bpm_label_ = nullptr;
+  void* pitch_label_ = nullptr;
+  void* vol_slider_ = nullptr;
+  void* seek_slider_ = nullptr;
+  void* keyboard_ = nullptr;
+  void* modal_overwrite_ = nullptr;
+  void* modal_overwrite_label_ = nullptr;
+  void* xpj_target_btn_ = nullptr;
 };
 
 }  // namespace cratebridge

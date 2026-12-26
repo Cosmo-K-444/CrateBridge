@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -40,6 +41,9 @@ class RawMidiInput {
   // Pure parser helper (unit-testable on any host without ALSA).
   std::vector<MappedEvent> feed_bytes(const std::uint8_t* data, std::size_t len);
 
+  // Recent unmapped MIDI messages for the Settings / Diagnostics view.
+  std::vector<std::string> recent_unmapped(std::size_t max_count = 16) const;
+
  private:
   void* handle_ = nullptr;  // snd_rawmidi_t* when CRATEBRIDGE_HAVE_ALSA == 1
   std::string active_name_;
@@ -47,6 +51,8 @@ class RawMidiInput {
   std::uint8_t running_status_ = 0;
   std::uint8_t data_[2]{};
   std::size_t data_pos_ = 0;
+  mutable std::mutex unmapped_mutex_;
+  std::vector<std::string> unmapped_ring_;
 };
 
 }  // namespace cratebridge

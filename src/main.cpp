@@ -9,12 +9,16 @@
 #include "core/app_state.hpp"
 #include "core/logger.hpp"
 #include "core/source_registry.hpp"
+#include "kit-builder/kit_builder.hpp"
 #include "platform/drm_evdev.hpp"
 #include "platform/rawmidi_input.hpp"
 #include "platform/ssh_debug_info.hpp"
 #include "platform/vault.hpp"
 #include "platform/web_companion.hpp"
 #include "preview/alsa_output.hpp"
+#include "preview/preview_cache.hpp"
+#include "preview/preview_player.hpp"
+#include "transfer/transfer_queue.hpp"
 #include "ui/app_ui.hpp"
 
 namespace {
@@ -53,10 +57,14 @@ int main(int argc, char** argv) {
 
   auto reg = cratebridge::SourceRegistry::create_default();
   auto audio = cratebridge::create_audio_output();
+  cratebridge::PreviewCache cache(state.settings.cache_max_bytes);
+  cratebridge::PreviewPlayer player(cache, *audio);
+  cratebridge::TransferQueue transfers;
+  cratebridge::KitBuilder kit("CrateBridgeKit");
   cratebridge::DrmEvdevBackend display;
   cratebridge::RawMidiInput rawmidi;
   cratebridge::CredentialVault vault("cratebridge.vault", "cratebridge.autounlock");
-  cratebridge::AppUi ui(state);
+  cratebridge::WebCompanionServer web(state, vault);
 
   // Initialize display BEFORE printing DRM backend status.
   cratebridge::Error disp_err = display.initialize();
@@ -85,7 +93,7 @@ int main(int argc, char** argv) {
             << " card=" << dm.device_path
             << " phys=" << dm.physical_width << "x" << dm.physical_height
             << " logical=" << dm.width << "x" << dm.height
-            << " rot90=" << (dm.rotated_90_cw ? "yes" : "no")
+            << " rot90ccw=" << (dm.rotated_90_cw ? "yes" : "no")
             << " fmt=" << cratebridge::to_string(dm.format) << "\n"
             << "Evdev touch: " << (display.has_touch_device() ? display.touch_device_path() : "none") << "\n";
 
@@ -94,26 +102,33 @@ int main(int argc, char** argv) {
             << (midi_err.ok() ? rawmidi.active_port_name() : ("unavailable (" + midi_err.message + ")"))
             << "\n";
 
-  ui.attach_display(&display);
+  if (!self_check && state.settings.web_companion_enabled) {
+    web.start("127.0.0.1", state.settings.web_companion_port);
+  }
+
+  cratebridge::AppServices services;
+  services.registry = &reg;
+  services.audio = audio.get();
+  services.cache = &cache;
+  services.player = &player;
+  services.transfers = &transfers;
+  services.kit = &kit;
+  services.vault = &vault;
+  services.web = &web;
+  services.display = &display;
+  services.rawmidi = &rawmidi;
+
+  cratebridge::AppUi ui(state, services);
   ui.initialize(dm.width, dm.height);
-  ui.set_status_text("Display: " + dm.device_path + " (" +
-                     std::to_string(dm.width) + "x" + std::to_string(dm.height) +
-                     " " + cratebridge::to_string(dm.format) + ")");
 
   if (self_check) {
     cratebridge::Error ae = audio->open_preferred();
     std::cout << "ALSA open check: " << (ae.ok() ? audio->active_device().device_id : ae.message) << "\n";
-    // Always close ALSA and RawMIDI before exit / MPC restore.
+    ui.shutdown();
     rawmidi.close();
     audio->close();
-    ui.shutdown();
     display.shutdown();
     return 0;
-  }
-
-  cratebridge::WebCompanionServer web(state, vault);
-  if (state.settings.web_companion_enabled) {
-    web.start("127.0.0.1", state.settings.web_companion_port);
   }
 
   using clock = std::chrono::steady_clock;
@@ -141,10 +156,10 @@ int main(int argc, char** argv) {
     std::this_thread::sleep_for(std::chrono::milliseconds(16));
   }
 
+  ui.shutdown();
   web.stop();
   rawmidi.close();
   audio->close();
-  ui.shutdown();
   display.shutdown();
   return 0;
 }

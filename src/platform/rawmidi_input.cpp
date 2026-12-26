@@ -138,13 +138,29 @@ std::vector<MappedEvent> RawMidiInput::feed_bytes(const std::uint8_t* data,
       events.push_back(ControlMap::map(cid, delta, shift_held_));
     } else if (msg_type == 0xB0u || msg_type == 0x90u || msg_type == 0x80u) {
       std::ostringstream ss;
-      ss << "unmapped MIDI status=0x" << std::hex << static_cast<int>(running_status_)
+      ss << "status=0x" << std::hex << static_cast<int>(running_status_)
          << " d1=" << std::dec << static_cast<int>(d1)
          << " d2=" << static_cast<int>(d2);
-      Logger::instance().log(LogLevel::Debug, "rawmidi", ss.str());
+      std::string entry = ss.str();
+      {
+        std::lock_guard<std::mutex> lock(unmapped_mutex_);
+        unmapped_ring_.push_back(entry);
+        if (unmapped_ring_.size() > 64) {
+          unmapped_ring_.erase(unmapped_ring_.begin());
+        }
+      }
+      Logger::instance().log(LogLevel::Debug, "rawmidi", "unmapped MIDI " + entry);
     }
   }
   return events;
+}
+
+std::vector<std::string> RawMidiInput::recent_unmapped(std::size_t max_count) const {
+  std::lock_guard<std::mutex> lock(unmapped_mutex_);
+  if (unmapped_ring_.size() <= max_count) return unmapped_ring_;
+  return std::vector<std::string>(
+      unmapped_ring_.end() - static_cast<std::ptrdiff_t>(max_count),
+      unmapped_ring_.end());
 }
 
 std::vector<MappedEvent> RawMidiInput::poll_events() {

@@ -388,6 +388,18 @@ void test_vault_controls_ui_web_and_kit_builder() {
   auto cc_evs = midi.feed_bytes(cc_msg, sizeof(cc_msg));
   CHECK(cc_evs.size() == 1 && cc_evs[0].action == ControlAction::AdjustTargetBpm &&
         cc_evs[0].value == -1);
+  const std::uint8_t unmapped_msg[] = {0xB0, 99, 42};
+  CHECK(midi.feed_bytes(unmapped_msg, sizeof(unmapped_msg)).empty());
+  CHECK(!midi.recent_unmapped(4).empty());
+  CHECK(midi.recent_unmapped(4).back().find("d1=99") != std::string::npos);
+
+  // Full UI screen switching with AppServices (no hardware needed).
+  ui.set_screen(UiScreen::KitBuilder);
+  CHECK(ui.active_screen() == UiScreen::KitBuilder);
+  ui.set_screen(UiScreen::MountsVault);
+  CHECK(ui.active_screen() == UiScreen::MountsVault);
+  ui.set_screen(UiScreen::Diagnostics);
+  CHECK(ui.active_screen() == UiScreen::Diagnostics);
 
   // Local web companion status JSON never leaks secrets.
   CredentialVault web_vault((tmp / "wv.bin").string(), (tmp / "wauto.tok").string());

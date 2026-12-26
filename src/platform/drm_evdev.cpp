@@ -74,22 +74,23 @@ void convert_xrgb8888_pixel(std::uint32_t src_xrgb, DrmPixelFormat dst_fmt,
 
 void map_logical_to_physical(std::uint32_t lx, std::uint32_t ly,
                              std::uint32_t phys_w, std::uint32_t phys_h,
-                             bool rotate_90_cw,
+                             bool rotate_90_ccw,
                              std::uint32_t& px, std::uint32_t& py) {
-  if (!rotate_90_cw) {
+  if (!rotate_90_ccw) {
     px = lx;
     py = ly;
     return;
   }
-  // Logical landscape (phys_h x phys_w) -> physical portrait (phys_w x phys_h).
-  px = (phys_w > 0 && ly < phys_w) ? (phys_w - 1u - ly) : 0u;
-  py = (phys_h > 0 && lx < phys_h) ? lx : (phys_h > 0 ? phys_h - 1u : 0u);
+  // 90-degree CCW (270-degree CW): logical landscape (phys_h x phys_w)
+  // -> physical portrait (phys_w x phys_h) upright on MPC bezel.
+  px = (phys_w > 0 && ly < phys_w) ? ly : (phys_w > 0 ? phys_w - 1u : 0u);
+  py = (phys_h > 0 && lx < phys_h) ? (phys_h - 1u - lx) : 0u;
 }
 
 void map_touch_to_logical(int raw_x, int raw_y,
                           int min_x, int max_x, int min_y, int max_y,
                           std::uint32_t phys_w, std::uint32_t phys_h,
-                          bool rotate_90_cw,
+                          bool rotate_90_ccw,
                           int& out_x, int& out_y) {
   double span_x = static_cast<double>(std::max(1, max_x - min_x));
   double span_y = static_cast<double>(std::max(1, max_y - min_y));
@@ -99,13 +100,13 @@ void map_touch_to_logical(int raw_x, int raw_y,
   double px = nx * static_cast<double>(phys_w > 0 ? phys_w - 1u : 0u);
   double py = ny * static_cast<double>(phys_h > 0 ? phys_h - 1u : 0u);
 
-  if (!rotate_90_cw) {
+  if (!rotate_90_ccw) {
     out_x = static_cast<int>(px + 0.5);
     out_y = static_cast<int>(py + 0.5);
   } else {
-    // Inverse of map_logical_to_physical for 90-degree CW rotation.
-    out_x = static_cast<int>(py + 0.5);
-    out_y = static_cast<int>((static_cast<double>(phys_w > 0 ? phys_w - 1u : 0u) - px) + 0.5);
+    // Inverse of 90-degree CCW (270-degree CW) map_logical_to_physical.
+    out_x = static_cast<int>((static_cast<double>(phys_h > 0 ? phys_h - 1u : 0u) - py) + 0.5);
+    out_y = static_cast<int>(px + 0.5);
   }
 }
 
