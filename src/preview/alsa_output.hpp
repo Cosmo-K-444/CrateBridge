@@ -6,6 +6,7 @@
 
 #include "core/error.hpp"
 #include "preview/audio_buffer.hpp"
+#include <memory>
 
 namespace cratebridge {
 
