@@ -1,0 +1,54 @@
+name: Linux Host Build & Test
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  ubuntu-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake ninja-build meson pkg-config \
+            libasound2-dev libdrm-dev libgcrypt20-dev \
+            libavahi-client-dev libfuse3-dev libreadline-dev libncurses-dev \
+            git curl python3
+
+      - name: Check POSIX shell scripts
+        run: |
+          sh -n packaging/launcher/Launchers/CrateBridge/run.sh
+          sh -n packaging/launcher/Launchers/CrateBridge/watchdog.sh
+          sh -n packaging/launcher/Launchers/CrateBridge/startup-addin/install-addin.sh
+          sh -n packaging/launcher/Launchers/CrateBridge/startup-addin/uninstall-addin.sh
+
+      - name: Configure and build CrateBridge (with ALSA and DRM/evdev)
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)"
+
+      - name: Run unit tests and self-check
+        run: |
+          ctest --test-dir build --output-on-failure
+          ./build/cratebridge --self-check
+
+      - name: Build Netatalk/netatalk-client (GPL-2.0) and cratebridge-afp-helper
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/afp-build
+          git clone https://github.com/Netatalk/netatalk-client.git /tmp/afp-build/netatalk-client
+          git -C /tmp/afp-build/netatalk-client checkout 4fbd66b4bd8424ff52e1928f5297e9d9ae3c6e35
+          meson setup /tmp/afp-build/nc-build /tmp/afp-build/netatalk-client --prefix=/usr/local
+          ninja -C /tmp/afp-build/nc-build
+          sudo ninja -C /tmp/afp-build/nc-build install
+          sudo ldconfig
+          cmake -S src/afp/helper -B /tmp/afp-build/helper-build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/afp-build/helper-build -j"$(nproc)"
