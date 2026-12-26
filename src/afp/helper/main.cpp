@@ -195,7 +195,7 @@ int main(int argc, char** argv) {
         if (len > 8u * 1024u * 1024u) len = 8u * 1024u * 1024u;
         std::vector<std::uint8_t> data(len);
         unsigned int got = 0;
-        int eof = 0;
+        unsigned int eof = 0;
         int rc = afp_sl_read(&g_volume, fid, 0, req.value("offset", 0ull), len, &got,
                              &eof, reinterpret_cast<char*>(data.data()));
         afp_sl_close(&g_volume, fid);
