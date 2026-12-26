@@ -197,7 +197,7 @@ int main(int argc, char** argv) {
         unsigned int got = 0;
         int eof = 0;
         int rc = afp_sl_read(&g_volume, fid, 0, req.value("offset", 0ull), len, &got,
-                             reinterpret_cast<char*>(data.data()), &eof);
+                             &eof, reinterpret_cast<char*>(data.data()));
         afp_sl_close(&g_volume, fid);
         if (rc != 0) {
           send_frame(cli, {{"ok", false}, {"code", "io_error"}, {"error", "afp_sl_read failed"}}, {});
