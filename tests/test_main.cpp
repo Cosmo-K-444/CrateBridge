@@ -376,7 +376,17 @@ void test_vault_controls_ui_web_and_kit_builder() {
   fake.add_file("test_kick_120bpm_C.wav", read_file_bytes(fix / "test_kick_120bpm_C.wav"));
   KitBuilder kb("MyTestKit");
   CHECK(kb.assign_pad(0, {"test_kick_120bpm_C.wav", "test_kick_120bpm_C.wav", "", NodeKind::File}, 1).ok());
-  auto audio = std::make_unique<NullAudioOutput>();
+  struct HeadlessAudioOutput final : AudioOutput {
+    bool open_ = false;
+    bool is_real_hardware_backend() const override { return false; }
+    std::vector<AudioDeviceInfo> enumerate_devices() const override { return {}; }
+    Error open_preferred() override { open_ = true; return {}; }
+    Error write_stereo_float(const StereoFloatBuffer&, float) override { return {}; }
+    void close() override { open_ = false; }
+    bool is_open() const override { return open_; }
+    AudioDeviceInfo active_device() const override { return {}; }
+  };
+  auto audio = std::make_unique<HeadlessAudioOutput>();
   CHECK(kb.audition_pad(0, fake, *audio).ok());
   audio->close();
   CHECK(kb.export_standalone_kit(fake, (tmp / "kit_out").string()).ok());
