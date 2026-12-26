@@ -15,12 +15,13 @@ struct RawMidiPortInfo {
   std::string device_id;
   std::string name;
   bool preferred_mpc_private = false;
+  std::string status;  // "open", "busy", or error description
 };
 
 // Non-blocking ALSA RawMIDI listener for MPC hardware controls.
-// Opens all matching "Virtual RawMIDI" / "Private" input subdevices so
-// Diagnostics can show exactly which port carries buttons/encoders/dials.
-// Never guesses unverified MPC CC/note/SysEx numbers.
+// Opens all matching MPC / Virtual RawMIDI / Private input subdevices so
+// Diagnostics shows whichever port emits bytes. Never guesses unverified
+// dial/button mappings and redacts MIDI Identity Reply serial payloads.
 class RawMidiInput {
  public:
   RawMidiInput() = default;
@@ -30,6 +31,8 @@ class RawMidiInput {
   RawMidiInput& operator=(const RawMidiInput&) = delete;
 
   static std::vector<RawMidiPortInfo> enumerate_input_ports();
+  static bool is_matching_mpc_port_name(const std::string& pname);
+  static bool is_identity_reply_sysex(const std::vector<std::uint8_t>& buf);
 
   Error open_preferred();
   void close();
@@ -37,6 +40,10 @@ class RawMidiInput {
   std::string active_port_name() const;
   std::vector<std::string> open_port_names() const;
   std::vector<RawMidiPortInfo> discovered_ports() const;
+
+  // Sends standard MIDI Universal Device Inquiry (F0 7E 7F 06 01 F7)
+  // to matching output subdevices (no proprietary Akai SysEx guesses).
+  Error send_identity_inquiry();
 
   std::uint64_t bytes_rx() const { return bytes_rx_.load(); }
   std::uint64_t msgs_rx() const { return msgs_rx_.load(); }

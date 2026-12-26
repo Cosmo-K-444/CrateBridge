@@ -25,6 +25,13 @@ std::string to_lower_copy(std::string s) {
   return s;
 }
 
+std::string normalize_subpath(std::string s) {
+  std::replace(s.begin(), s.end(), '\\', '/');
+  while (!s.empty() && s.front() == '/') s.erase(s.begin());
+  while (!s.empty() && s.back() == '/') s.pop_back();
+  return s;
+}
+
 #if defined(__linux__) || defined(__unix__)
 bool is_rfc1918(const std::string& ip) {
   if (ip.rfind("192.168.", 0) == 0) return true;
@@ -120,12 +127,14 @@ bool WebCompanionServer::is_duplicate_profile(const std::vector<SourceProfile>& 
                                               const SourceProfile& candidate,
                                               const std::string& exclude_id) {
   const std::string cand_host = to_lower_copy(candidate.host);
+  const std::string cand_sub = normalize_subpath(candidate.subpath);
   const std::string cand_user = candidate.guest ? std::string{} : candidate.username;
   for (const auto& p : profiles) {
     if (!exclude_id.empty() && p.id == exclude_id) continue;
     if (p.kind == candidate.kind &&
         to_lower_copy(p.host) == cand_host &&
         p.share == candidate.share &&
+        normalize_subpath(p.subpath) == cand_sub &&
         p.guest == candidate.guest &&
         (p.guest ? std::string{} : p.username) == cand_user) {
       return true;
@@ -148,7 +157,6 @@ std::string WebCompanionServer::build_safe_status_json(
   j["connection_history"] = state.health.connection_history;
   j["profiles"] = nlohmann::json::array();
   for (const auto& p : state.settings.profiles) {
-    // Strictly non-secret fields only.
     j["profiles"].push_back({
         {"id", p.id},
         {"kind", to_string(p.kind)},
@@ -156,6 +164,7 @@ std::string WebCompanionServer::build_safe_status_json(
         {"host", p.host},
         {"port", p.port},
         {"share", p.share},
+        {"subpath", p.subpath},
         {"username", p.username},
         {"guest", p.guest},
         {"connected", !state.health.connected_profile_id.empty() &&
@@ -171,51 +180,51 @@ std::string WebCompanionServer::render_html_page(const AppState& state) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CrateBridge Companion Config</title>
+<title>CrateBridge</title>
 <style>
-  :root{--bg:#12161c;--panel:#1a2029;--card:#222a36;--border:#313c4c;--text:#e6edf3;--muted:#9ba6b2;--accent:#39b990;--warn:#ebb334;--danger:#b43c3c;--btn:#2a3443;}
+  :root{--bg:#000000;--panel:#0c0c0d;--card:#181818;--border:#2a2e35;--text:#f8fafc;--muted:#94a3b8;--accent:#e11d48;--danger:#991b1b;}
   *{box-sizing:border-box}
   body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--text);margin:0;padding:20px;line-height:1.4}
-  .wrap{max-width:960px;margin:0 auto}
-  h1{margin:0 0 6px;color:var(--accent);font-size:1.5rem}
-  h2{margin:0 0 12px;font-size:1.1rem}
-  .sub{color:var(--muted);font-size:0.9rem;margin-bottom:16px}
-  .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
-  @media(max-width:760px){.grid{grid-template-columns:1fr}}
-  .card{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:16px;margin-bottom:16px}
-  .warn{color:var(--warn);font-size:0.85rem;margin:8px 0}
-  .msg{font-size:0.9rem;min-height:1.3em;margin-top:8px;color:var(--accent)}
-  .msg.err{color:#ff7b72}
-  label{display:block;color:var(--muted);font-size:0.82rem;margin:8px 0 3px}
-  input,select{width:100%;padding:9px 10px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:0.95rem}
+  .wrap{max-width:980px;margin:0 auto}
+  h1{margin:0 0 12px;color:var(--accent);font-size:1.5rem;letter-spacing:0.08em}
+  h2{margin:0 0 12px;font-size:1rem;letter-spacing:0.04em;text-transform:uppercase;color:var(--text)}
+  .sub{color:var(--muted);font-size:0.88rem;margin-bottom:10px}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  @media(max-width:760px){.grid,.two{grid-template-columns:1fr}}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:3px;padding:16px;margin-bottom:12px}
+  .msg{font-size:0.88rem;min-height:1.2em;margin-top:8px;color:var(--accent)}
+  .msg.err{color:#fb7185}
+  label{display:block;color:var(--muted);font-size:0.8rem;margin:8px 0 3px}
+  input,select{width:100%;padding:9px 10px;background:var(--card);color:var(--text);border:1px solid var(--border);border-radius:3px;font-size:0.95rem}
+  input:focus,select:focus{outline:none;border-color:var(--accent)}
   input:disabled{opacity:0.45}
   .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
   .chk{display:flex;align-items:center;gap:8px;margin-top:10px;color:var(--text);font-size:0.9rem}
   .chk input{width:auto}
-  button{background:var(--btn);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:8px 12px;cursor:pointer;font-size:0.9rem}
-  button.primary{background:var(--accent);color:#0b1411;font-weight:600;border-color:var(--accent)}
+  button{background:var(--card);color:var(--text);border:1px solid var(--border);border-radius:3px;padding:8px 12px;cursor:pointer;font-size:0.88rem}
+  button.primary{background:var(--accent);color:#f8fafc;font-weight:600;border-color:var(--accent)}
   button.danger{background:var(--danger);border-color:var(--danger)}
   button:disabled{opacity:0.4;cursor:not-allowed}
-  .mount{background:var(--card);border:1px solid var(--border);border-radius:6px;padding:10px 12px;margin-bottom:8px}
-  .badge{display:inline-block;background:var(--accent);color:#0b1411;font-size:0.75rem;font-weight:700;padding:2px 7px;border-radius:10px;margin-left:6px}
+  .mount{background:var(--card);border:1px solid var(--border);border-radius:3px;padding:10px 12px;margin-bottom:8px}
+  .badge{display:inline-block;background:var(--accent);color:#f8fafc;font-size:0.72rem;font-weight:700;padding:2px 6px;border-radius:2px;margin-left:6px}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>CrateBridge Companion</h1>
-  <div class="sub">Version )HTML";
+  <h1>CRATEBRIDGE</h1>
+  <div class="sub">v)HTML";
   html += state.health.version;
-  html += R"HTML( | Local, SMB2/3 (no SMB1), AFP helper | Load &amp; Save (overwrite), no rename/move/delete</div>
+  html += R"HTML(</div>
 
   <div class="card">
     <h2>Encrypted Credential Vault</h2>
     <div id="vaultState" class="sub">Loading...</div>
     <div class="row">
-      <input id="vaultPin" type="password" placeholder="Enter PIN / passphrase" style="flex:1;min-width:180px">
+      <input id="vaultPin" type="password" placeholder="PIN / passphrase" style="flex:1;min-width:180px">
       <button class="primary" onclick="unlockVault()">Unlock</button>
       <button onclick="lockVault()">Lock</button>
     </div>
-    <div class="warn" id="threatNotice"></div>
     <div id="vaultMsg" class="msg"></div>
   </div>
 
@@ -225,18 +234,26 @@ std::string WebCompanionServer::render_html_page(const AppState& state) {
       <input id="editId" type="hidden" value="">
       <label for="kind">Protocol</label>
       <select id="kind">
-        <option value="smb">SMB2/3 (no SMB1)</option>
-        <option value="afp">AFP (GPL-2.0 Helper)</option>
+        <option value="smb">SMB2/3</option>
+        <option value="afp">AFP</option>
       </select>
-      <label class="chk"><input id="guest" type="checkbox" onchange="syncGuest()"> Guest (no login)</label>
+      <label class="chk"><input id="guest" type="checkbox" onchange="syncGuest()"> Guest</label>
       <label for="host">Host / IP</label>
-      <input id="host" type="text" placeholder="e.g. 192.168.1.250">
-      <label for="share">Share / Volume</label>
-      <input id="share" type="text" placeholder="e.g. Samples">
+      <input id="host" type="text" placeholder="192.168.1.250">
+      <div class="two">
+        <div>
+          <label for="share">Share / Volume</label>
+          <input id="share" type="text" placeholder="milhouse">
+        </div>
+        <div>
+          <label for="subpath">Folder / Subpath</label>
+          <input id="subpath" type="text" placeholder="optional">
+        </div>
+      </div>
       <label for="username">Username</label>
-      <input id="username" type="text" placeholder="Required unless Guest is ON">
+      <input id="username" type="text" placeholder="username">
       <label for="password">Password</label>
-      <input id="password" type="password" placeholder="Stored in encrypted vault">
+      <input id="password" type="password" placeholder="blank keeps saved">
       <div class="row">
         <button class="primary" onclick="saveProfile()">Save Profile</button>
         <button id="cancelEditBtn" style="display:none" onclick="resetForm()">Cancel Edit</button>
@@ -268,6 +285,7 @@ function resetForm(){
   document.getElementById('guest').checked=false;
   document.getElementById('host').value='';
   document.getElementById('share').value='';
+  document.getElementById('subpath').value='';
   document.getElementById('username').value='';
   document.getElementById('password').value='';
   document.getElementById('cancelEditBtn').style.display='none';
@@ -277,11 +295,12 @@ function editProfile(id){
   const p=currentProfiles.find(x=>x.id===id);
   if(!p || p.connected) return;
   document.getElementById('editId').value=p.id;
-  document.getElementById('formTitle').textContent='Edit Mount Profile ('+p.id+')';
+  document.getElementById('formTitle').textContent='Edit Mount ('+p.id+')';
   document.getElementById('kind').value=p.kind||'smb';
   document.getElementById('guest').checked=!!p.guest;
   document.getElementById('host').value=p.host||'';
   document.getElementById('share').value=p.share||'';
+  document.getElementById('subpath').value=p.subpath||'';
   document.getElementById('username').value=p.username||'';
   document.getElementById('password').value='';
   document.getElementById('cancelEditBtn').style.display='inline-block';
@@ -298,21 +317,21 @@ async function refresh(){
   if(!r.ok) return;
   const d = r.data;
   currentProfiles = d.profiles || [];
-  document.getElementById('vaultState').textContent = 'Vault: ' + (d.vault_unlocked ? 'UNLOCKED' : 'LOCKED') + ' | LAN IP: ' + (d.lan_ip || '127.0.0.1');
-  document.getElementById('threatNotice').textContent = d.vault_threat_model || '';
+  document.getElementById('vaultState').textContent = 'Vault: ' + (d.vault_unlocked ? 'UNLOCKED' : 'LOCKED');
   const box = document.getElementById('mountList');
   if(currentProfiles.length === 0){
-    box.innerHTML = '<div class="sub">No saved mounts yet.</div>';
+    box.innerHTML = '<div class="sub">No saved mounts.</div>';
     return;
   }
   box.innerHTML = currentProfiles.map(p=>{
     const dis = p.connected ? 'disabled' : '';
     const badge = p.connected ? '<span class="badge">Connected</span>' : '';
-    const userTxt = p.guest ? 'guest' : ('user=' + esc(p.username));
+    const sub = p.subpath ? ('/' + esc(p.subpath)) : '';
+    const userTxt = p.guest ? 'guest' : esc(p.username);
     const connBtn = p.connected
       ? '<button onclick="disconnectProfile(\''+esc(p.id)+'\')">Disconnect</button>'
       : '<button class="primary" onclick="connectProfile(\''+esc(p.id)+'\')">Connect</button>';
-    return '<div class="mount"><div><strong>['+esc(p.kind)+'] '+esc(p.label)+'</strong>'+badge+'</div>'
+    return '<div class="mount"><div><strong>['+esc(p.kind)+'] '+esc(p.host)+'/'+esc(p.share)+sub+'</strong>'+badge+'</div>'
       + '<div class="sub" style="margin:3px 0 8px">'+userTxt+'</div>'
       + '<div class="row" style="margin-top:4px">'
       + connBtn
@@ -330,11 +349,12 @@ async function saveProfile(){
     guest,
     host: document.getElementById('host').value.trim(),
     share: document.getElementById('share').value.trim(),
+    subpath: document.getElementById('subpath').value.trim(),
     username: guest ? '' : document.getElementById('username').value.trim(),
     password: guest ? '' : document.getElementById('password').value
   };
   if(!payload.host || !payload.share){
-    setMsg('formMsg','Enter both Host / IP and Share / Volume.',true);
+    setMsg('formMsg','Host / IP and Share / Volume required.',true);
     return;
   }
   const url = editId ? ('/api/profiles/' + encodeURIComponent(editId)) : '/api/profiles';
@@ -347,22 +367,22 @@ async function saveProfile(){
 }
 async function connectProfile(id){
   const r = await api('/api/profiles/'+encodeURIComponent(id)+'/connect',{method:'POST'});
-  setMsg('listMsg', r.ok ? 'Connect queued on device.' : (r.data.error||'Connect failed'), !r.ok);
+  setMsg('listMsg', r.ok ? 'Connect queued.' : (r.data.error||'Connect failed'), !r.ok);
   setTimeout(refresh, 800);
 }
 async function disconnectProfile(id){
   const r = await api('/api/profiles/'+encodeURIComponent(id)+'/disconnect',{method:'POST'});
-  setMsg('listMsg', r.ok ? 'Disconnect queued on device.' : (r.data.error||'Disconnect failed'), !r.ok);
+  setMsg('listMsg', r.ok ? 'Disconnect queued.' : (r.data.error||'Disconnect failed'), !r.ok);
   setTimeout(refresh, 400);
 }
 async function duplicateProfile(id){
   const r = await api('/api/profiles/'+encodeURIComponent(id)+'/duplicate',{method:'POST'});
-  setMsg('listMsg', r.ok ? 'Profile duplicated.' : (r.data.error||'Duplicate failed'), !r.ok);
+  setMsg('listMsg', r.ok ? 'Duplicated.' : (r.data.error||'Duplicate failed'), !r.ok);
   refresh();
 }
 async function deleteProfile(id){
   const r = await api('/api/profiles/'+encodeURIComponent(id),{method:'DELETE'});
-  setMsg('listMsg', r.ok ? 'Saved profile deleted (NAS files untouched).' : (r.data.error||'Delete failed'), !r.ok);
+  setMsg('listMsg', r.ok ? 'Deleted saved profile.' : (r.data.error||'Delete failed'), !r.ok);
   refresh();
 }
 async function unlockVault(){
@@ -394,6 +414,7 @@ WebApiResponse WebCompanionServer::handle_create_profile(const std::string& body
   p.host = j.value("host", std::string{});
   p.port = j.value("port", static_cast<std::uint16_t>(0));
   p.share = j.value("share", std::string{});
+  p.subpath = normalize_subpath(j.value("subpath", std::string{}));
   p.guest = j.value("guest", false);
   p.username = p.guest ? std::string{} : j.value("username", std::string{});
   if (p.kind != SourceKind::Local && (p.host.empty() || p.share.empty())) {
@@ -403,7 +424,9 @@ WebApiResponse WebCompanionServer::handle_create_profile(const std::string& body
                          ? j["password"].get<std::string>()
                          : std::string{};
   p.label = j.value("label", std::string{});
-  if (p.label.empty()) p.label = p.host + "/" + p.share;
+  if (p.label.empty()) {
+    p.label = p.host + "/" + p.share + (p.subpath.empty() ? "" : ("/" + p.subpath));
+  }
 
   std::function<void()> notify;
   {
@@ -420,6 +443,9 @@ WebApiResponse WebCompanionServer::handle_create_profile(const std::string& body
       vault_.set_secret(p.secret_vault_key, pass);
     }
     state_.settings.profiles.push_back(p);
+    if (!state_.settings_path.empty()) {
+      (void)state_.settings.save_to_file(state_.settings_path);
+    }
     notify = callbacks_.on_profiles_changed;
   }
   if (notify) notify();
@@ -454,6 +480,9 @@ WebApiResponse WebCompanionServer::handle_update_profile(const std::string& id,
       updated.port = static_cast<std::uint16_t>(j["port"].get<int>());
     }
     if (j.contains("share") && j["share"].is_string()) updated.share = j["share"].get<std::string>();
+    if (j.contains("subpath") && j["subpath"].is_string()) {
+      updated.subpath = normalize_subpath(j["subpath"].get<std::string>());
+    }
     if (j.contains("guest") && j["guest"].is_boolean()) updated.guest = j["guest"].get<bool>();
     if (updated.guest) {
       updated.username.clear();
@@ -463,10 +492,13 @@ WebApiResponse WebCompanionServer::handle_update_profile(const std::string& id,
     if (updated.kind != SourceKind::Local && (updated.host.empty() || updated.share.empty())) {
       return {400, R"({"ok":false,"error":"host and share are required"})"};
     }
-    updated.label = j.value("label", updated.host + "/" + updated.share);
+    std::string default_label = updated.host + "/" + updated.share +
+                                (updated.subpath.empty() ? "" : ("/" + updated.subpath));
+    updated.label = j.value("label", default_label);
     if (is_duplicate_profile(state_.settings.profiles, updated, id)) {
       return {409, R"({"ok":false,"error":"duplicate mount profile already exists"})"};
     }
+    // Preserve existing vault secret when password is omitted or left blank.
     if (!updated.guest && j.contains("password") && j["password"].is_string()) {
       std::string pass = j["password"].get<std::string>();
       if (!pass.empty() && vault_.is_unlocked()) {
@@ -475,6 +507,9 @@ WebApiResponse WebCompanionServer::handle_update_profile(const std::string& id,
       }
     }
     *it = std::move(updated);
+    if (!state_.settings_path.empty()) {
+      (void)state_.settings.save_to_file(state_.settings_path);
+    }
     notify = callbacks_.on_profiles_changed;
   }
   if (notify) notify();
@@ -498,6 +533,9 @@ WebApiResponse WebCompanionServer::handle_delete_profile(const std::string& id) 
       vault_.remove_secret(it->secret_vault_key);
     }
     state_.settings.profiles.erase(it);
+    if (!state_.settings_path.empty()) {
+      (void)state_.settings.save_to_file(state_.settings_path);
+    }
     notify = callbacks_.on_profiles_changed;
   }
   if (notify) notify();
@@ -527,6 +565,9 @@ WebApiResponse WebCompanionServer::handle_duplicate_profile(const std::string& i
     }
     new_id = copy.id;
     state_.settings.profiles.push_back(std::move(copy));
+    if (!state_.settings_path.empty()) {
+      (void)state_.settings.save_to_file(state_.settings_path);
+    }
     notify = callbacks_.on_profiles_changed;
   }
   if (notify) notify();

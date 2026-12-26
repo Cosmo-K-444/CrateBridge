@@ -63,6 +63,7 @@ struct HealthStatus {
 struct AppState {
   AppSettings settings;
   HealthStatus health;
+  std::string settings_path;
   std::string current_node_id;
   std::string status_banner;
 };

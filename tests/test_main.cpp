@@ -402,7 +402,15 @@ void test_vault_controls_ui_web_and_kit_builder() {
   const std::uint8_t pgm_msg[] = {0xC0, 7};
   CHECK(midi.feed_bytes_from("hw:1,0,0", pgm_msg, sizeof(pgm_msg)).empty());
   CHECK(midi.recent_unmapped(1).back().find("[hw:1,0,0] status=0xC0 d1=7") != std::string::npos);
-  CHECK(midi.bytes_rx() > 0 && midi.msgs_rx() >= 5);
+  // MPC Studio Live port matching + Identity Reply redaction (no serial leakage).
+  CHECK(RawMidiInput::is_matching_mpc_port_name("MPC Studio Live"));
+  CHECK(RawMidiInput::is_matching_mpc_port_name("MPC Studio Live Private"));
+  const std::uint8_t id_reply[] = {0xF0, 0x7E, 0x7F, 0x06, 0x02, 0x47, 0x3A, 0x01, 0x02, 0xF7};
+  CHECK(midi.feed_bytes_from("hw:1,0,0", id_reply, sizeof(id_reply)).empty());
+  std::string last_midi = midi.recent_unmapped(1).back();
+  CHECK(last_midi.find("[redacted]") != std::string::npos);
+  CHECK(last_midi.find("3A") == std::string::npos);
+  CHECK(midi.bytes_rx() > 0 && midi.msgs_rx() >= 6);
 
   // Full UI screen switching with AppServices (no hardware needed).
   CHECK(std::fabs(ui.preview_volume() - 0.28f) < 0.001f);
@@ -415,6 +423,37 @@ void test_vault_controls_ui_web_and_kit_builder() {
   CHECK(ui.active_screen() == UiScreen::WebCompanion);
   ui.set_screen(UiScreen::Diagnostics);
   CHECK(ui.active_screen() == UiScreen::Diagnostics);
+
+  // Password preservation on blank edit via session cache.
+  SourceProfile pw_prof;
+  pw_prof.id = "smb-pw-1";
+  pw_prof.kind = SourceKind::Smb;
+  pw_prof.host = "192.168.1.250";
+  pw_prof.share = "milhouse";
+  pw_prof.subpath = "mpc";
+  pw_prof.username = "admin";
+  ui.remember_session_password("smb-pw-1", "KeepMe!");
+  CHECK(ui.resolve_profile_password(pw_prof, "") == "KeepMe!");
+  CHECK(ui.resolve_profile_password(pw_prof, "NewPass") == "NewPass");
+
+  // Local switch clears stale SMB/AFP breadcrumb.
+  ui.select_source(SourceKind::Smb);
+  CHECK(ui.current_source_label().find("smb") != std::string::npos);
+  ui.select_source(SourceKind::Local);
+  CHECK(ui.current_source_label().find("Local") != std::string::npos);
+  CHECK(ui.current_dir_id().empty());
+
+  // Settings persistence round-trip including optional subpath (never passwords).
+  {
+    AppSettings saved;
+    saved.profiles.push_back(pw_prof);
+    std::string spath = (tmp / "settings.json").string();
+    CHECK(saved.save_to_file(spath).ok());
+    auto loaded = AppSettings::load_from_file(spath);
+    CHECK(loaded.ok() && loaded.value.profiles.size() == 1);
+    CHECK(loaded.value.profiles[0].share == "milhouse");
+    CHECK(loaded.value.profiles[0].subpath == "mpc");
+  }
 
   // Perceptual gain curve, safe S32_LE clamping (no 2^31 overflow), and immediate stop flag.
   CHECK(std::fabs(perceptual_gain(0.5f) - 0.25f) < 0.001f);
@@ -448,6 +487,9 @@ void test_vault_controls_ui_web_and_kit_builder() {
   std::string html = WebCompanionServer::render_html_page(state);
   CHECK(html.find("libsodium") == std::string::npos);
   CHECK(html.find("Save Profile") != std::string::npos);
+  CHECK(html.find("subpath") != std::string::npos);
+  CHECK(html.find("#e11d48") != std::string::npos);
+  CHECK(html.find("#000000") != std::string::npos);
 
   WebCompanionServer web_srv(state, web_vault);
   int connect_calls = 0;
@@ -461,6 +503,9 @@ void test_vault_controls_ui_web_and_kit_builder() {
   auto cr_dup = web_srv.handle_create_profile(
       R"({"kind":"smb","host":"192.168.1.10","share":"Samples","username":"music","guest":false})");
   CHECK(cr_dup.status == 409);  // exact duplicate rejected
+  auto cr_sub = web_srv.handle_create_profile(
+      R"({"kind":"smb","host":"192.168.1.10","share":"Samples","subpath":"Drums","username":"music","guest":false})");
+  CHECK(cr_sub.status == 201);  // different subpath allowed
   auto cr_ok = web_srv.handle_create_profile(
       R"({"kind":"afp","host":"192.168.1.250","share":"Beats","username":"admin","guest":false})");
   CHECK(cr_ok.status == 201);

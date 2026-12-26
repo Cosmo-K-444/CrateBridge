@@ -62,7 +62,10 @@ if(CRATEBRIDGE_ENABLE_SMB2)
 endif()
 
 if(CRATEBRIDGE_ENABLE_LVGL)
-  target_sources(cratebridge_core PRIVATE src/ui/app_ui.cpp)
+  target_sources(cratebridge_core PRIVATE
+    src/ui/app_ui.cpp
+    src/ui/wingman_display_22.c
+  )
 endif()
 
 target_include_directories(cratebridge_core

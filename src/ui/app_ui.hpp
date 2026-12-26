@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -48,9 +49,8 @@ enum class UiScreen {
   Diagnostics,
 };
 
-// Full 1280x800 touch-first dark LVGL UI (software rendering, touchscreen primary).
+// Full 1280x800 Matte Black + Crimson LVGL 10 UI (software rendering, touch primary).
 // Wired directly to existing backend engines via AppServices.
-// Explicitly NO delete, rename, move, or "sync" controls for remote files (D14).
 class AppUi {
  public:
   static constexpr float kDefaultPreviewVolume = 0.28f;
@@ -106,15 +106,23 @@ class AppUi {
   void delete_profile_by_id(const std::string& profile_id);
   void cancel_profile_edit();
 
+  // Pure helper for tests & password preservation on edit.
+  void remember_session_password(const std::string& profile_id, const std::string& pass);
+  std::string resolve_profile_password(const SourceProfile& profile,
+                                       const std::string& typed_pass) const;
+
   bool is_initialized() const { return initialized_; }
   float preview_volume() const { return preview_volume_; }
   bool grid_view_enabled() const { return grid_view_; }
+  std::string current_source_label() const { return current_source_label_; }
+  std::string current_dir_id() const { return current_dir_id_; }
   std::string connected_profile_id() const { return state_.health.connected_profile_id; }
   std::string last_warp_indicator() const { return warp_indicator_; }
   bool signalsmith_switch_offered() const { return offer_signalsmith_switch_; }
   std::string vault_notice() const;
 
  private:
+  void persist_settings();
   void enqueue_worker_task(std::function<void()> fn);
   void drain_ui_updates();
   void post_ui_update(std::function<void()> fn);
@@ -123,7 +131,7 @@ class AppUi {
   void build_layout(std::uint32_t width, std::uint32_t height);
   void rebuild_file_list();
   void rebuild_breadcrumb_bar();
-  void rebuild_kit_grid();
+  void rebuild_waveform();
   void rebuild_mount_list();
   void update_sidebar_highlight();
   void update_transport_labels();
@@ -162,6 +170,7 @@ class AppUi {
   std::string status_text_;
   std::string inspect_text_;
   std::string warp_indicator_;
+  std::string loaded_waveform_node_id_;
   bool offer_signalsmith_switch_ = false;
   float preview_volume_ = kDefaultPreviewVolume;
   float seek_ratio_ = 0.0f;
@@ -171,6 +180,7 @@ class AppUi {
   bool overwrite_modal_visible_ = false;
   bool preview_loading_ = false;
   std::string editing_profile_id_;
+  std::map<std::string, std::string> session_passwords_;
   std::string pending_save_filename_;
   std::vector<std::uint8_t> pending_save_bytes_;
 
@@ -180,13 +190,12 @@ class AppUi {
   std::atomic<bool> worker_busy_{false};
   std::thread worker_thread_;
 
-  // LVGL widget pointers (stored opaque in header so tests build without LVGL headers).
+  // LVGL widget pointers (opaque in header so tests build without LVGL headers).
   std::vector<std::uint8_t> framebuffer_;
   void* ind_ctx_ = nullptr;
   void* side_btn_local_ = nullptr;
   void* side_btn_smb_ = nullptr;
   void* side_btn_afp_ = nullptr;
-  void* side_btn_kit_ = nullptr;
   void* side_btn_mounts_ = nullptr;
   void* side_btn_web_ = nullptr;
   void* side_btn_diag_ = nullptr;
@@ -200,19 +209,18 @@ class AppUi {
   void* status_label_ = nullptr;
   void* warp_label_ = nullptr;
   void* panel_browse_ = nullptr;
-  void* panel_kit_ = nullptr;
   void* panel_mounts_ = nullptr;
   void* panel_web_ = nullptr;
   void* panel_diag_ = nullptr;
   void* file_list_ = nullptr;
   void* file_detail_label_ = nullptr;
-  void* kit_grid_ = nullptr;
-  void* kit_name_ta_ = nullptr;
-  void* kit_status_label_ = nullptr;
+  void* waveform_box_ = nullptr;
+  std::vector<void*> waveform_bars_;
   void* mount_list_ = nullptr;
   void* mount_form_title_ = nullptr;
   void* mount_host_ta_ = nullptr;
   void* mount_share_ta_ = nullptr;
+  void* mount_subpath_ta_ = nullptr;
   void* mount_user_ta_ = nullptr;
   void* mount_pass_ta_ = nullptr;
   void* mount_kind_dd_ = nullptr;

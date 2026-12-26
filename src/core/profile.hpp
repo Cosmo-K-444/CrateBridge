@@ -14,7 +14,8 @@ struct SourceProfile {
   std::string label;     // Friendly label (e.g. "Studio NAS")
   std::string host;      // Hostname or IP (empty for local)
   std::uint16_t port = 0;
-  std::string share;     // Share/volume or local root label
+  std::string share;     // Bare share/volume name (never include subfolder)
+  std::string subpath;   // Optional relative folder/subpath entered after connect
   std::string username;  // Never password or token
   bool guest = false;
   std::string secret_vault_key;  // Opaque lookup key into encrypted vault

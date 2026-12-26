@@ -36,28 +36,51 @@ LocalSource::LocalSource(std::string explicit_root, std::string label)
 std::vector<LocalDriveInfo> LocalSource::discover_drives() {
   std::vector<LocalDriveInfo> drives;
 #if defined(__linux__)
+  std::set<std::string> seen_canon;
+  auto add_candidate = [&](const std::string& label, const std::string& path) {
+    std::error_code ec;
+    if (!fs::exists(path, ec) || !fs::is_directory(path, ec)) return;
+    fs::path canon = fs::weakly_canonical(path, ec);
+    std::string key = ec ? path : canon.string();
+    if (!seen_canon.insert(key).second) return;
+
+    LocalDriveInfo info;
+    info.label = label;
+    info.mount_path = path;
+    info.present = true;
+    auto sp = fs::space(path, ec);
+    if (!ec) {
+      info.has_space_info = true;
+      info.free_bytes = sp.available;
+      info.total_bytes = sp.capacity;
+    }
+    drives.push_back(std::move(info));
+  };
+
+  // Scan dynamic MPC/Linux mount roots first (/media/* and /storage).
+  std::error_code ec;
+  if (fs::exists("/media", ec) && fs::is_directory("/media", ec)) {
+    fs::directory_iterator it("/media", fs::directory_options::skip_permission_denied, ec);
+    for (; !ec && it != fs::directory_iterator(); it.increment(ec)) {
+      std::error_code iec;
+      if (!it->is_directory(iec)) continue;
+      std::string name = it->path().filename().string();
+      if (name.empty() || name[0] == '.') continue;
+      add_candidate(name, it->path().string());
+    }
+  }
+  add_candidate("Storage", "/storage");
+
+  // Also check legacy fixed MPC paths (deduplicated via canonical path).
   struct Candidate { const char* label; const char* path; };
-  const Candidate candidates[] = {
+  const Candidate legacy[] = {
       {"Internal", "/media/az01-internal"},
       {"SD Card", "/media/az01-sd"},
       {"USB / External", "/media/az01-usb"},
       {"NVMe", "/media/az01-nvme"},
   };
-  for (const auto& c : candidates) {
-    LocalDriveInfo info;
-    info.label = c.label;
-    info.mount_path = c.path;
-    std::error_code ec;
-    info.present = fs::exists(c.path, ec) && fs::is_directory(c.path, ec);
-    if (info.present) {
-      auto sp = fs::space(c.path, ec);
-      if (!ec) {
-        info.has_space_info = true;
-        info.free_bytes = sp.available;
-        info.total_bytes = sp.capacity;
-      }
-    }
-    drives.push_back(std::move(info));
+  for (const auto& c : legacy) {
+    add_candidate(c.label, c.path);
   }
 #else
   LocalDriveInfo host;

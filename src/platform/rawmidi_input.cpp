@@ -26,6 +26,19 @@ std::string hex_byte(std::uint8_t b) {
 
 RawMidiInput::~RawMidiInput() { close(); }
 
+bool RawMidiInput::is_matching_mpc_port_name(const std::string& pname) {
+  return (pname.find("MPC Studio") != std::string::npos) ||
+         (pname.find("MPC ") != std::string::npos) ||
+         (pname.find("Private") != std::string::npos) ||
+         (pname.find("Virtual RawMIDI") != std::string::npos);
+}
+
+bool RawMidiInput::is_identity_reply_sysex(const std::vector<std::uint8_t>& buf) {
+  // Standard MIDI Universal Non-Realtime Identity Reply: F0 7E <dev> 06 02 ... F7
+  return buf.size() >= 5u && buf[0] == 0xF0u && buf[1] == 0x7Eu &&
+         buf[3] == 0x06u && buf[4] == 0x02u;
+}
+
 std::vector<RawMidiPortInfo> RawMidiInput::enumerate_input_ports() {
   std::vector<RawMidiPortInfo> out;
 #if CRATEBRIDGE_HAVE_ALSA
@@ -53,9 +66,7 @@ std::vector<RawMidiPortInfo> RawMidiInput::enumerate_input_ports() {
         pi.device_id = "hw:" + std::to_string(card) + "," +
                        std::to_string(dev) + "," + std::to_string(sub);
         pi.name = pname;
-        pi.preferred_mpc_private =
-            (pname.find("Private") != std::string::npos) ||
-            (pname.find("Virtual RawMIDI") != std::string::npos);
+        pi.preferred_mpc_private = is_matching_mpc_port_name(pname);
         out.push_back(std::move(pi));
       }
     }
@@ -69,34 +80,32 @@ Error RawMidiInput::open_preferred() {
   close();
 #if CRATEBRIDGE_HAVE_ALSA
   auto ports = enumerate_input_ports();
-  {
-    std::lock_guard<std::mutex> lock(state_mutex_);
-    discovered_ports_ = ports;
-    last_read_error_.clear();
-  }
   if (ports.empty()) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    discovered_ports_.clear();
+    last_read_error_.clear();
     Logger::instance().log(LogLevel::Warn, "rawmidi", "no ALSA RawMIDI input ports found");
     return Error::make(ErrorCode::NotFound, "No ALSA RawMIDI input ports found");
   }
 
-  for (const auto& p : ports) {
+  std::string last_err;
+  for (auto& p : ports) {
     Logger::instance().log(LogLevel::Info, "rawmidi",
                            "found port " + p.device_id + " name=\"" + p.name + "\"" +
-                               (p.preferred_mpc_private ? " [preferred]" : ""));
-  }
-
-  // Open every matching Virtual RawMIDI / Private subdevice so Diagnostics
-  // can report whichever port emits dial/button bytes on hardware.
-  std::string last_err;
-  for (const auto& p : ports) {
-    if (!p.preferred_mpc_private) continue;
+                               (p.preferred_mpc_private ? " [match]" : ""));
+    if (!p.preferred_mpc_private) {
+      p.status = "skipped";
+      continue;
+    }
     snd_rawmidi_t* in = nullptr;
     int rc = snd_rawmidi_open(&in, nullptr, p.device_id.c_str(), SND_RAWMIDI_NONBLOCK);
     if (rc < 0) {
+      p.status = (rc == -EBUSY) ? "busy" : snd_strerror(rc);
       last_err = "snd_rawmidi_open(" + p.device_id + ") failed: " + snd_strerror(rc);
       Logger::instance().log(LogLevel::Warn, "rawmidi", last_err);
       continue;
     }
+    p.status = "open";
     PortState ps;
     ps.handle = in;
     ps.device_id = p.device_id;
@@ -106,10 +115,50 @@ Error RawMidiInput::open_preferred() {
                            "opened " + p.device_id + " (" + p.name + ")");
   }
 
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    discovered_ports_ = ports;
+    last_read_error_.clear();
+  }
+
   if (open_ports_.empty()) {
     return Error::make(ErrorCode::NotFound,
-                       last_err.empty() ? "No Virtual RawMIDI / Private input port found"
+                       last_err.empty() ? "No matching MPC / Virtual RawMIDI input port found"
                                         : last_err);
+  }
+  return Error::success();
+#else
+  return Error::make(ErrorCode::Unsupported, "ALSA RawMIDI unavailable on this host");
+#endif
+}
+
+Error RawMidiInput::send_identity_inquiry() {
+#if CRATEBRIDGE_HAVE_ALSA
+  // Standard MIDI Universal Non-Realtime Device Inquiry (no proprietary bytes).
+  const std::uint8_t kInquiry[] = {0xF0u, 0x7Eu, 0x7Fu, 0x06u, 0x01u, 0xF7u};
+  int sent = 0;
+  std::string last_err;
+  for (const auto& ps : open_ports_) {
+    snd_rawmidi_t* out = nullptr;
+    int rc = snd_rawmidi_open(nullptr, &out, ps.device_id.c_str(), SND_RAWMIDI_NONBLOCK);
+    if (rc < 0 || !out) {
+      last_err = ps.device_id + ": " + snd_strerror(rc);
+      continue;
+    }
+    ssize_t w = snd_rawmidi_write(out, kInquiry, sizeof(kInquiry));
+    snd_rawmidi_drain(out);
+    snd_rawmidi_close(out);
+    if (w == static_cast<ssize_t>(sizeof(kInquiry))) {
+      ++sent;
+      Logger::instance().log(LogLevel::Info, "rawmidi",
+                             "sent standard Identity Inquiry on " + ps.device_id);
+    } else if (w < 0) {
+      last_err = ps.device_id + ": " + snd_strerror(static_cast<int>(w));
+    }
+  }
+  if (sent == 0) {
+    return Error::make(ErrorCode::IoError,
+                       last_err.empty() ? "No RawMIDI output port accepted inquiry" : last_err);
   }
   return Error::success();
 #else
@@ -196,16 +245,20 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
       if (b == 0xF7u) {
         ps.in_sysex = false;
         msgs_rx_.fetch_add(1);
-        std::ostringstream ss;
-        ss << "[" << ps.device_id << "] sysex=";
-        for (std::size_t k = 0; k < ps.sysex_buf.size(); ++k) {
-          if (k > 0) ss << ' ';
-          ss << hex_byte(ps.sysex_buf[k]);
+        if (is_identity_reply_sysex(ps.sysex_buf)) {
+          // Never log or display device serial/identity bytes.
+          push_unmapped("[" + ps.device_id + "] Identity Reply received [redacted]");
+        } else {
+          std::ostringstream ss;
+          ss << "[" << ps.device_id << "] sysex=";
+          for (std::size_t k = 0; k < ps.sysex_buf.size(); ++k) {
+            if (k > 0) ss << ' ';
+            ss << hex_byte(ps.sysex_buf[k]);
+          }
+          push_unmapped(ss.str());
         }
-        push_unmapped(ss.str());
         ps.sysex_buf.clear();
       } else if (b & 0x80u) {
-        // Unexpected non-SysEx status cancels incomplete SysEx.
         ps.in_sysex = false;
         ps.sysex_buf.clear();
         if (b < 0xF0u) {
@@ -240,9 +293,6 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
     std::uint8_t d2 = (needed == 2u) ? ps.data[1] : 0u;
     msgs_rx_.fetch_add(1);
 
-    // Conservative baseline routing for standard pad notes (36..51) & Q-Link CCs (16..19).
-    // All other hardware-specific MPC buttons/encoders/dials are captured honestly
-    // without guessing unverified IDs.
     if (msg_type == 0x90u && d2 > 0u && d1 >= 36u && d1 <= 51u) {
       events.push_back(ControlMap::map(HardwareControlId::Pad,
                                        static_cast<int>(d1 - 36u), shift_held_));

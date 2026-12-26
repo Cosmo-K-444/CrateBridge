@@ -32,6 +32,20 @@ void write_heartbeat(const char* path) {
     ofs << static_cast<long long>(std::time(nullptr)) << '\n';
   }
 }
+
+std::string choose_persistent_dir(const std::string& explicit_settings_path,
+                                  const std::string& log_file_path) {
+  namespace fs = std::filesystem;
+  if (!explicit_settings_path.empty()) {
+    fs::path sp(explicit_settings_path);
+    if (sp.has_parent_path()) return sp.parent_path().string();
+  }
+  if (!log_file_path.empty()) {
+    fs::path lp(log_file_path);
+    if (lp.has_parent_path()) return lp.parent_path().string();
+  }
+  return "/tmp";
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -45,6 +59,7 @@ int main(int argc, char** argv) {
   bool allow_headless = false;
   std::string log_file_path;
   std::string explicit_shot_dir;
+  std::string explicit_settings_path;
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
     if (arg == "--self-check") self_check = true;
@@ -58,8 +73,34 @@ int main(int argc, char** argv) {
       cratebridge::Logger::instance().set_log_file(log_file_path);
     } else if (arg == "--screenshot-dir" && i + 1 < argc) {
       explicit_shot_dir = argv[++i];
+    } else if (arg == "--settings" && i + 1 < argc) {
+      explicit_settings_path = argv[++i];
     }
   }
+
+  const std::string persist_dir = choose_persistent_dir(explicit_settings_path, log_file_path);
+  state.settings_path = explicit_settings_path.empty()
+                            ? (std::filesystem::path(persist_dir) / "cratebridge-settings.json").string()
+                            : explicit_settings_path;
+  const std::string vault_path =
+      (std::filesystem::path(persist_dir) / "cratebridge.vault").string();
+  const std::string autounlock_path =
+      (std::filesystem::path(persist_dir) / "cratebridge.autounlock").string();
+
+  // Load persisted settings (profiles contain opaque vault keys only, never passwords).
+  auto loaded = cratebridge::AppSettings::load_from_file(state.settings_path);
+  if (loaded.ok()) {
+    state.settings = std::move(loaded.value);
+    cratebridge::Logger::instance().log(
+        cratebridge::LogLevel::Info, "settings",
+        "loaded settings from " + state.settings_path +
+            " profiles=" + std::to_string(state.settings.profiles.size()));
+  } else if (loaded.error.code != cratebridge::ErrorCode::NotFound) {
+    cratebridge::Logger::instance().log(
+        cratebridge::LogLevel::Warn, "settings",
+        "could not load " + state.settings_path + ": " + loaded.error.message);
+  }
+
   if (!explicit_shot_dir.empty()) {
     state.settings.screenshot_dir = explicit_shot_dir;
   } else if (!log_file_path.empty()) {
@@ -80,7 +121,7 @@ int main(int argc, char** argv) {
   cratebridge::KitBuilder kit("CrateBridgeKit");
   cratebridge::DrmEvdevBackend display;
   cratebridge::RawMidiInput rawmidi;
-  cratebridge::CredentialVault vault("cratebridge.vault", "cratebridge.autounlock");
+  cratebridge::CredentialVault vault(vault_path, autounlock_path);
   cratebridge::WebCompanionServer web(state, vault);
 
   // Initialize display BEFORE printing DRM backend status.
@@ -92,7 +133,6 @@ int main(int argc, char** argv) {
                 << (self_check ? "--self-check" : "--headless") << "\n";
       display.initialize_headless(1280, 800, disp_err.message);
     } else {
-      // Fail loudly so run.sh invokes watchdog restore immediately (no blank screen).
       cratebridge::Logger::instance().log(
           cratebridge::LogLevel::Error, "main",
           "DRM init failed in live mode: " + disp_err.message);
@@ -104,6 +144,7 @@ int main(int argc, char** argv) {
   std::cout << "CrateBridge v" << state.health.version << "\n"
             << cratebridge::ssh_debug_guidance() << "\n"
             << "Vault notice: " << cratebridge::CredentialVault::kThreatModelNotice << "\n"
+            << "Settings file: " << state.settings_path << "\n"
             << "Sources registered: " << reg.list().size() << "\n"
             << "ALSA real hardware backend: " << (audio->is_real_hardware_backend() ? "yes" : "no (NullAudioOutput)") << "\n"
             << "DRM real hardware backend: " << (display.is_real_hardware_backend() ? "yes" : "no (headless framebuffer)")

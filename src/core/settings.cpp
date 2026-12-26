@@ -44,6 +44,7 @@ Error AppSettings::save_to_file(const std::string& path) const {
         {"host", p.host},
         {"port", p.port},
         {"share", p.share},
+        {"subpath", p.subpath},
         {"username", p.username},
         {"guest", p.guest},
         {"secret_vault_key", p.secret_vault_key},
@@ -105,6 +106,7 @@ Result<AppSettings> AppSettings::load_from_file(const std::string& path) {
       p.host = jp.value("host", std::string{});
       p.port = jp.value("port", static_cast<std::uint16_t>(0));
       p.share = jp.value("share", std::string{});
+      p.subpath = jp.value("subpath", std::string{});
       p.username = jp.value("username", std::string{});
       p.guest = jp.value("guest", false);
       p.secret_vault_key = jp.value("secret_vault_key", std::string{});
