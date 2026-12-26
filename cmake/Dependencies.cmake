@@ -51,9 +51,8 @@ FetchContent_MakeAvailable(nlohmann_json)
 if(CRATEBRIDGE_ENABLE_WEB_COMPANION)
   FetchContent_Declare(
     cpp_httplib
-    GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
-    GIT_TAG 73880a51b32a3312fb2e4515072c6e310f376ded
-    GIT_SHALLOW TRUE
+    URL https://github.com/yhirose/cpp-httplib/archive/73880a51b32a3312fb2e4515072c6e310f376ded.tar.gz
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
   )
   FetchContent_GetProperties(cpp_httplib)
   if(NOT cpp_httplib_POPULATED)
