@@ -10,8 +10,9 @@
 #     alongside acvs, this script signals it to open without stopping acvs.
 #   - Standalone fallback (if the add-in was skipped): tapping this Launcher
 #     tile is the save-first commitment (no fake pre-takeover Cancel popup).
-#     acvs is stopped cleanly and restored idempotently on exit/crash/hang
-#     via watchdog.sh.
+#     MPC service (acvs, or inmusic-mpc fallback if acvs unit is absent) is
+#     stopped cleanly and restored idempotently on exit/crash/hang via
+#     `sh "${WATCHDOG}"` so vfat/noexec SD/USB drives never strand a blank screen.
 
 set -u
 
@@ -23,6 +24,8 @@ AFP_SOCK="/tmp/cratebridge-afp-helper.sock"
 WATCHDOG="${SCRIPT_DIR}/watchdog.sh"
 ADDIN_RUNTIME_FLAG="/tmp/cratebridge-addin.active"
 PID_FILE="/tmp/cratebridge.pid"
+HEARTBEAT_FILE="/tmp/cratebridge.heartbeat"
+WD_STOP_FLAG="/tmp/cratebridge.wd-stop"
 STATUS_FILE="/tmp/cratebridge.status"
 
 # Choose writable log path (fallback if launcher drive is read-only).
@@ -36,6 +39,28 @@ fi
 
 log() {
   printf '%s [run.sh] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)" "$*" >> "${LOG_FILE}" 2>/dev/null || true
+}
+
+# Detect MPC systemd service unit: prefer acvs, fall back to inmusic-mpc if absent.
+detect_mpc_unit() {
+  if ! command -v systemctl >/dev/null 2>&1; then
+    echo ""
+    return 0
+  fi
+  if systemctl list-unit-files acvs.service >/dev/null 2>&1 && systemctl status acvs >/dev/null 2>&1; then
+    echo "acvs"
+    return 0
+  fi
+  if systemctl list-unit-files acvs.service 2>/dev/null | grep -q '^acvs\.service'; then
+    echo "acvs"
+    return 0
+  fi
+  if systemctl list-unit-files inmusic-mpc.service 2>/dev/null | grep -q '^inmusic-mpc\.service'; then
+    echo "inmusic-mpc"
+    return 0
+  fi
+  # Default to acvs if systemctl cannot enumerate unit files clearly.
+  echo "acvs"
 }
 
 # Stage binaries and bundled libs into /tmp when the launcher drive is vfat/exfat/noexec.
@@ -89,6 +114,7 @@ stop_afp_helper() {
     wait "${AFP_PID}" 2>/dev/null || true
     log "stopped afp helper pid=${AFP_PID}"
   fi
+  AFP_PID=""
   rm -f "${AFP_SOCK}" 2>/dev/null || true
 }
 
@@ -121,7 +147,7 @@ if [ -f "${ADDIN_RUNTIME_FLAG}" ]; then
   echo "${APP_PID}" > "${PID_FILE}" 2>/dev/null || true
   wait "${APP_PID}"
   RC=$?
-  rm -f "${PID_FILE}" 2>/dev/null || true
+  rm -f "${PID_FILE}" "${HEARTBEAT_FILE}" 2>/dev/null || true
   stop_afp_helper
   log "addin session exited rc=${RC}"
   printf 'state=stopped\nmode=addin\nrc=%s\n' "${RC}" > "${STATUS_FILE}" 2>/dev/null || true
@@ -130,31 +156,52 @@ fi
 
 # Standalone fallback: Launcher tap is the save-first commitment.
 # No fake pre-takeover Cancel popup. Watchdog guarantees idempotent restore.
-log "mode=standalone_takeover (stopping acvs via systemctl)"
-printf 'state=starting\nmode=standalone\n' > "${STATUS_FILE}" 2>/dev/null || true
+MPC_UNIT="$(detect_mpc_unit)"
+WD_PID=""
+CLEANED_UP=0
 
-if command -v systemctl >/dev/null 2>&1; then
-  systemctl stop acvs >> "${LOG_FILE}" 2>&1 || log "WARN: systemctl stop acvs returned nonzero"
+cleanup_standalone() {
+  EXIT_RC="${1:-1}"
+  if [ "${CLEANED_UP}" -eq 1 ]; then
+    return 0
+  fi
+  CLEANED_UP=1
+  rm -f "${PID_FILE}" "${HEARTBEAT_FILE}" 2>/dev/null || true
+  # Signal watchdog loop to stop gracefully without killing an in-flight restore.
+  : > "${WD_STOP_FLAG}" 2>/dev/null || true
+  if [ -n "${WD_PID}" ]; then
+    wait "${WD_PID}" 2>/dev/null || true
+  fi
+  rm -f "${WD_STOP_FLAG}" 2>/dev/null || true
+  stop_afp_helper
+  # Always run watchdog restore via `sh` so vfat/noexec SD/USB drives work.
+  sh "${WATCHDOG}" --restore "${LOG_FILE}" "${STATUS_FILE}" "${EXIT_RC}" "${MPC_UNIT}"
+}
+
+trap 'cleanup_standalone 130; exit 130' INT TERM HUP
+
+log "mode=standalone_takeover (stopping unit=${MPC_UNIT:-none} via systemctl)"
+printf 'state=starting\nmode=standalone\nunit=%s\n' "${MPC_UNIT:-none}" > "${STATUS_FILE}" 2>/dev/null || true
+
+if [ -n "${MPC_UNIT}" ]; then
+  systemctl stop "${MPC_UNIT}" >> "${LOG_FILE}" 2>&1 || log "WARN: systemctl stop ${MPC_UNIT} returned nonzero"
 else
-  log "WARN: systemctl not found; standalone acvs stop unverified on this host"
+  log "WARN: systemctl not found; standalone MPC stop unverified on this host"
 fi
+
+rm -f "${WD_STOP_FLAG}" "${HEARTBEAT_FILE}" 2>/dev/null || true
+date +%s > "${HEARTBEAT_FILE}" 2>/dev/null || true
 
 start_afp_helper
 "${APP_BIN}" --mode takeover --log "${LOG_FILE}" >> "${LOG_FILE}" 2>&1 &
 APP_PID=$!
 echo "${APP_PID}" > "${PID_FILE}" 2>/dev/null || true
 
-"${WATCHDOG}" --arm "${LOG_FILE}" "${STATUS_FILE}" &
+sh "${WATCHDOG}" --arm "${LOG_FILE}" "${STATUS_FILE}" "${MPC_UNIT}" &
 WD_PID=$!
 
 wait "${APP_PID}"
 RC=$?
-rm -f "${PID_FILE}" 2>/dev/null || true
-
-kill "${WD_PID}" 2>/dev/null || true
-wait "${WD_PID}" 2>/dev/null || true
-stop_afp_helper
-
-# Idempotent restore of acvs on exit.
-"${WATCHDOG}" --restore "${LOG_FILE}" "${STATUS_FILE}" "${RC}"
+cleanup_standalone "${RC}"
+trap - INT TERM HUP
 exit "${RC}"

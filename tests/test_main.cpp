@@ -18,6 +18,7 @@
 #include "mpc-files/mpc_inspector.hpp"
 #include "platform/control_map.hpp"
 #include "platform/drm_evdev.hpp"
+#include "platform/rawmidi_input.hpp"
 #include "platform/vault.hpp"
 #include "platform/web_companion.hpp"
 #include "preview/alsa_output.hpp"
@@ -344,15 +345,49 @@ void test_vault_controls_ui_web_and_kit_builder() {
   CHECK(ControlMap::mpc_one_g2_profile().ram_gb == 4);
   CHECK(ControlMap::mpc_live_iii_profile().ram_gb == 8);
 
-  // LVGL UI & manual Signalsmith switch.
+  // LVGL UI, tick/lv_tick_inc, Exit button & manual Signalsmith switch.
   AppState state;
   AppUi ui(state);
   CHECK(ui.initialize(1280, 800));
+  ui.tick(16);
+  CHECK(!ui.exit_requested());
+  ui.request_exit();
+  CHECK(ui.exit_requested());
   ui.show_warp_indicator("Rendering Warp...", true);
   CHECK(ui.signalsmith_switch_offered());
   ui.apply_manual_switch_to_signalsmith();
   CHECK(state.settings.warp.engine == "signalsmith");
   CHECK(!ui.signalsmith_switch_offered());
+
+  // DRM pixel format conversion, 90-degree portrait rotation, and touch mapping.
+  std::uint8_t px[4]{};
+  convert_xrgb8888_pixel(0x00FF8040u, DrmPixelFormat::Xrgb8888, px);
+  CHECK(px[0] == 0x40 && px[1] == 0x80 && px[2] == 0xFF && px[3] == 0xFF);
+  convert_xrgb8888_pixel(0x00FF8040u, DrmPixelFormat::Xbgr8888, px);
+  CHECK(px[0] == 0xFF && px[1] == 0x80 && px[2] == 0x40 && px[3] == 0xFF);
+  convert_xrgb8888_pixel(0x00F80000u, DrmPixelFormat::Rgb565, px);
+  std::uint16_t rgb565 = static_cast<std::uint16_t>(px[0] | (px[1] << 8));
+  CHECK(rgb565 == 0xF800u);
+
+  std::uint32_t rx = 0, ry = 0;
+  map_logical_to_physical(10, 20, 800, 1280, true, rx, ry);
+  CHECK(rx == 779 && ry == 10);
+  int tx = 0, ty = 0;
+  map_touch_to_logical(4095, 0, 0, 4095, 0, 4095, 800, 1280, true, tx, ty);
+  CHECK(tx == 0 && ty == 0);
+  map_touch_to_logical(0, 4095, 0, 4095, 0, 4095, 800, 1280, false, tx, ty);
+  CHECK(tx == 0 && ty == 1279);
+
+  // ALSA RawMIDI parser (pads 36..51, Q-Links CC 16..19).
+  RawMidiInput midi;
+  const std::uint8_t pad_msg[] = {0x90, 38, 100};
+  auto midi_evs = midi.feed_bytes(pad_msg, sizeof(pad_msg));
+  CHECK(midi_evs.size() == 1 && midi_evs[0].action == ControlAction::TriggerPad &&
+        midi_evs[0].value == 2);
+  const std::uint8_t cc_msg[] = {0xB0, 18, 127};  // Q-Link 3 delta = -1
+  auto cc_evs = midi.feed_bytes(cc_msg, sizeof(cc_msg));
+  CHECK(cc_evs.size() == 1 && cc_evs[0].action == ControlAction::AdjustTargetBpm &&
+        cc_evs[0].value == -1);
 
   // Local web companion status JSON never leaks secrets.
   CredentialVault web_vault((tmp / "wv.bin").string(), (tmp / "wauto.tok").string());

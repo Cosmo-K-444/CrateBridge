@@ -51,6 +51,7 @@ add_library(cratebridge_core STATIC
   src/platform/vault.cpp
   src/platform/control_map.cpp
   src/platform/drm_evdev.cpp
+  src/platform/rawmidi_input.cpp
   src/platform/web_companion.cpp
   src/kit-builder/kit_builder.cpp
 )
