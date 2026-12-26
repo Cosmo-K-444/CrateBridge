@@ -318,3 +318,62 @@ Debug:
 - Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
 - Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.
 - If a provider API, licence, account approval, or platform route stops a source working, Gemini reports error evidence for Kramer's decision. A source with an error is never silently dropped or claimed working.
+## Design Update — 26 December 2026 (Supersedes Earlier Conflicting Lines)
+
+All items below were decided on 26 December 2026 and take precedence over earlier boilerplate until folded into the remaining docs.
+
+### Scope Changes Summary
+- **Added / Expanded:**
+  - Hybrid Launcher + one-time startup add-in (OpenMPC v3.0 style).
+  - Local web UI / companion page allowed (old "no web debug/admin surface" rule removed).
+  - Network mounts support **Load and Save (with overwrite)**.
+  - Shared MPC One G2 / MPC Live III baseline control map locked in.
+- **Removed / Deferred:**
+  - **Cloud OAuth sources** (Google Drive, Dropbox, OneDrive) deferred to an expansion stage / out of scope for now.
+  - **"sync"** removed entirely (keep strictly to Copy/Import plus Save/Load).
+  - **No rename and no move** on Network mounts for now.
+  - **MPC Expansion bundle export** deferred (standalone `.xpm` drum kits + sample folders only).
+  - Fake pre-takeover Cancel popup dropped (if user skips the startup add-in, Launcher tap is the save-first commitment).
+- **Unchanged:** C++17, CMake, LVGL UI, direct ALSA audio preview, libsodium encrypted vault, key-only SSH debug, Rubber Band R3 (default) + Signalsmith Stretch (no SoundTouch, no Ableton/zplane code), GPL-3.0, single consolidated build (items 1-7, then 8-9), and no silent switches, fallbacks, or guards.
+
+### Locked-In Decisions (Q1-Q11)
+1. **Q1 — Hybrid Launcher + one-time startup add-in:**
+   - Mode-menu Launcher tile (`Launchers/CrateBridge/`) provides easy access.
+   - One-time opt-in startup add-in lets CrateBridge run alongside `acvs`, open without stopping MPC or losing unsaved work, and hook stock MPC Save/Load to add a 3rd **Network** option beside **Internal** and **External** for saving and loading.
+   - Leaves root `autorun.sh` free for other mods and boot selectors.
+   - If the user skips the add-in, the Launcher still works standalone by stopping `acvs` (save-first commitment, no fake pre-takeover Cancel popup).
+2. **Web UI guard removed:**
+   - Drop the "no web debug/admin surface" restriction. A local web UI / companion page is allowed for configuring mounts and credentials alongside the on-device UI.
+3. **Q2 — Network Save/Load permissions:**
+   - Allow **Load and Save (with overwrite)** on Network mounts.
+   - Explicitly **no rename and no move** for now.
+4. **Q3 — Cloud sources deferred:**
+   - Google Drive, Dropbox, and OneDrive (plus OAuth) are deferred to an expansion stage and out of scope for the current build.
+   - Initial core sources: **Local storage** (internal, SD, USB/external, NVMe if present), **SMB2/3** (`libsmb2`, SMB1 refused), and **AFP** (separate GPL-2.0 helper).
+5. **Q4 — Vault "don't ask again" threat model:**
+   - Keep the "don't ask again" auto-unlock toggle for convenience, and explicitly document it as **convenience-only** (prevents casual plaintext exposure in logs/configs/screenshots; does not protect against root/SSH/SD-card access).
+6. **Q5 — AFP helper pinned upstream and IPC:**
+   - Pin **`Netatalk/netatalk-client`** (GPL-2.0) in a separate helper process calling its C API (`libafpsl` / `libafpclient`) directly.
+   - IPC between CrateBridge (GPL-3.0) and helper (GPL-2.0): **Unix domain socket** with length-prefixed JSON control messages and raw binary data streaming for reads/writes.
+   - Ship GPL-2.0 license notices and corresponding source/offer for the helper.
+7. **Q6 — Warp R3 CPU underrun behavior:**
+   - Pre-render/buffer Rubber Band R3 preview clips to local cache before playing (showing a brief "Rendering Warp..." indicator) if real-time playback cannot keep up.
+   - Show a one-tap manual switch to Signalsmith Stretch. Never silently switch warp engines.
+8. **Q7 — "Sync" removed:**
+   - Remove all "sync" wording from `README.md`, `docs/ARCHITECTURE.md`, and related docs. Stick strictly to Copy/Import plus Save/Load (with overwrite, no rename or move).
+9. **Q8 — Preview Warp setting sources:**
+   - **Target BPM/key:** read from saved `.xpj` project (with manual override/fallback remembering last values).
+   - **Sample original BPM/key:** file metadata first, filename second, detection third (showing confidence), manual override always.
+   - **Low-confidence sample:** keep Warp off for that sample until original BPM/key is set manually (no silent wrong warp).
+10. **Q9 — Baseline control map (touchscreen stays primary):**
+    - Data encoder: turn = scroll file/folder lists, push = open/select.
+    - Cursor arrows and `+` / `-`: move selection and step folders.
+    - Play / Stop: audition or stop selected sample (`SHIFT` toggles Warp preview).
+    - Pads 1-16: audition first 16 visible audio files (or trigger assigned pads in Kit Builder).
+    - Q-Links 1-4: Preview Volume, Seek/Start offset, Target BPM, Pitch shift (semitones).
+    - Note: MPC One G2 and MPC Live III share the Gen 2 8-core ARM platform. Live III adds MPCe 3D pads, 16 step buttons, a touch strip, 8 GB RAM, and 128 GB + SATA bay (One G2: 4 GB RAM, 64 GB). Baseline map stays on shared controls.
+11. **Q10 — Expansion export scope:**
+    - Export standalone `.xpm` drum kits + their sample folders only. Defer full MPC Expansion bundle packaging (`Expansion.xml`, artwork, preview clips, tags).
+12. **Q11 — First build target and exit criteria:**
+    - Prove the full consolidated build (Local, SMB2/3, AFP, UI, Warp, Kit Builder, tests) on **host Linux first**.
+    - Pin and verify the target MPC cross-compile sysroot and `file32` / `file64` arch in `launcher.json` before claiming hardware-ready packaging.
