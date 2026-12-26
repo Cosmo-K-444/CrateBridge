@@ -1,0 +1,170 @@
+#include "preview/alsa_output.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+
+#if CRATEBRIDGE_HAVE_ALSA
+#include <alsa/asoundlib.h>
+#endif
+
+namespace cratebridge {
+
+namespace {
+
+#if CRATEBRIDGE_HAVE_ALSA
+class AlsaAudioOutput : public AudioOutput {
+ public:
+  ~AlsaAudioOutput() override { close(); }
+
+  bool is_real_hardware_backend() const override { return true; }
+
+  std::vector<AudioDeviceInfo> enumerate_devices() const override {
+    std::vector<AudioDeviceInfo> out;
+    int card = -1;
+    while (snd_card_next(&card) >= 0 && card >= 0) {
+      char* name = nullptr;
+      std::string cname = "Card " + std::to_string(card);
+      if (snd_card_get_name(card, &name) >= 0 && name) {
+        cname = name;
+        std::free(name);
+      }
+      AudioDeviceInfo info;
+      info.card_name = cname;
+      info.device_id = (cname.find("Audio") != std::string::npos)
+                           ? "hw:CARD=Audio,DEV=0"
+                           : ("plughw:" + std::to_string(card) + ",0");
+      info.preferred_mpc = (info.device_id == "hw:CARD=Audio,DEV=0");
+      out.push_back(std::move(info));
+    }
+    return out;
+  }
+
+  Error open_preferred() override {
+    close();
+    auto devs = enumerate_devices();
+    std::string target = "hw:CARD=Audio,DEV=0";
+    if (!devs.empty()) {
+      auto it = std::find_if(devs.begin(), devs.end(),
+                             [](const AudioDeviceInfo& d) { return d.preferred_mpc; });
+      target = (it != devs.end()) ? it->device_id : devs.front().device_id;
+    }
+
+    int rc = snd_pcm_open(&handle_, target.c_str(), SND_PCM_STREAM_PLAYBACK, 0);
+    if (rc < 0) {
+      handle_ = nullptr;
+      return Error::make(ErrorCode::IoError, std::string("ALSA open failed: ") + snd_strerror(rc));
+    }
+
+    snd_pcm_hw_params_t* hw = nullptr;
+    snd_pcm_hw_params_alloca(&hw);
+    snd_pcm_hw_params_any(handle_, hw);
+    snd_pcm_hw_params_set_access(handle_, hw, SND_PCM_ACCESS_RW_INTERLEAVED);
+    snd_pcm_format_t fmt = SND_PCM_FORMAT_S32_LE;
+    if (snd_pcm_hw_params_test_format(handle_, hw, SND_PCM_FORMAT_S32_LE) != 0) {
+      fmt = SND_PCM_FORMAT_S16_LE;
+    }
+    snd_pcm_hw_params_set_format(handle_, hw, fmt);
+    unsigned int rate = 44100;
+    snd_pcm_hw_params_set_rate_near(handle_, hw, &rate, nullptr);
+    unsigned int ch = 2;
+    snd_pcm_hw_params_set_channels_near(handle_, hw, &ch);
+    rc = snd_pcm_hw_params(handle_, hw);
+    if (rc < 0) {
+      close();
+      return Error::make(ErrorCode::IoError, std::string("ALSA hw_params failed: ") + snd_strerror(rc));
+    }
+
+    active_.device_id = target;
+    active_.sample_rate = rate;
+    active_.channels = static_cast<std::uint16_t>(ch);
+    active_.format = (fmt == SND_PCM_FORMAT_S32_LE) ? "S32_LE" : "S16_LE";
+    active_.preferred_mpc = (target == "hw:CARD=Audio,DEV=0");
+    return Error::success();
+  }
+
+  Error write_stereo_float(const StereoFloatBuffer& buf, float volume) override {
+    if (!handle_) return Error::make(ErrorCode::IoError, "ALSA device not open");
+    float vol = std::clamp(volume, 0.0f, 1.0f);
+    if (active_.format == "S32_LE") {
+      std::vector<std::int32_t> inter(buf.frames() * 2);
+      for (std::size_t i = 0; i < buf.frames(); ++i) {
+        inter[i * 2] = static_cast<std::int32_t>(
+            std::clamp(buf.left[i] * vol, -1.0f, 1.0f) * 2147483647.0f);
+        inter[i * 2 + 1] = static_cast<std::int32_t>(
+            std::clamp(buf.right[i] * vol, -1.0f, 1.0f) * 2147483647.0f);
+      }
+      snd_pcm_sframes_t w = snd_pcm_writei(handle_, inter.data(), buf.frames());
+      if (w < 0) snd_pcm_recover(handle_, static_cast<int>(w), 1);
+    } else {
+      std::vector<std::int16_t> inter(buf.frames() * 2);
+      for (std::size_t i = 0; i < buf.frames(); ++i) {
+        inter[i * 2] = static_cast<std::int16_t>(
+            std::clamp(buf.left[i] * vol, -1.0f, 1.0f) * 32767.0f);
+        inter[i * 2 + 1] = static_cast<std::int16_t>(
+            std::clamp(buf.right[i] * vol, -1.0f, 1.0f) * 32767.0f);
+      }
+      snd_pcm_sframes_t w = snd_pcm_writei(handle_, inter.data(), buf.frames());
+      if (w < 0) snd_pcm_recover(handle_, static_cast<int>(w), 1);
+    }
+    return Error::success();
+  }
+
+  void close() override {
+    if (handle_) {
+      snd_pcm_close(handle_);
+      handle_ = nullptr;
+    }
+  }
+
+  bool is_open() const override { return handle_ != nullptr; }
+  AudioDeviceInfo active_device() const override { return active_; }
+
+ private:
+  snd_pcm_t* handle_ = nullptr;
+  AudioDeviceInfo active_{};
+};
+#endif
+
+// Explicit non-hardware backend used when CRATEBRIDGE_HAVE_ALSA == 0
+// (e.g., Windows host build). Never claims to output real MPC audio.
+class NullAudioOutput : public AudioOutput {
+ public:
+  bool is_real_hardware_backend() const override { return false; }
+
+  std::vector<AudioDeviceInfo> enumerate_devices() const override {
+    return {{"null", "NullAudioOutput (no ALSA on host)", 44100, 2, "F32_LE", false}};
+  }
+
+  Error open_preferred() override {
+    open_ = true;
+    active_ = {"null", "NullAudioOutput (no ALSA on host)", 44100, 2, "F32_LE", false};
+    return Error::success();
+  }
+
+  Error write_stereo_float(const StereoFloatBuffer& buf, float) override {
+    if (!open_) return Error::make(ErrorCode::IoError, "NullAudioOutput not open");
+    (void)buf;
+    return Error::success();
+  }
+
+  void close() override { open_ = false; }
+  bool is_open() const override { return open_; }
+  AudioDeviceInfo active_device() const override { return active_; }
+
+ private:
+  bool open_ = false;
+  AudioDeviceInfo active_{};
+};
+
+}  // namespace
+
+std::unique_ptr<AudioOutput> create_audio_output() {
+#if CRATEBRIDGE_HAVE_ALSA
+  return std::make_unique<AlsaAudioOutput>();
+#else
+  return std::make_unique<NullAudioOutput>();
+#endif
+}
+
+}  // namespace cratebridge

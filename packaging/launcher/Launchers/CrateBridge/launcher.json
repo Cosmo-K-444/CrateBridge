@@ -1,0 +1,5 @@
+{
+  "name": "CrateBridge",
+  "file": "run.sh",
+  "_comment": "Target file32/file64 entries will be added once the MPC Gen 2 cross-compile sysroot and arch are pinned and verified."
+}

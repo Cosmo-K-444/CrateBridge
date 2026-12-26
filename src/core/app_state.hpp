@@ -1,0 +1,60 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "core/error.hpp"
+#include "core/profile.hpp"
+
+namespace cratebridge {
+
+enum class RunMode {
+  OverlayAddIn,       // Opt-in startup add-in alongside acvs
+  StandaloneTakeover, // Standalone Launcher fallback (acvs stopped)
+  HostTest,
+};
+
+struct WarpSettings {
+  bool bpm_warp_enabled = false;
+  bool pitch_warp_enabled = false;
+  std::string engine = "rubberband_r3";  // "rubberband_r3" (default) | "signalsmith"
+  double target_bpm = 120.0;
+  std::string target_key = "C";
+  bool target_from_xpj = false;
+};
+
+struct AppSettings {
+  bool show_hidden = false;
+  bool follow_external_symlinks = false;
+  std::uint64_t cache_max_bytes = 256ull * 1024ull * 1024ull;
+  std::uint16_t web_companion_port = 8765;
+  bool web_companion_enabled = true;
+  bool vault_dont_ask_again = false;  // Convenience-only (D9)
+  WarpSettings warp;
+  std::vector<SourceProfile> profiles;
+
+  Error save_to_file(const std::string& path) const;
+  static Result<AppSettings> load_from_file(const std::string& path);
+};
+
+struct HealthStatus {
+  std::string version = "0.1.0";
+  RunMode mode = RunMode::StandaloneTakeover;
+  std::string start_time_utc;
+  std::string active_source_label;
+  std::string last_error;
+  std::string last_restore_result;
+  bool alsa_open = false;
+  bool drm_active = false;
+  bool afp_helper_connected = false;
+};
+
+struct AppState {
+  AppSettings settings;
+  HealthStatus health;
+  std::string current_node_id;
+  std::string status_banner;
+};
+
+}  // namespace cratebridge

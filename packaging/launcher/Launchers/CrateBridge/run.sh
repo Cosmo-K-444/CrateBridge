@@ -1,0 +1,99 @@
+#!/bin/sh
+# CrateBridge MPC 3.11 Launcher entry script (POSIX sh).
+# Environment contract from mpc-sdk:
+#   - HOME and USER are unset.
+#   - Working directory is the launcher folder.
+#   - AZ0X_SCRIPT_SRCDIR points to this launcher directory.
+#
+# Hybrid Launcher + one-time opt-in startup add-in:
+#   - If the startup add-in is installed and CrateBridge is already running
+#     alongside acvs, this script signals it to open without stopping acvs.
+#   - Standalone fallback (if the add-in was skipped): tapping this Launcher
+#     tile is the save-first commitment (no fake pre-takeover Cancel popup).
+#     acvs is stopped cleanly and restored idempotently on exit/crash/hang
+#     via watchdog.sh.
+
+set -u
+
+SCRIPT_DIR="${AZ0X_SCRIPT_SRCDIR:-$(pwd)}"
+APP_BIN="${SCRIPT_DIR}/cratebridge"
+WATCHDOG="${SCRIPT_DIR}/watchdog.sh"
+ADDIN_RUNTIME_FLAG="/tmp/cratebridge-addin.active"
+PID_FILE="/tmp/cratebridge.pid"
+STATUS_FILE="/tmp/cratebridge.status"
+
+# Choose writable log path (fallback if launcher drive is read-only).
+LOG_FILE="${SCRIPT_DIR}/cratebridge.log"
+if ! ( : >> "${LOG_FILE}" ) 2>/dev/null; then
+  LOG_FILE="/tmp/cratebridge.log"
+  if ! ( : >> "${LOG_FILE}" ) 2>/dev/null; then
+    LOG_FILE="/dev/null"
+  fi
+fi
+
+log() {
+  printf '%s [run.sh] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)" "$*" >> "${LOG_FILE}" 2>/dev/null || true
+}
+
+log "start version=0.1.0 srcdir=${SCRIPT_DIR} args=$*"
+
+# Single-instance guard.
+if [ -f "${PID_FILE}" ]; then
+  OLD_PID="$(cat "${PID_FILE}" 2>/dev/null || true)"
+  if [ -n "${OLD_PID}" ] && kill -0 "${OLD_PID}" 2>/dev/null; then
+    log "already running pid=${OLD_PID}; sending USR1 to focus"
+    kill -USR1 "${OLD_PID}" 2>/dev/null || true
+    exit 0
+  fi
+  rm -f "${PID_FILE}" 2>/dev/null || true
+fi
+
+if [ ! -x "${APP_BIN}" ]; then
+  log "ERROR: binary missing or not executable: ${APP_BIN}"
+  printf 'state=error\nreason=missing_binary\n' > "${STATUS_FILE}" 2>/dev/null || true
+  exit 1
+fi
+
+# Hybrid mode: add-in already running alongside acvs.
+if [ -f "${ADDIN_RUNTIME_FLAG}" ]; then
+  log "mode=addin_alongside_acvs (acvs not stopped)"
+  printf 'state=running\nmode=addin\n' > "${STATUS_FILE}" 2>/dev/null || true
+  "${APP_BIN}" --mode overlay --log "${LOG_FILE}" >> "${LOG_FILE}" 2>&1 &
+  APP_PID=$!
+  echo "${APP_PID}" > "${PID_FILE}" 2>/dev/null || true
+  wait "${APP_PID}"
+  RC=$?
+  rm -f "${PID_FILE}" 2>/dev/null || true
+  log "addin session exited rc=${RC}"
+  printf 'state=stopped\nmode=addin\nrc=%s\n' "${RC}" > "${STATUS_FILE}" 2>/dev/null || true
+  exit "${RC}"
+fi
+
+# Standalone fallback:Launcher tap is the save-first commitment.
+# No fake pre-takeover Cancel popup. Watchdog guarantees idempotent restore.
+log "mode=standalone_takeover (stopping acvs via systemctl)"
+printf 'state=starting\nmode=standalone\n' > "${STATUS_FILE}" 2>/dev/null || true
+
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl stop acvs >> "${LOG_FILE}" 2>&1 || log "WARN: systemctl stop acvs returned nonzero"
+else
+  log "WARN: systemctl not found; standalone acvs stop unverified on this host"
+fi
+
+"${WATCHDOG}" --arm "${LOG_FILE}" "${STATUS_FILE}" &
+WD_PID=$!
+
+"${APP_BIN}" --mode takeover --log "${LOG_FILE}" >> "${LOG_FILE}" 2>&1 &
+APP_PID=$!
+echo "${APP_PID}" > "${PID_FILE}" 2>/dev/null || true
+
+wait "${APP_PID}"
+RC=$?
+rm -f "${PID_FILE}" 2>/dev/null || true
+
+kill "${WD_PID}" 2>/dev/null || true
+wait "${WD_PID}" 2>/dev/null || true
+
+# Idempotent restore of acvs on exit.
+"${WATCHDOG}" --restore "${LOG_FILE}" "${STATUS_FILE}" "${RC}"
+exit "${RC}"

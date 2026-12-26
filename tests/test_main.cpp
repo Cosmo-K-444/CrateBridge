@@ -1,0 +1,406 @@
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "afp/afp_source.hpp"
+#include "afp/ipc_protocol.hpp"
+#include "core/app_state.hpp"
+#include "core/fake_source.hpp"
+#include "core/logger.hpp"
+#include "core/path_safety.hpp"
+#include "core/source_registry.hpp"
+#include "kit-builder/kit_builder.hpp"
+#include "local/local_source.hpp"
+#include "mpc-files/dependency_resolver.hpp"
+#include "mpc-files/mpc_inspector.hpp"
+#include "platform/control_map.hpp"
+#include "platform/drm_evdev.hpp"
+#include "platform/vault.hpp"
+#include "platform/web_companion.hpp"
+#include "preview/alsa_output.hpp"
+#include "preview/audio_decoder.hpp"
+#include "preview/bpm_key_analyzer.hpp"
+#include "preview/preview_cache.hpp"
+#include "preview/preview_player.hpp"
+#include "preview/resampler.hpp"
+#include "preview/warp_engine.hpp"
+#include "preview/waveform.hpp"
+#include "preview/xpj_target_reader.hpp"
+#include "transfer/transfer_queue.hpp"
+#include "ui/app_ui.hpp"
+
+#if CRATEBRIDGE_HAVE_LIBSMB2
+#include "smb/smb_source.hpp"
+#endif
+
+namespace fs = std::filesystem;
+using namespace cratebridge;
+
+namespace {
+
+int g_failures = 0;
+int g_checks = 0;
+
+void check(bool cond, const char* expr, int line) {
+  ++g_checks;
+  if (!cond) {
+    std::cerr << "FAIL [line " << line << "]: " << expr << "\n";
+    ++g_failures;
+  }
+}
+
+#define CHECK(expr) check((expr), #expr, __LINE__)
+
+std::vector<std::uint8_t> read_file_bytes(const fs::path& p) {
+  std::ifstream ifs(p, std::ios::binary);
+  return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(ifs)),
+                                   std::istreambuf_iterator<char>());
+}
+
+std::string read_file_text(const fs::path& p) {
+  auto b = read_file_bytes(p);
+  return std::string(b.begin(), b.end());
+}
+
+void test_path_safety_and_redaction() {
+  CHECK(normalize_relative_path("a/b/../c").value == "a/c");
+  CHECK(!normalize_relative_path("../../etc/passwd").ok());
+  CHECK(join_safe_path("kits", "../sibling.wav").value == "sibling.wav");
+  CHECK(!join_safe_path("kits", "../../escape.wav").ok());
+  CHECK(!join_safe_path("kits", "/abs/path.wav").ok());
+  CHECK(!join_safe_path("kits", "C:\\Windows\\a.wav").ok());
+  CHECK(!validate_single_filename("bad/name.wav").ok());
+  CHECK(!validate_single_filename("..").ok());
+  CHECK(validate_single_filename("kick.wav").ok());
+
+  auto& log = Logger::instance();
+  log.clear_secrets();
+  log.register_secret("UltraSecretPass99!");
+  std::string r = log.redact("conn failed user=bob password=foo secret=UltraSecretPass99! token=xyz123");
+  CHECK(r.find("UltraSecretPass99!") == std::string::npos);
+  CHECK(r.find("foo") == std::string::npos);
+  CHECK(r.find("xyz123") == std::string::npos);
+  CHECK(r.find("[REDACTED]") != std::string::npos);
+}
+
+void test_fake_source_and_network_save() {
+  FakeSource fake("TestNAS");
+  CHECK(!fake.connect({}, {}).ok() == false);
+  fake.add_file("drums/kick.wav", {'R', 'I', 'F', 'F', 1, 2, 3, 4});
+  fake.add_file("drums/.hidden.wav", {9, 9}, true);
+
+  Node root;
+  auto lst = fake.list(root, {false, 0, 50});
+  CHECK(lst.ok() && lst.value.entries.size() == 1);
+
+  Node drums{"drums", "drums", "", NodeKind::Directory};
+  auto dlist = fake.list(drums, {false, 0, 50});
+  CHECK(dlist.ok() && dlist.value.entries.size() == 1);
+  auto dlist_h = fake.list(drums, {true, 0, 50});
+  CHECK(dlist_h.ok() && dlist_h.value.entries.size() == 2);
+
+  Node kick{"drums/kick.wav", "kick.wav", "drums", NodeKind::File, 8};
+  auto rng = fake.read_range(kick, 2, 4);
+  CHECK(rng.ok() && rng.value.size() == 4 && rng.value[0] == 'F');
+
+  // Network Save allows overwrite; refuses when overwrite=false if file exists.
+  std::vector<std::uint8_t> v1 = {1, 2, 3};
+  std::vector<std::uint8_t> v2 = {4, 5, 6, 7};
+  CHECK(TransferQueue::network_save(fake, drums, "proj.xpj", v1, false).ok());
+  CHECK(!TransferQueue::network_save(fake, drums, "proj.xpj", v2, false).ok());
+  CHECK(TransferQueue::network_save(fake, drums, "proj.xpj", v2, true).ok());
+  auto st = fake.stat({"drums/proj.xpj", "proj.xpj", "drums", NodeKind::File});
+  CHECK(st.ok() && st.value.node.size == 4);
+
+  // SMB1 refusal policy.
+  fake.set_smb1_refused(true);
+  CHECK(fake.connect({}, {}).code == ErrorCode::Smb1Refused);
+#if CRATEBRIDGE_HAVE_LIBSMB2
+  CHECK(SmbSource::is_smb1_error_message("Server only supports SMB1 NT LM 0.12"));
+#endif
+}
+
+void test_source_registry_core_only() {
+  auto reg = SourceRegistry::create_default();
+  CHECK(reg.has(SourceKind::Local));
+  CHECK(reg.has(SourceKind::Smb));
+  CHECK(reg.has(SourceKind::Afp));
+  // Only 3 core sources (cloud OAuth sources deferred).
+  CHECK(reg.list().size() == 3);
+}
+
+void test_local_source_and_transfer_clash() {
+  fs::path tmp = fs::temp_directory_path() / "cratebridge_local_test";
+  fs::remove_all(tmp);
+  fs::create_directories(tmp / "src");
+  fs::create_directories(tmp / "dst");
+  {
+    std::ofstream o(tmp / "src" / "sample.wav", std::ios::binary);
+    o << "HELLO_AUDIO_1234";
+  }
+  LocalSource local((tmp / "src").string(), "TestLocal");
+  CHECK(local.connect({}, {}).ok());
+  auto lst = local.list({}, {});
+  CHECK(lst.ok() && lst.value.entries.size() == 1);
+  // Save-in-place rejected on LocalSource.
+  CHECK(local.upload_save({}, "x.wav", {1}, true).code == ErrorCode::Unsupported);
+
+  // Copy/Import clash policy: skip, or rename-incoming (never overwrite existing).
+  Node s = lst.value.entries[0];
+  TransferQueue q;
+  q.enqueue_copy(s, (tmp / "dst").string());
+  q.run_all_copies(local, ClashPolicy::Skip);
+  CHECK(q.items()[0].state == TransferState::Completed);
+
+  q.enqueue_copy(s, (tmp / "dst").string());
+  q.run_all_copies(local, ClashPolicy::Skip);
+  CHECK(q.items()[1].state == TransferState::Skipped);
+
+  q.enqueue_copy(s, (tmp / "dst").string());
+  q.run_all_copies(local, ClashPolicy::RenameIncoming);
+  CHECK(q.items()[2].state == TransferState::Completed);
+  CHECK(fs::exists(tmp / "dst" / "sample (1).wav"));
+
+  fs::remove_all(tmp);
+}
+
+void test_afp_ipc_framing() {
+  afp_ipc::Frame req{R"({"op":"read_range","path":"a.wav"})", {10, 20, 30, 40}};
+  auto wire = afp_ipc::encode_frame(req);
+  auto dec = afp_ipc::decode_frame(wire);
+  CHECK(dec.ok());
+  CHECK(dec.value.json_control == req.json_control);
+  CHECK(dec.value.binary_data == req.binary_data);
+
+  // Truncated frame must fail cleanly.
+  CHECK(!afp_ipc::decode_frame({0, 1, 2}).ok());
+
+  // On Windows host, Unix socket send_and_receive returns HelperUnavailable honestly.
+#ifndef __unix__
+  AfpSource afp;
+  CHECK(afp.connect({}, {}).code == ErrorCode::HelperUnavailable);
+#endif
+}
+
+void test_audio_decode_resample_waveform_cache() {
+  fs::path fix(CRATEBRIDGE_FIXTURES_DIR);
+  auto wav_bytes = read_file_bytes(fix / "test_kick_120bpm_C.wav");
+  CHECK(AudioDecoder::detect_format(wav_bytes) == "WAV");
+  AudioMetadata wm{};
+  auto wav = AudioDecoder::decode(wav_bytes, &wm);
+  CHECK(wav.ok());
+  CHECK(wm.format == "WAV" && wm.sample_rate == 44100 && wm.channels == 2);
+  CHECK(wav.value.frames() == 44100);
+
+  auto aiff_bytes = read_file_bytes(fix / "test_snare_A.aiff");
+  CHECK(AudioDecoder::detect_format(aiff_bytes) == "AIFF");
+  AudioMetadata am{};
+  auto aiff = AudioDecoder::decode(aiff_bytes, &am);
+  CHECK(aiff.ok());
+  CHECK(am.format == "AIFF" && am.sample_rate == 44100 && am.channels == 1);
+
+  auto resamp = resample_stereo(wav.value, 48000);
+  CHECK(resamp.sample_rate == 48000 && resamp.frames() == 48000);
+
+  auto peaks = compute_waveform_peaks(wav.value, 64);
+  CHECK(peaks.size() == 64);
+
+  PreviewCache cache(16);
+  cache.put("a", {1, 2, 3, 4, 5, 6, 7, 8, 9, 10});
+  cache.put("b", {1, 2, 3, 4, 5, 6, 7, 8, 9, 10});  // evicts "a"
+  CHECK(!cache.contains("a"));
+  CHECK(cache.contains("b"));
+}
+
+void test_warp_and_setting_sources() {
+  fs::path fix(CRATEBRIDGE_FIXTURES_DIR);
+  auto wav_bytes = read_file_bytes(fix / "test_kick_120bpm_C.wav");
+  AudioMetadata meta{};
+  auto wav = AudioDecoder::decode(wav_bytes, &meta);
+  CHECK(wav.ok());
+
+  // Target from .xpj + fallback remembering last values.
+  WarpSettings fallback;
+  fallback.target_bpm = 98.0;
+  fallback.target_key = "F#";
+  auto xpj_target = read_target_from_xpj_text(read_file_text(fix / "sample_project.xpj"), fallback);
+  CHECK(xpj_target.from_xpj && xpj_target.bpm == 132.0 && xpj_target.key == "D");
+  auto missing_target = read_target_from_xpj_text("", fallback);
+  CHECK(!missing_target.from_xpj && missing_target.bpm == 98.0 && missing_target.key == "F#");
+
+  // Priority: manual > metadata > filename > detection.
+  auto from_fn = BpmKeyAnalyzer::analyze("test_kick_120bpm_C.wav", meta, wav.value);
+  CHECK(from_fn.bpm == 120.0 && from_fn.bpm_source == ValueSource::Filename);
+  CHECK(from_fn.key == "C" && from_fn.key_source == ValueSource::Filename);
+
+  auto manual = BpmKeyAnalyzer::analyze("test_kick_120bpm_C.wav", meta, wav.value, 140.0, "G");
+  CHECK(manual.bpm == 140.0 && manual.bpm_source == ValueSource::ManualOverride);
+  CHECK(manual.key == "G" && manual.key_source == ValueSource::ManualOverride);
+
+  // Low-confidence sample stays unwarped until set manually.
+  SampleMusicalInfo low;
+  low.bpm = 115.0;
+  low.bpm_confidence = 0.2f;
+  low.bpm_source = ValueSource::Detection;
+  WarpRequest low_req;
+  low_req.bpm_warp_enabled = true;
+  low_req.sample_info = low;
+  low_req.target_bpm = 132.0;
+  auto low_res = WarpEngine::process(wav.value, low_req);
+  CHECK(low_res.ok() && !low_res.value.readout.warp_applied && low_res.value.readout.skipped_low_confidence);
+
+  // Rubber Band R3 single-pass BPM+Pitch + R3 underrun pre-render indicator + manual switch offer.
+#if CRATEBRIDGE_HAVE_RUBBERBAND
+  PreviewCache cache(16 * 1024 * 1024);
+  std::string last_status;
+  WarpRequest r3_req;
+  r3_req.bpm_warp_enabled = true;
+  r3_req.pitch_warp_enabled = true;
+  r3_req.engine = WarpEngineKind::RubberBandR3;
+  r3_req.sample_info = from_fn;
+  r3_req.target_bpm = 132.0;
+  r3_req.target_key = "D";
+  r3_req.simulate_r3_underrun = true;
+  auto r3_res = WarpEngine::process(wav.value, r3_req, &cache, "kick",
+                                    [&](const std::string& s) { last_status = s; });
+  CHECK(r3_res.ok());
+  CHECK(r3_res.value.readout.warp_applied);
+  CHECK(r3_res.value.readout.single_pass);
+  CHECK(r3_res.value.readout.engine_used == "rubberband_r3");
+  CHECK(r3_res.value.readout.ui_indicator == "Rendering Warp...");
+  CHECK(last_status == "Rendering Warp...");
+  CHECK(r3_res.value.readout.offer_manual_switch_to_signalsmith);
+#endif
+
+  // Signalsmith Stretch manual engine path.
+#if CRATEBRIDGE_HAVE_SIGNALSMITH
+  WarpRequest sm_req;
+  sm_req.bpm_warp_enabled = true;
+  sm_req.pitch_warp_enabled = true;
+  sm_req.engine = WarpEngineKind::Signalsmith;
+  sm_req.sample_info = from_fn;
+  sm_req.target_bpm = 132.0;
+  sm_req.target_key = "D";
+  auto sm_res = WarpEngine::process(wav.value, sm_req);
+  CHECK(sm_res.ok());
+  CHECK(sm_res.value.readout.warp_applied);
+  CHECK(sm_res.value.readout.engine_used == "signalsmith");
+#endif
+}
+
+void test_mpc_inspector_and_deps() {
+  fs::path fix(CRATEBRIDGE_FIXTURES_DIR);
+  FakeSource src;
+  src.connect({}, {});
+  src.add_file("kits/sample_kit.xpm", read_file_bytes(fix / "sample_kit.xpm"));
+  src.add_file("kits/test_kick_120bpm_C.wav", read_file_bytes(fix / "test_kick_120bpm_C.wav"));
+
+  Node xpm{"kits/sample_kit.xpm", "sample_kit.xpm", "kits", NodeKind::File};
+  auto insp = MpcInspector::inspect(src, xpm);
+  CHECK(insp.ok());
+  CHECK(insp.value.kind == MpcFileKind::Program);
+  CHECK(insp.value.title == "FixtureKit");
+  CHECK(insp.value.referenced_samples.size() == 2);
+
+  auto report = DependencyResolver::resolve(src, xpm, insp.value);
+  CHECK(report.found_count == 1);
+  CHECK(report.missing_count == 1);
+}
+
+void test_vault_controls_ui_web_and_kit_builder() {
+  fs::path tmp = fs::temp_directory_path() / "cratebridge_vault_kit_test";
+  fs::remove_all(tmp);
+  fs::create_directories(tmp);
+
+#if CRATEBRIDGE_HAVE_LIBSODIUM
+  CredentialVault vault((tmp / "v.bin").string(), (tmp / "auto.tok").string());
+  CHECK(vault.create_or_unlock("MyPin42!").ok());
+  CHECK(vault.set_secret("smb:nas1", "SuperSecret123").ok());
+  CHECK(vault.set_dont_ask_again(true, "MyPin42!").ok());
+  vault.lock();
+  CHECK(!vault.get_secret("smb:nas1").ok());
+  CHECK(vault.try_auto_unlock().ok());
+  CHECK(vault.get_secret("smb:nas1").value == "SuperSecret123");
+  CHECK(vault.set_dont_ask_again(false, "").ok());
+  CHECK(!vault.is_dont_ask_again_enabled());
+  vault.lock();
+  CHECK(!vault.create_or_unlock("WrongPin").ok());
+#endif
+
+  // Baseline control map (shared One G2 / Live III).
+  CHECK(ControlMap::map(HardwareControlId::DataEncoderTurn, 1, false).action == ControlAction::ScrollList);
+  CHECK(ControlMap::map(HardwareControlId::DataEncoderPush, 0, false).action == ControlAction::OpenOrSelect);
+  CHECK(ControlMap::map(HardwareControlId::Plus, 0, false).action == ControlAction::StepFolder);
+  CHECK(ControlMap::map(HardwareControlId::PlayStop, 0, false).action == ControlAction::PlayStopAudition);
+  CHECK(ControlMap::map(HardwareControlId::PlayStop, 0, true).action == ControlAction::ToggleWarp);
+  CHECK(ControlMap::map(HardwareControlId::Pad, 5, false).action == ControlAction::TriggerPad);
+  CHECK(ControlMap::map(HardwareControlId::QLink1, 1, false).action == ControlAction::AdjustPreviewVol);
+  CHECK(ControlMap::map(HardwareControlId::QLink2, 1, false).action == ControlAction::AdjustSeekOffset);
+  CHECK(ControlMap::map(HardwareControlId::QLink3, 1, false).action == ControlAction::AdjustTargetBpm);
+  CHECK(ControlMap::map(HardwareControlId::QLink4, 1, false).action == ControlAction::AdjustPitchSemi);
+  CHECK(ControlMap::mpc_one_g2_profile().ram_gb == 4);
+  CHECK(ControlMap::mpc_live_iii_profile().ram_gb == 8);
+
+  // LVGL UI & manual Signalsmith switch.
+  AppState state;
+  AppUi ui(state);
+  CHECK(ui.initialize(1280, 800));
+  ui.show_warp_indicator("Rendering Warp...", true);
+  CHECK(ui.signalsmith_switch_offered());
+  ui.apply_manual_switch_to_signalsmith();
+  CHECK(state.settings.warp.engine == "signalsmith");
+  CHECK(!ui.signalsmith_switch_offered());
+
+  // Local web companion status JSON never leaks secrets.
+  CredentialVault web_vault((tmp / "wv.bin").string(), (tmp / "wauto.tok").string());
+  SourceProfile sp;
+  sp.id = "nas1";
+  sp.kind = SourceKind::Smb;
+  sp.label = "StudioNAS";
+  sp.host = "192.168.1.10";
+  sp.share = "Samples";
+  sp.username = "music";
+  sp.secret_vault_key = "cred:nas1";
+  state.settings.profiles.push_back(sp);
+  std::string status_json = WebCompanionServer::build_safe_status_json(state, web_vault);
+  CHECK(status_json.find("StudioNAS") != std::string::npos);
+  CHECK(status_json.find("convenience-only") != std::string::npos);
+
+  // Kit Builder: standalone .xpm + _[ProgramData] sample folder only.
+  fs::path fix(CRATEBRIDGE_FIXTURES_DIR);
+  FakeSource fake;
+  fake.connect({}, {});
+  fake.add_file("test_kick_120bpm_C.wav", read_file_bytes(fix / "test_kick_120bpm_C.wav"));
+  KitBuilder kb("MyTestKit");
+  CHECK(kb.assign_pad(0, {"test_kick_120bpm_C.wav", "test_kick_120bpm_C.wav", "", NodeKind::File}, 1).ok());
+  auto audio = create_audio_output();
+  CHECK(kb.audition_pad(0, fake, *audio).ok());
+  audio->close();
+  CHECK(kb.export_standalone_kit(fake, (tmp / "kit_out").string()).ok());
+  CHECK(fs::exists(tmp / "kit_out" / "MyTestKit.xpm"));
+  CHECK(fs::exists(tmp / "kit_out" / "MyTestKit_[ProgramData]" / "test_kick_120bpm_C.wav"));
+  CHECK(!fs::exists(tmp / "kit_out" / "Expansion.xml"));  // Full expansions deferred!
+
+  fs::remove_all(tmp);
+}
+
+}  // namespace
+
+int main() {
+  test_path_safety_and_redaction();
+  test_fake_source_and_network_save();
+  test_source_registry_core_only();
+  test_local_source_and_transfer_clash();
+  test_afp_ipc_framing();
+  test_audio_decode_resample_waveform_cache();
+  test_warp_and_setting_sources();
+  test_mpc_inspector_and_deps();
+  test_vault_controls_ui_web_and_kit_builder();
+
+  std::cout << "CrateBridge tests: " << g_checks << " checks, "
+            << g_failures << " failures\n";
+  return g_failures == 0 ? 0 : 1;
+}

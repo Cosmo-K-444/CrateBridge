@@ -1,0 +1,179 @@
+cmake_minimum_required(VERSION 3.20)
+project(CrateBridge VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(CRATEBRIDGE_BUILD_TESTS "Build CrateBridge unit and integration tests" ON)
+option(CRATEBRIDGE_ENABLE_SMB2 "Enable libsmb2 SMB2/3 backend" ON)
+option(CRATEBRIDGE_ENABLE_AFP_HELPER "Build separate GPL-2.0 AFP helper when Netatalk/netatalk-client is available" ON)
+option(CRATEBRIDGE_ENABLE_LVGL "Build LVGL UI library integration" ON)
+option(CRATEBRIDGE_ENABLE_RUBBERBAND "Enable Rubber Band R3 warp engine" ON)
+option(CRATEBRIDGE_ENABLE_SIGNALSMITH "Enable Signalsmith Stretch warp engine" ON)
+option(CRATEBRIDGE_ENABLE_SODIUM "Enable libsodium encrypted vault" ON)
+option(CRATEBRIDGE_ENABLE_WEB_COMPANION "Enable local HTTP web companion page" ON)
+option(CRATEBRIDGE_BUILD_HEADLESS_APP "Build cratebridge executable" ON)
+
+if(UNIX AND NOT APPLE)
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(ALSA QUIET alsa)
+    pkg_check_modules(LIBDRM QUIET libdrm)
+  endif()
+endif()
+
+include(cmake/Dependencies.cmake)
+
+# Core library (no UI shell, no SMB-specific headers leaked upward)
+add_library(cratebridge_core STATIC
+  src/core/error.cpp
+  src/core/logger.cpp
+  src/core/path_safety.cpp
+  src/core/source_registry.cpp
+  src/core/settings.cpp
+  src/core/fake_source.cpp
+  src/local/local_source.cpp
+  src/afp/ipc_protocol.cpp
+  src/afp/afp_source.cpp
+  src/preview/audio_decoder.cpp
+  src/preview/resampler.cpp
+  src/preview/waveform.cpp
+  src/preview/preview_cache.cpp
+  src/preview/bpm_key_analyzer.cpp
+  src/preview/xpj_target_reader.cpp
+  src/preview/warp_engine.cpp
+  src/preview/alsa_output.cpp
+  src/preview/preview_player.cpp
+  src/mpc-files/mpc_inspector.cpp
+  src/mpc-files/dependency_resolver.cpp
+  src/transfer/transfer_queue.cpp
+  src/platform/vault.cpp
+  src/platform/control_map.cpp
+  src/platform/drm_evdev.cpp
+  src/platform/web_companion.cpp
+  src/kit-builder/kit_builder.cpp
+)
+
+if(CRATEBRIDGE_ENABLE_SMB2)
+  target_sources(cratebridge_core PRIVATE src/smb/smb_source.cpp)
+endif()
+
+if(CRATEBRIDGE_ENABLE_LVGL)
+  target_sources(cratebridge_core PRIVATE src/ui/app_ui.cpp)
+endif()
+
+target_include_directories(cratebridge_core
+  PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+  PRIVATE
+    ${CRATEBRIDGE_EXTRA_INCLUDE_DIRS}
+)
+
+if(CRATEBRIDGE_ENABLE_SMB2 AND TARGET smb2)
+  target_link_libraries(cratebridge_core PUBLIC smb2)
+  target_compile_definitions(cratebridge_core PUBLIC CRATEBRIDGE_HAVE_LIBSMB2=1)
+else()
+  target_compile_definitions(cratebridge_core PUBLIC CRATEBRIDGE_HAVE_LIBSMB2=0)
+endif()
+
+if(CRATEBRIDGE_ENABLE_SODIUM AND TARGET sodium)
+  target_link_libraries(cratebridge_core PUBLIC sodium)
+  target_compile_definitions(cratebridge_core PUBLIC CRATEBRIDGE_HAVE_LIBSODIUM=1)
+else()
+  target_compile_definitions(cratebridge_core PUBLIC CRATEBRIDGE_HAVE_LIBSODIUM=0)
+endif()
+
+if(CRATEBRIDGE_ENABLE_RUBBERBAND AND TARGET cratebridge_rubberband)
+  target_link_libraries(cratebridge_core PUBLIC cratebridge_rubberband)
+  target_compile_definitions(cratebridge_core PUBLIC CRATEBRIDGE_HAVE_RUBBERBAND=1)
+else()
+  target_compile_definitions(cratebridge_core PUBLIC CRATEBRIDGE_HAVE_RUBBERBAND=0)
+endif()
+
+if(CRATEBRIDGE_ENABLE_SIGNALSMITH AND CRATEBRIDGE_SIGNALSMITH_INCLUDE_DIR)
+  target_include_directories(cratebridge_core PUBLIC
+    ${CRATEBRIDGE_SIGNALSMITH_INCLUDE_DIR}
+    ${CRATEBRIDGE_SIGNALSMITH_LINEAR_INCLUDE_DIR}
+  )
+  target_compile_definitions(cratebridge_core PUBLIC CRATEBRIDGE_HAVE_SIGNALSMITH=1)
+else()
+  target_compile_definitions(cratebridge_core PUBLIC CRATEBRIDGE_HAVE_SIGNALSMITH=0)
+endif()
+
+if(CRATEBRIDGE_ENABLE_LVGL AND TARGET lvgl)
+  target_link_libraries(cratebridge_core PUBLIC lvgl)
+  target_compile_definitions(cratebridge_core PUBLIC CRATEBRIDGE_HAVE_LVGL=1)
+else()
+  target_compile_definitions(cratebridge_core PUBLIC CRATEBRIDGE_HAVE_LVGL=0)
+endif()
+
+if(CRATEBRIDGE_DR_LIBS_DIR)
+  target_include_directories(cratebridge_core PRIVATE ${CRATEBRIDGE_DR_LIBS_DIR})
+  target_compile_definitions(cratebridge_core PRIVATE CRATEBRIDGE_HAVE_DR_LIBS=1)
+else()
+  target_compile_definitions(cratebridge_core PRIVATE CRATEBRIDGE_HAVE_DR_LIBS=0)
+endif()
+
+if(CRATEBRIDGE_STB_DIR)
+  target_include_directories(cratebridge_core PRIVATE ${CRATEBRIDGE_STB_DIR})
+  target_compile_definitions(cratebridge_core PRIVATE CRATEBRIDGE_HAVE_STB_VORBIS=1)
+else()
+  target_compile_definitions(cratebridge_core PRIVATE CRATEBRIDGE_HAVE_STB_VORBIS=0)
+endif()
+
+if(TARGET nlohmann_json::nlohmann_json)
+  target_link_libraries(cratebridge_core PUBLIC nlohmann_json::nlohmann_json)
+  target_compile_definitions(cratebridge_core PUBLIC CRATEBRIDGE_HAVE_NLOHMANN_JSON=1)
+else()
+  target_compile_definitions(cratebridge_core PUBLIC CRATEBRIDGE_HAVE_NLOHMANN_JSON=0)
+endif()
+
+if(CRATEBRIDGE_ENABLE_WEB_COMPANION AND CRATEBRIDGE_HTTPLIB_DIR)
+  target_include_directories(cratebridge_core PRIVATE ${CRATEBRIDGE_HTTPLIB_DIR})
+  target_compile_definitions(cratebridge_core PUBLIC CRATEBRIDGE_HAVE_HTTPLIB=1)
+else()
+  target_compile_definitions(cratebridge_core PUBLIC CRATEBRIDGE_HAVE_HTTPLIB=0)
+endif()
+
+if(ALSA_FOUND)
+  target_include_directories(cratebridge_core PRIVATE ${ALSA_INCLUDE_DIRS})
+  target_link_libraries(cratebridge_core PUBLIC ${ALSA_LIBRARIES})
+  target_compile_definitions(cratebridge_core PUBLIC CRATEBRIDGE_HAVE_ALSA=1)
+else()
+  target_compile_definitions(cratebridge_core PUBLIC CRATEBRIDGE_HAVE_ALSA=0)
+endif()
+
+if(LIBDRM_FOUND)
+  target_include_directories(cratebridge_core PRIVATE ${LIBDRM_INCLUDE_DIRS})
+  target_link_libraries(cratebridge_core PUBLIC ${LIBDRM_LIBRARIES})
+  target_compile_definitions(cratebridge_core PUBLIC CRATEBRIDGE_HAVE_LIBDRM=1)
+else()
+  target_compile_definitions(cratebridge_core PUBLIC CRATEBRIDGE_HAVE_LIBDRM=0)
+endif()
+
+if(WIN32)
+  target_link_libraries(cratebridge_core PUBLIC ws2_32)
+else()
+  find_package(Threads REQUIRED)
+  target_link_libraries(cratebridge_core PUBLIC Threads::Threads)
+endif()
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(cratebridge_core PRIVATE -Wall -Wextra -Wpedantic -Wno-unused-parameter)
+endif()
+
+if(CRATEBRIDGE_BUILD_HEADLESS_APP)
+  add_executable(cratebridge src/main.cpp)
+  target_link_libraries(cratebridge PRIVATE cratebridge_core)
+endif()
+
+# Separate GPL-2.0 AFP helper process (NEVER linked into GPL-3.0 cratebridge)
+if(CRATEBRIDGE_ENABLE_AFP_HELPER)
+  add_subdirectory(src/afp/helper)
+endif()
+
+if(CRATEBRIDGE_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()

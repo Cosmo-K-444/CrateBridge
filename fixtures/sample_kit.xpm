@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MPCVObject>
+  <Program type="Drum">
+    <ProgramName>FixtureKit</ProgramName>
+    <Instruments>
+      <Instrument number="1"><Layers><Layer number="1"><SampleFile>test_kick_120bpm_C.wav</SampleFile></Layer></Layers></Instrument>
+      <Instrument number="2"><Layers><Layer number="1"><SampleFile>missing_hat.wav</SampleFile></Layer></Layers></Instrument>
+    </Instruments>
+  </Program>
+</MPCVObject>
