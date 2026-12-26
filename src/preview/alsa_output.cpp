@@ -31,10 +31,13 @@ class AlsaAudioOutput : public AudioOutput {
       }
       AudioDeviceInfo info;
       info.card_name = cname;
-      info.device_id = (cname.find("Audio") != std::string::npos)
-                           ? "hw:CARD=Audio,DEV=0"
-                           : ("plughw:" + std::to_string(card) + ",0");
-      info.preferred_mpc = (info.device_id == "hw:CARD=Audio,DEV=0");
+      const bool is_acva3 = (cname.find("ACVA3") != std::string::npos);
+      const bool is_audio = (cname.find("Audio") != std::string::npos);
+      info.device_id = is_acva3
+                           ? "plughw:CARD=ACVA3,DEV=0"
+                           : (is_audio ? "hw:CARD=Audio,DEV=0"
+                                       : ("plughw:" + std::to_string(card) + ",0"));
+      info.preferred_mpc = (is_acva3 || is_audio);
       out.push_back(std::move(info));
     }
     return out;
@@ -79,7 +82,7 @@ class AlsaAudioOutput : public AudioOutput {
     active_.sample_rate = rate;
     active_.channels = static_cast<std::uint16_t>(ch);
     active_.format = (fmt == SND_PCM_FORMAT_S32_LE) ? "S32_LE" : "S16_LE";
-    active_.preferred_mpc = (target == "hw:CARD=Audio,DEV=0");
+    active_.preferred_mpc = (target == "plughw:CARD=ACVA3,DEV=0" || target == "hw:CARD=Audio,DEV=0");
     return Error::success();
   }
 
