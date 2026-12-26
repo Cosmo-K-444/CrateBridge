@@ -16,6 +16,7 @@
 set -u
 
 SCRIPT_DIR="${AZ0X_SCRIPT_SRCDIR:-$(pwd)}"
+RUNTIME_DIR="/tmp/cratebridge-runtime"
 APP_BIN="${SCRIPT_DIR}/cratebridge"
 AFP_HELPER_BIN="${SCRIPT_DIR}/cratebridge-afp-helper"
 AFP_SOCK="/tmp/cratebridge-afp-helper.sock"
@@ -23,10 +24,6 @@ WATCHDOG="${SCRIPT_DIR}/watchdog.sh"
 ADDIN_RUNTIME_FLAG="/tmp/cratebridge-addin.active"
 PID_FILE="/tmp/cratebridge.pid"
 STATUS_FILE="/tmp/cratebridge.status"
-
-if [ -d "${SCRIPT_DIR}/lib" ]; then
-  export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
-fi
 
 # Choose writable log path (fallback if launcher drive is read-only).
 LOG_FILE="${SCRIPT_DIR}/cratebridge.log"
@@ -39,6 +36,39 @@ fi
 
 log() {
   printf '%s [run.sh] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)" "$*" >> "${LOG_FILE}" 2>/dev/null || true
+}
+
+# Stage binaries and bundled libs into /tmp when the launcher drive is vfat/exfat/noexec.
+stage_runtime() {
+  if [ -x "${APP_BIN}" ]; then
+    if [ -d "${SCRIPT_DIR}/lib" ]; then
+      export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    fi
+    return 0
+  fi
+  if [ ! -f "${SCRIPT_DIR}/cratebridge" ]; then
+    log "ERROR: binary missing: ${SCRIPT_DIR}/cratebridge"
+    printf 'state=error\nreason=missing_binary\n' > "${STATUS_FILE}" 2>/dev/null || true
+    return 1
+  fi
+  log "staging runtime to ${RUNTIME_DIR} (launcher drive is non-exec/vfat)"
+  rm -rf "${RUNTIME_DIR}" 2>/dev/null || true
+  mkdir -p "${RUNTIME_DIR}/lib" 2>/dev/null || true
+  cp "${SCRIPT_DIR}/cratebridge" "${RUNTIME_DIR}/cratebridge" 2>/dev/null || return 1
+  if [ -f "${SCRIPT_DIR}/cratebridge-afp-helper" ]; then
+    cp "${SCRIPT_DIR}/cratebridge-afp-helper" "${RUNTIME_DIR}/cratebridge-afp-helper" 2>/dev/null || true
+  fi
+  if [ -d "${SCRIPT_DIR}/lib" ]; then
+    cp "${SCRIPT_DIR}/lib/"* "${RUNTIME_DIR}/lib/" 2>/dev/null || true
+  fi
+  chmod +x "${RUNTIME_DIR}/cratebridge" 2>/dev/null || true
+  if [ -f "${RUNTIME_DIR}/cratebridge-afp-helper" ]; then
+    chmod +x "${RUNTIME_DIR}/cratebridge-afp-helper" 2>/dev/null || true
+  fi
+  APP_BIN="${RUNTIME_DIR}/cratebridge"
+  AFP_HELPER_BIN="${RUNTIME_DIR}/cratebridge-afp-helper"
+  export LD_LIBRARY_PATH="${RUNTIME_DIR}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+  return 0
 }
 
 AFP_PID=""
@@ -75,9 +105,9 @@ if [ -f "${PID_FILE}" ]; then
   rm -f "${PID_FILE}" 2>/dev/null || true
 fi
 
-if [ ! -x "${APP_BIN}" ]; then
-  log "ERROR: binary missing or not executable: ${APP_BIN}"
-  printf 'state=error\nreason=missing_binary\n' > "${STATUS_FILE}" 2>/dev/null || true
+if ! stage_runtime || [ ! -x "${APP_BIN}" ]; then
+  log "ERROR: failed to prepare executable binary: ${APP_BIN}"
+  printf 'state=error\nreason=missing_or_noexec_binary\n' > "${STATUS_FILE}" 2>/dev/null || true
   exit 1
 fi
 
