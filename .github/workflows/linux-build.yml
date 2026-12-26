@@ -21,7 +21,7 @@ jobs:
             build-essential cmake ninja-build meson pkg-config \
             libasound2-dev libdrm-dev libgcrypt20-dev \
             libavahi-client-dev libfuse3-dev libreadline-dev libncurses-dev \
-            git curl python3
+            nlohmann-json3-dev git curl python3
 
       - name: Check POSIX shell scripts
         run: |

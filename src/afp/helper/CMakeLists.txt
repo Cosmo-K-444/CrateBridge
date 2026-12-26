@@ -6,14 +6,22 @@
 # On hosts where libafpsl is already built/installed via Meson/pkg-config, this
 # builds the real `cratebridge-afp-helper` binary. Otherwise it reports clearly.
 
+cmake_minimum_required(VERSION 3.16)
+project(cratebridge-afp-helper LANGUAGES CXX)
+
 if(UNIX AND NOT APPLE)
   find_package(PkgConfig QUIET)
   if(PkgConfig_FOUND)
     pkg_check_modules(AFPSL QUIET libafpsl)
   endif()
   if(AFPSL_FOUND)
+    if(NOT TARGET nlohmann_json::nlohmann_json)
+      find_package(nlohmann_json REQUIRED)
+    endif()
     add_executable(cratebridge-afp-helper main.cpp)
+    target_compile_features(cratebridge-afp-helper PRIVATE cxx_std_17)
     target_include_directories(cratebridge-afp-helper PRIVATE ${AFPSL_INCLUDE_DIRS})
+    target_link_directories(cratebridge-afp-helper PRIVATE ${AFPSL_LIBRARY_DIRS})
     target_link_libraries(cratebridge-afp-helper PRIVATE ${AFPSL_LIBRARIES} nlohmann_json::nlohmann_json)
     target_compile_definitions(cratebridge-afp-helper PRIVATE CRATEBRIDGE_HAVE_LIBAFPSL=1)
   else()
