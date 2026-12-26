@@ -44,14 +44,17 @@ enum class UiScreen {
   Browse,
   KitBuilder,
   MountsVault,
+  WebCompanion,
   Diagnostics,
 };
 
 // Full 1280x800 touch-first dark LVGL UI (software rendering, touchscreen primary).
 // Wired directly to existing backend engines via AppServices.
-// Explicitly NO delete, rename, move, or "sync" controls anywhere (D14).
+// Explicitly NO delete, rename, move, or "sync" controls for remote files (D14).
 class AppUi {
  public:
+  static constexpr float kDefaultPreviewVolume = 0.28f;
+
   explicit AppUi(AppState& state, AppServices services = {});
   ~AppUi();
 
@@ -73,10 +76,18 @@ class AppUi {
   void apply_manual_switch_to_signalsmith();
   void handle_control_event(const MappedEvent& ev);
 
-  // Triggered by sidebar tabs or tests.
+  // Thread-safe hooks invoked from Web Companion HTTP handler threads.
+  // Never touch LVGL widgets directly; all work is queued onto the UI thread.
+  void enqueue_web_refresh_ui();
+  void enqueue_web_connect_profile(const std::string& profile_id);
+  void enqueue_web_disconnect_profile();
+
+  // Triggered by sidebar tabs, mount rows, or tests.
   void select_source(SourceKind kind);
   void open_local_drive(const std::string& mount_path, const std::string& label);
   void navigate_up();
+  void navigate_to_dir(const std::string& dir_id);
+  void refresh_listing();
   void open_selected();
   void trigger_preview_play_stop();
   void trigger_copy_selected();
@@ -85,8 +96,20 @@ class AppUi {
   void trigger_add_selected_to_kit();
   void trigger_screenshot();
   void refresh_diagnostics();
+  void refresh_web_page();
+
+  // Saved mount profile management (config-only; never touches files on NAS).
+  void connect_profile_by_id(const std::string& profile_id);
+  void disconnect_active_mount();
+  void edit_profile_by_id(const std::string& profile_id);
+  void duplicate_profile_by_id(const std::string& profile_id);
+  void delete_profile_by_id(const std::string& profile_id);
+  void cancel_profile_edit();
 
   bool is_initialized() const { return initialized_; }
+  float preview_volume() const { return preview_volume_; }
+  bool grid_view_enabled() const { return grid_view_; }
+  std::string connected_profile_id() const { return state_.health.connected_profile_id; }
   std::string last_warp_indicator() const { return warp_indicator_; }
   bool signalsmith_switch_offered() const { return offer_signalsmith_switch_; }
   std::string vault_notice() const;
@@ -99,15 +122,22 @@ class AppUi {
 
   void build_layout(std::uint32_t width, std::uint32_t height);
   void rebuild_file_list();
+  void rebuild_breadcrumb_bar();
   void rebuild_kit_grid();
   void rebuild_mount_list();
+  void update_sidebar_highlight();
   void update_transport_labels();
   void update_top_bar();
-  void show_keyboard_for(void* textarea);
+  void update_mount_form_mode();
+  void set_guest_fields_disabled(bool is_guest);
+  void clear_mount_inline_msg();
+  void set_mount_inline_msg(const std::string& msg, bool is_error);
+  void show_keyboard_for(void* textarea, bool prefer_numeric = false);
   void hide_keyboard();
   void show_overwrite_modal(const std::string& filename);
   void hide_overwrite_modal();
   void switch_center_panel(UiScreen screen);
+  void record_conn_history(const std::string& line);
   std::string format_selected_badge() const;
 
   AppState& state_;
@@ -124,19 +154,23 @@ class AppUi {
   std::string local_root_path_;
   std::vector<Node> entries_;
   int selected_index_ = -1;
+  bool grid_view_ = false;
   std::uint32_t last_tap_index_ = 0xFFFFFFFFu;
   std::uint32_t last_tap_tick_ms_ = 0;
   std::uint32_t ui_clock_ms_ = 0;
+  std::uint32_t last_diag_refresh_ms_ = 0;
   std::string status_text_;
   std::string inspect_text_;
   std::string warp_indicator_;
   bool offer_signalsmith_switch_ = false;
-  float preview_volume_ = 0.8f;
+  float preview_volume_ = kDefaultPreviewVolume;
   float seek_ratio_ = 0.0f;
   int pitch_override_semitones_ = 0;
   int selected_kit_pad_ = 0;
   bool web_bind_lan_ = false;
   bool overwrite_modal_visible_ = false;
+  bool preview_loading_ = false;
+  std::string editing_profile_id_;
   std::string pending_save_filename_;
   std::vector<std::uint8_t> pending_save_bytes_;
 
@@ -149,7 +183,17 @@ class AppUi {
   // LVGL widget pointers (stored opaque in header so tests build without LVGL headers).
   std::vector<std::uint8_t> framebuffer_;
   void* ind_ctx_ = nullptr;
+  void* side_btn_local_ = nullptr;
+  void* side_btn_smb_ = nullptr;
+  void* side_btn_afp_ = nullptr;
+  void* side_btn_kit_ = nullptr;
+  void* side_btn_mounts_ = nullptr;
+  void* side_btn_web_ = nullptr;
+  void* side_btn_diag_ = nullptr;
+
   void* breadcrumb_label_ = nullptr;
+  void* browse_breadcrumb_bar_ = nullptr;
+  void* browse_view_btn_label_ = nullptr;
   void* warp_pill_btn_ = nullptr;
   void* warp_pill_label_ = nullptr;
   void* vault_web_label_ = nullptr;
@@ -158,6 +202,7 @@ class AppUi {
   void* panel_browse_ = nullptr;
   void* panel_kit_ = nullptr;
   void* panel_mounts_ = nullptr;
+  void* panel_web_ = nullptr;
   void* panel_diag_ = nullptr;
   void* file_list_ = nullptr;
   void* file_detail_label_ = nullptr;
@@ -165,20 +210,26 @@ class AppUi {
   void* kit_name_ta_ = nullptr;
   void* kit_status_label_ = nullptr;
   void* mount_list_ = nullptr;
+  void* mount_form_title_ = nullptr;
   void* mount_host_ta_ = nullptr;
   void* mount_share_ta_ = nullptr;
   void* mount_user_ta_ = nullptr;
   void* mount_pass_ta_ = nullptr;
   void* mount_kind_dd_ = nullptr;
   void* mount_guest_sw_ = nullptr;
+  void* mount_save_btn_label_ = nullptr;
+  void* mount_cancel_edit_btn_ = nullptr;
   void* mount_status_label_ = nullptr;
   void* vault_pin_ta_ = nullptr;
   void* vault_auto_sw_ = nullptr;
   void* vault_status_label_ = nullptr;
   void* web_status_label_ = nullptr;
+  void* web_url_label_ = nullptr;
+  void* web_lan_label_ = nullptr;
   void* web_lan_sw_ = nullptr;
   void* diag_text_label_ = nullptr;
   void* diag_midi_label_ = nullptr;
+  void* diag_conn_history_label_ = nullptr;
   void* play_btn_label_ = nullptr;
   void* warp_btn_ = nullptr;
   void* warp_btn_label_ = nullptr;
@@ -187,6 +238,8 @@ class AppUi {
   void* vol_slider_ = nullptr;
   void* seek_slider_ = nullptr;
   void* keyboard_ = nullptr;
+  void* kb_toolbar_ = nullptr;
+  void* active_kb_panel_ = nullptr;
   void* modal_overwrite_ = nullptr;
   void* modal_overwrite_label_ = nullptr;
   void* xpj_target_btn_ = nullptr;

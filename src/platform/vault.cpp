@@ -80,7 +80,7 @@ Error CredentialVault::try_auto_unlock() {
                      nullptr, &out_len, nullptr) != 0) {
     return Error::make(ErrorCode::AuthFailed, "Corrupt auto-unlock token");
   }
-  // Reversible local obfuscation ONLY — explicitly convenience-only per D9 threat model.
+  // Reversible local obfuscation ONLY - explicitly convenience-only per D9 threat model.
   std::string passphrase;
   passphrase.resize(out_len);
   for (std::size_t i = 0; i < out_len; ++i) {

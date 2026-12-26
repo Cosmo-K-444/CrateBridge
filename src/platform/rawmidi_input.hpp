@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -16,10 +17,10 @@ struct RawMidiPortInfo {
   bool preferred_mpc_private = false;
 };
 
-// Minimal non-blocking ALSA RawMIDI listener for MPC hardware controls
-// (buttons, encoders, Q-Links, pads arrive on "Virtual RawMIDI" / "... Private",
-// NOT evdev). Logs all discovered ports and unmapped MIDI messages honestly;
-// never guesses unverified MPC CC/note numbers.
+// Non-blocking ALSA RawMIDI listener for MPC hardware controls.
+// Opens all matching "Virtual RawMIDI" / "Private" input subdevices so
+// Diagnostics can show exactly which port carries buttons/encoders/dials.
+// Never guesses unverified MPC CC/note/SysEx numbers.
 class RawMidiInput {
  public:
   RawMidiInput() = default;
@@ -32,26 +33,52 @@ class RawMidiInput {
 
   Error open_preferred();
   void close();
-  bool is_open() const { return handle_ != nullptr; }
-  std::string active_port_name() const { return active_name_; }
+  bool is_open() const;
+  std::string active_port_name() const;
+  std::vector<std::string> open_port_names() const;
+  std::vector<RawMidiPortInfo> discovered_ports() const;
 
-  // Drains pending MIDI bytes and returns any decoded Q9 MappedEvents.
+  std::uint64_t bytes_rx() const { return bytes_rx_.load(); }
+  std::uint64_t msgs_rx() const { return msgs_rx_.load(); }
+  std::string last_read_error() const;
+
+  // Drains pending MIDI bytes across all opened ports and returns Q9 MappedEvents.
   std::vector<MappedEvent> poll_events();
 
-  // Pure parser helper (unit-testable on any host without ALSA).
+  // Pure parser helpers (unit-testable on any host without ALSA).
   std::vector<MappedEvent> feed_bytes(const std::uint8_t* data, std::size_t len);
+  std::vector<MappedEvent> feed_bytes_from(const std::string& port_id,
+                                           const std::uint8_t* data,
+                                           std::size_t len);
 
-  // Recent unmapped MIDI messages for the Settings / Diagnostics view.
+  // Recent unmapped MIDI messages for the Diagnostics view.
   std::vector<std::string> recent_unmapped(std::size_t max_count = 16) const;
 
  private:
-  void* handle_ = nullptr;  // snd_rawmidi_t* when CRATEBRIDGE_HAVE_ALSA == 1
-  std::string active_name_;
+  struct PortState {
+    void* handle = nullptr;  // snd_rawmidi_t* when CRATEBRIDGE_HAVE_ALSA == 1
+    std::string device_id;
+    std::string name;
+    std::uint8_t running_status = 0;
+    std::uint8_t data[2]{};
+    std::size_t data_pos = 0;
+    bool in_sysex = false;
+    std::vector<std::uint8_t> sysex_buf;
+  };
+
+  void push_unmapped(const std::string& entry);
+  std::vector<MappedEvent> parse_port_bytes(PortState& ps,
+                                            const std::uint8_t* data,
+                                            std::size_t len);
+
+  std::vector<RawMidiPortInfo> discovered_ports_;
+  std::vector<PortState> open_ports_;
+  PortState test_port_{nullptr, "test", "test", 0, {0, 0}, 0, false, {}};
   bool shift_held_ = false;
-  std::uint8_t running_status_ = 0;
-  std::uint8_t data_[2]{};
-  std::size_t data_pos_ = 0;
-  mutable std::mutex unmapped_mutex_;
+  std::atomic<std::uint64_t> bytes_rx_{0};
+  std::atomic<std::uint64_t> msgs_rx_{0};
+  mutable std::mutex state_mutex_;
+  std::string last_read_error_;
   std::vector<std::string> unmapped_ring_;
 };
 

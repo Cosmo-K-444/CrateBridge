@@ -19,6 +19,11 @@ struct AudioDeviceInfo {
   bool preferred_mpc = false;
 };
 
+// Pure perceptual gain and PCM conversion helpers (unit-testable on any host).
+float perceptual_gain(float slider_norm);
+std::int32_t float_sample_to_s32(float sample, float linear_gain);
+std::int16_t float_sample_to_s16(float sample, float linear_gain);
+
 // Direct ALSA audio output abstraction (D10).
 // On non-Linux hosts or without alsa-lib, uses explicit NullAudioOutput status.
 class AudioOutput {
@@ -28,6 +33,7 @@ class AudioOutput {
   virtual std::vector<AudioDeviceInfo> enumerate_devices() const = 0;
   virtual Error open_preferred() = 0;
   virtual Error write_stereo_float(const StereoFloatBuffer& buf, float volume) = 0;
+  virtual void stop_immediate() {}
   virtual void close() = 0;
   virtual bool is_open() const = 0;
   virtual AudioDeviceInfo active_device() const = 0;

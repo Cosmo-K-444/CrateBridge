@@ -10,6 +10,23 @@
 
 namespace cratebridge {
 
+float perceptual_gain(float slider_norm) {
+  float v = std::clamp(slider_norm, 0.0f, 1.0f);
+  return v * v;
+}
+
+std::int32_t float_sample_to_s32(float sample, float linear_gain) {
+  double scaled = static_cast<double>(sample) * static_cast<double>(linear_gain) * 2147483647.0;
+  scaled = std::clamp(scaled, -2147483648.0, 2147483647.0);
+  return static_cast<std::int32_t>(scaled);
+}
+
+std::int16_t float_sample_to_s16(float sample, float linear_gain) {
+  double scaled = static_cast<double>(sample) * static_cast<double>(linear_gain) * 32767.0;
+  scaled = std::clamp(scaled, -32768.0, 32767.0);
+  return static_cast<std::int16_t>(scaled);
+}
+
 namespace {
 
 #if CRATEBRIDGE_HAVE_ALSA
@@ -92,25 +109,28 @@ class AlsaAudioOutput : public AudioOutput {
     if (active_.format == "S32_LE") {
       std::vector<std::int32_t> inter(buf.frames() * 2);
       for (std::size_t i = 0; i < buf.frames(); ++i) {
-        inter[i * 2] = static_cast<std::int32_t>(
-            std::clamp(buf.left[i] * vol, -1.0f, 1.0f) * 2147483647.0f);
-        inter[i * 2 + 1] = static_cast<std::int32_t>(
-            std::clamp(buf.right[i] * vol, -1.0f, 1.0f) * 2147483647.0f);
+        inter[i * 2] = float_sample_to_s32(buf.left[i], vol);
+        inter[i * 2 + 1] = float_sample_to_s32(buf.right[i], vol);
       }
       snd_pcm_sframes_t w = snd_pcm_writei(handle_, inter.data(), buf.frames());
       if (w < 0) snd_pcm_recover(handle_, static_cast<int>(w), 1);
     } else {
       std::vector<std::int16_t> inter(buf.frames() * 2);
       for (std::size_t i = 0; i < buf.frames(); ++i) {
-        inter[i * 2] = static_cast<std::int16_t>(
-            std::clamp(buf.left[i] * vol, -1.0f, 1.0f) * 32767.0f);
-        inter[i * 2 + 1] = static_cast<std::int16_t>(
-            std::clamp(buf.right[i] * vol, -1.0f, 1.0f) * 32767.0f);
+        inter[i * 2] = float_sample_to_s16(buf.left[i], vol);
+        inter[i * 2 + 1] = float_sample_to_s16(buf.right[i], vol);
       }
       snd_pcm_sframes_t w = snd_pcm_writei(handle_, inter.data(), buf.frames());
       if (w < 0) snd_pcm_recover(handle_, static_cast<int>(w), 1);
     }
     return Error::success();
+  }
+
+  void stop_immediate() override {
+    if (handle_) {
+      snd_pcm_drop(handle_);
+      snd_pcm_prepare(handle_);
+    }
   }
 
   void close() override {

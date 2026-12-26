@@ -119,10 +119,6 @@ int main(int argc, char** argv) {
             << (midi_err.ok() ? rawmidi.active_port_name() : ("unavailable (" + midi_err.message + ")"))
             << "\n";
 
-  if (!self_check && state.settings.web_companion_enabled) {
-    web.start("127.0.0.1", state.settings.web_companion_port);
-  }
-
   cratebridge::AppServices services;
   services.registry = &reg;
   services.audio = audio.get();
@@ -136,6 +132,22 @@ int main(int argc, char** argv) {
   services.rawmidi = &rawmidi;
 
   cratebridge::AppUi ui(state, services);
+
+  // Guardrail: Web Companion HTTP handlers never touch LVGL widgets directly;
+  // every callback queues work onto AppUi's main/UI thread queue.
+  cratebridge::WebCallbacks web_cbs;
+  web_cbs.on_profiles_changed = [&ui]() { ui.enqueue_web_refresh_ui(); };
+  web_cbs.on_connect_profile = [&ui](const std::string& id) {
+    ui.enqueue_web_connect_profile(id);
+  };
+  web_cbs.on_disconnect_profile = [&ui]() { ui.enqueue_web_disconnect_profile(); };
+  web_cbs.on_vault_changed = [&ui]() { ui.enqueue_web_refresh_ui(); };
+  web.set_callbacks(std::move(web_cbs));
+
+  if (!self_check && state.settings.web_companion_enabled) {
+    web.start("127.0.0.1", state.settings.web_companion_port);
+  }
+
   ui.initialize(dm.width, dm.height);
 
   if (self_check) {

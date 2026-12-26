@@ -44,11 +44,20 @@ struct HealthStatus {
   RunMode mode = RunMode::StandaloneTakeover;
   std::string start_time_utc;
   std::string active_source_label;
+  std::string connected_profile_id;
   std::string last_error;
   std::string last_restore_result;
   bool alsa_open = false;
   bool drm_active = false;
   bool afp_helper_connected = false;
+  std::vector<std::string> connection_history;
+
+  void record_connection_event(const std::string& entry) {
+    connection_history.push_back(entry);
+    if (connection_history.size() > 32) {
+      connection_history.erase(connection_history.begin());
+    }
+  }
 };
 
 struct AppState {

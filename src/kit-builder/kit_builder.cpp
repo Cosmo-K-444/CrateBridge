@@ -155,7 +155,7 @@ Error KitBuilder::audition_pad(int pad_index, RemoteSource& source,
     Error oe = output.open_preferred();
     if (!oe.ok()) return oe;
   }
-  return output.write_stereo_float(decoded.value, 0.85f);
+  return output.write_stereo_float(decoded.value, perceptual_gain(0.28f));
 }
 
 }  // namespace cratebridge

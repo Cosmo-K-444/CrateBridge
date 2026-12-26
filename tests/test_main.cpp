@@ -396,16 +396,42 @@ void test_vault_controls_ui_web_and_kit_builder() {
   CHECK(midi.feed_bytes(unmapped_msg, sizeof(unmapped_msg)).empty());
   CHECK(!midi.recent_unmapped(4).empty());
   CHECK(midi.recent_unmapped(4).back().find("d1=99") != std::string::npos);
+  const std::uint8_t sysex_msg[] = {0xF0, 0x47, 0x7F, 0x2A, 0xF7};
+  CHECK(midi.feed_bytes_from("hw:1,0,1", sysex_msg, sizeof(sysex_msg)).empty());
+  CHECK(midi.recent_unmapped(1).back().find("[hw:1,0,1] sysex=F0 47 7F 2A F7") != std::string::npos);
+  const std::uint8_t pgm_msg[] = {0xC0, 7};
+  CHECK(midi.feed_bytes_from("hw:1,0,0", pgm_msg, sizeof(pgm_msg)).empty());
+  CHECK(midi.recent_unmapped(1).back().find("[hw:1,0,0] status=0xC0 d1=7") != std::string::npos);
+  CHECK(midi.bytes_rx() > 0 && midi.msgs_rx() >= 5);
 
   // Full UI screen switching with AppServices (no hardware needed).
+  CHECK(std::fabs(ui.preview_volume() - 0.28f) < 0.001f);
+  CHECK(!ui.grid_view_enabled());
   ui.set_screen(UiScreen::KitBuilder);
   CHECK(ui.active_screen() == UiScreen::KitBuilder);
   ui.set_screen(UiScreen::MountsVault);
   CHECK(ui.active_screen() == UiScreen::MountsVault);
+  ui.set_screen(UiScreen::WebCompanion);
+  CHECK(ui.active_screen() == UiScreen::WebCompanion);
   ui.set_screen(UiScreen::Diagnostics);
   CHECK(ui.active_screen() == UiScreen::Diagnostics);
 
-  // Local web companion status JSON never leaks secrets.
+  // Perceptual gain curve, safe S32_LE clamping (no 2^31 overflow), and immediate stop flag.
+  CHECK(std::fabs(perceptual_gain(0.5f) - 0.25f) < 0.001f);
+  CHECK(float_sample_to_s32(1.0f, 1.0f) == 2147483647);
+  CHECK(float_sample_to_s32(-1.0f, 1.0f) == -2147483647);
+  CHECK(float_sample_to_s16(1.0f, 1.0f) == 32767);
+  CHECK(std::fabs(PreviewPlayer::kDefaultVolume - 0.28f) < 0.001f);
+
+  // Connection history ring cap.
+  for (int i = 0; i < 40; ++i) {
+    state.health.record_connection_event("ev-" + std::to_string(i));
+  }
+  CHECK(state.health.connection_history.size() == 32);
+
+  // Local web companion status JSON, HTML, LAN IP helper, and profile CRUD/lock routes.
+  CHECK(!WebCompanionServer::detect_lan_ipv4().empty());
+  CHECK(WebCompanionServer::format_url(false, 8765) == "http://127.0.0.1:8765");
   CredentialVault web_vault((tmp / "wv.bin").string(), (tmp / "wauto.tok").string());
   SourceProfile sp;
   sp.id = "nas1";
@@ -419,6 +445,35 @@ void test_vault_controls_ui_web_and_kit_builder() {
   std::string status_json = WebCompanionServer::build_safe_status_json(state, web_vault);
   CHECK(status_json.find("StudioNAS") != std::string::npos);
   CHECK(status_json.find("convenience-only") != std::string::npos);
+  std::string html = WebCompanionServer::render_html_page(state);
+  CHECK(html.find("libsodium") == std::string::npos);
+  CHECK(html.find("Save Profile") != std::string::npos);
+
+  WebCompanionServer web_srv(state, web_vault);
+  int connect_calls = 0;
+  int disconnect_calls = 0;
+  web_srv.set_callbacks({
+      nullptr,
+      [&](const std::string&) { ++connect_calls; },
+      [&]() { ++disconnect_calls; },
+      nullptr,
+  });
+  auto cr_dup = web_srv.handle_create_profile(
+      R"({"kind":"smb","host":"192.168.1.10","share":"Samples","username":"music","guest":false})");
+  CHECK(cr_dup.status == 409);  // exact duplicate rejected
+  auto cr_ok = web_srv.handle_create_profile(
+      R"({"kind":"afp","host":"192.168.1.250","share":"Beats","username":"admin","guest":false})");
+  CHECK(cr_ok.status == 201);
+  auto dup_res = web_srv.handle_duplicate_profile("nas1");
+  CHECK(dup_res.status == 201);
+  state.health.connected_profile_id = "nas1";
+  CHECK(web_srv.handle_update_profile("nas1", R"({"share":"Other"})").status == 409);
+  CHECK(web_srv.handle_delete_profile("nas1").status == 409);
+  CHECK(web_srv.handle_connect_profile("nas1").status == 202 && connect_calls == 1);
+  CHECK(web_srv.handle_disconnect_profile("nas1").status == 202 && disconnect_calls == 1);
+  state.health.connected_profile_id.clear();
+  CHECK(web_srv.handle_update_profile("nas1", R"({"share":"Samples2"})").status == 200);
+  CHECK(web_srv.handle_delete_profile("nas1").status == 200);
 
   // Kit Builder: standalone .xpm + _[ProgramData] sample folder only.
   fs::path fix(CRATEBRIDGE_FIXTURES_DIR);
@@ -438,6 +493,10 @@ void test_vault_controls_ui_web_and_kit_builder() {
     AudioDeviceInfo active_device() const override { return {}; }
   };
   auto audio = std::make_unique<HeadlessAudioOutput>();
+  PreviewCache pcache(1024 * 1024);
+  PreviewPlayer pp(pcache, *audio);
+  pp.stop();
+  CHECK(pp.stop_requested());
   CHECK(kb.audition_pad(0, fake, *audio).ok());
   audio->close();
   CHECK(kb.export_standalone_kit(fake, (tmp / "kit_out").string()).ok());
