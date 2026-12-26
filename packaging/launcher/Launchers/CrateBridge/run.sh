@@ -17,10 +17,16 @@ set -u
 
 SCRIPT_DIR="${AZ0X_SCRIPT_SRCDIR:-$(pwd)}"
 APP_BIN="${SCRIPT_DIR}/cratebridge"
+AFP_HELPER_BIN="${SCRIPT_DIR}/cratebridge-afp-helper"
+AFP_SOCK="/tmp/cratebridge-afp-helper.sock"
 WATCHDOG="${SCRIPT_DIR}/watchdog.sh"
 ADDIN_RUNTIME_FLAG="/tmp/cratebridge-addin.active"
 PID_FILE="/tmp/cratebridge.pid"
 STATUS_FILE="/tmp/cratebridge.status"
+
+if [ -d "${SCRIPT_DIR}/lib" ]; then
+  export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+fi
 
 # Choose writable log path (fallback if launcher drive is read-only).
 LOG_FILE="${SCRIPT_DIR}/cratebridge.log"
@@ -33,6 +39,27 @@ fi
 
 log() {
   printf '%s [run.sh] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)" "$*" >> "${LOG_FILE}" 2>/dev/null || true
+}
+
+AFP_PID=""
+start_afp_helper() {
+  if [ -x "${AFP_HELPER_BIN}" ]; then
+    rm -f "${AFP_SOCK}" 2>/dev/null || true
+    "${AFP_HELPER_BIN}" "${AFP_SOCK}" >> "${LOG_FILE}" 2>&1 &
+    AFP_PID=$!
+    log "started afp helper pid=${AFP_PID} sock=${AFP_SOCK}"
+  else
+    log "WARN: afp helper missing or not executable: ${AFP_HELPER_BIN}"
+  fi
+}
+
+stop_afp_helper() {
+  if [ -n "${AFP_PID}" ] && kill -0 "${AFP_PID}" 2>/dev/null; then
+    kill "${AFP_PID}" 2>/dev/null || true
+    wait "${AFP_PID}" 2>/dev/null || true
+    log "stopped afp helper pid=${AFP_PID}"
+  fi
+  rm -f "${AFP_SOCK}" 2>/dev/null || true
 }
 
 log "start version=0.1.0 srcdir=${SCRIPT_DIR} args=$*"
@@ -58,18 +85,20 @@ fi
 if [ -f "${ADDIN_RUNTIME_FLAG}" ]; then
   log "mode=addin_alongside_acvs (acvs not stopped)"
   printf 'state=running\nmode=addin\n' > "${STATUS_FILE}" 2>/dev/null || true
+  start_afp_helper
   "${APP_BIN}" --mode overlay --log "${LOG_FILE}" >> "${LOG_FILE}" 2>&1 &
   APP_PID=$!
   echo "${APP_PID}" > "${PID_FILE}" 2>/dev/null || true
   wait "${APP_PID}"
   RC=$?
   rm -f "${PID_FILE}" 2>/dev/null || true
+  stop_afp_helper
   log "addin session exited rc=${RC}"
   printf 'state=stopped\nmode=addin\nrc=%s\n' "${RC}" > "${STATUS_FILE}" 2>/dev/null || true
   exit "${RC}"
 fi
 
-# Standalone fallback:Launcher tap is the save-first commitment.
+# Standalone fallback: Launcher tap is the save-first commitment.
 # No fake pre-takeover Cancel popup. Watchdog guarantees idempotent restore.
 log "mode=standalone_takeover (stopping acvs via systemctl)"
 printf 'state=starting\nmode=standalone\n' > "${STATUS_FILE}" 2>/dev/null || true
@@ -80,12 +109,13 @@ else
   log "WARN: systemctl not found; standalone acvs stop unverified on this host"
 fi
 
-"${WATCHDOG}" --arm "${LOG_FILE}" "${STATUS_FILE}" &
-WD_PID=$!
-
+start_afp_helper
 "${APP_BIN}" --mode takeover --log "${LOG_FILE}" >> "${LOG_FILE}" 2>&1 &
 APP_PID=$!
 echo "${APP_PID}" > "${PID_FILE}" 2>/dev/null || true
+
+"${WATCHDOG}" --arm "${LOG_FILE}" "${STATUS_FILE}" &
+WD_PID=$!
 
 wait "${APP_PID}"
 RC=$?
@@ -93,6 +123,7 @@ rm -f "${PID_FILE}" 2>/dev/null || true
 
 kill "${WD_PID}" 2>/dev/null || true
 wait "${WD_PID}" 2>/dev/null || true
+stop_afp_helper
 
 # Idempotent restore of acvs on exit.
 "${WATCHDOG}" --restore "${LOG_FILE}" "${STATUS_FILE}" "${RC}"
