@@ -1811,6 +1811,7 @@ void AppUi::rebuild_file_list() {
           self->last_tap_index_ = static_cast<std::uint32_t>(idx);
           self->last_tap_tick_ms_ = self->ui_clock_ms_;
           self->selected_index_ = static_cast<int>(idx);
+          self->set_encoder_focus(EncoderFocus::BrowseList);
           self->inspect_text_.clear();
           self->rebuild_file_list();
           if (dbl && idx < self->entries_.size() &&
