@@ -143,6 +143,7 @@ class AppUi {
 
   void build_layout(std::uint32_t width, std::uint32_t height);
   void rebuild_file_list();
+  void update_file_selection_visuals();
   void rebuild_breadcrumb_bar();
   void rebuild_waveform();
   void rebuild_mount_list();

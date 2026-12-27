@@ -1813,7 +1813,7 @@ void AppUi::rebuild_file_list() {
           self->selected_index_ = static_cast<int>(idx);
           self->set_encoder_focus(EncoderFocus::BrowseList);
           self->inspect_text_.clear();
-          self->rebuild_file_list();
+          self->update_file_selection_visuals();
           if (dbl && idx < self->entries_.size() &&
               (self->entries_[idx].kind == NodeKind::Directory ||
                self->entries_[idx].kind == NodeKind::Root)) {
@@ -1821,6 +1821,31 @@ void AppUi::rebuild_file_list() {
           }
         },
         LV_EVENT_CLICKED, this);
+  }
+  if (file_detail_label_) {
+    std::string b = format_selected_badge();
+    lv_label_set_text(static_cast<lv_obj_t*>(file_detail_label_), b.c_str());
+  }
+#endif
+}
+
+void AppUi::update_file_selection_visuals() {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (!file_list_) return;
+  lv_obj_t* list = static_cast<lv_obj_t*>(file_list_);
+  const std::uint32_t count = lv_obj_get_child_count(list);
+  lv_obj_t* sel_btn = nullptr;
+  for (std::uint32_t i = 0; i < count && i < entries_.size(); ++i) {
+    lv_obj_t* btn = lv_obj_get_child(list, static_cast<std::int32_t>(i));
+    if (!btn) continue;
+    const bool is_sel = (static_cast<int>(i) == selected_index_);
+    lv_obj_set_style_border_color(btn, lv_color_hex(is_sel ? kColAccent : kColBorder), 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(is_sel ? kColSelBg : kColCard), 0);
+    if (is_sel) sel_btn = btn;
+  }
+  if (sel_btn) {
+    lv_obj_update_layout(list);
+    lv_obj_scroll_to_view(sel_btn, LV_ANIM_OFF);
   }
   if (file_detail_label_) {
     std::string b = format_selected_badge();
@@ -2713,14 +2738,14 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
       if (entries_.empty()) break;
       int next = selected_index_ + step;
       selected_index_ = std::clamp(next, 0, static_cast<int>(entries_.size()) - 1);
-      rebuild_file_list();
+      update_file_selection_visuals();
       break;
     }
     case ControlAction::MoveSelection: {
       if (entries_.empty()) break;
       int next = selected_index_ + (ev.value >= 0 ? 1 : -1);
       selected_index_ = std::clamp(next, 0, static_cast<int>(entries_.size()) - 1);
-      rebuild_file_list();
+      update_file_selection_visuals();
       break;
     }
     case ControlAction::OpenOrSelect:

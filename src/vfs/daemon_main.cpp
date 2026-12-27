@@ -419,6 +419,7 @@ int main(int argc, char** argv) {
   std::string cache_dir = "/tmp/cratebridge-vfs-cache";
   std::string vault_path;
   std::string autounlock_path;
+  bool smoke_check = false;
 
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -427,6 +428,7 @@ int main(int argc, char** argv) {
     else if (a == "--cache-dir" && i + 1 < argc) cache_dir = argv[++i];
     else if (a == "--vault" && i + 1 < argc) vault_path = argv[++i];
     else if (a == "--autounlock" && i + 1 < argc) autounlock_path = argv[++i];
+    else if (a == "--smoke-check") smoke_check = true;
   }
 
   const fs::path settings_dir = fs::path(settings_path).parent_path();
@@ -453,6 +455,98 @@ int main(int argc, char** argv) {
     state.settings = std::move(loaded.value);
   }
   DaemonContext ctx(std::move(state), vault_path, autounlock_path, cache_dir);
+
+  if (smoke_check) {
+    auto is_audio_name = [](const std::string& name) {
+      std::string low = name;
+      std::transform(low.begin(), low.end(), low.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+      auto ends_with = [&](const char* ext) {
+        std::size_t n = std::strlen(ext);
+        return low.size() >= n && low.compare(low.size() - n, n, ext) == 0;
+      };
+      return ends_with(".wav") || ends_with(".aif") || ends_with(".aiff") ||
+             ends_with(".flac") || ends_with(".mp3") || ends_with(".ogg");
+    };
+
+    std::cout << "smoke ping: ok mounts=" << ctx.mounts.size()
+              << " vault_unlocked=" << (ctx.vault.is_unlocked() ? "yes" : "no") << "\n";
+    if (!cratebridge::vfs::is_disallowed_remote_op("unlink") ||
+        !cratebridge::vfs::is_disallowed_remote_op("rename")) {
+      std::cerr << "smoke EROFS guard FAILED\n";
+      return 1;
+    }
+    std::cout << "smoke ro-guard: ok (unlink/rename -> EROFS)\n";
+
+    std::cout << "smoke list /: ";
+    for (std::size_t i = 0; i < ctx.mounts.size(); ++i) {
+      if (i > 0) std::cout << ", ";
+      std::cout << ctx.mounts[i].folder_name;
+    }
+    std::cout << "\n";
+
+    if (ctx.mounts.empty()) {
+      std::cout << "smoke complete: no remote mounts configured\n";
+      return 0;
+    }
+
+    DaemonMount& m = ctx.mounts[0];
+    auto conn_err = ctx.ensure_connected(m);
+    if (!conn_err.ok()) {
+      std::cerr << "smoke connect [" << m.folder_name << "] FAILED: " << conn_err.message << "\n";
+      return 1;
+    }
+    std::cout << "smoke connect [" << m.folder_name << "]: ok\n";
+
+    std::string root_rel = ctx.join_subpath(m.profile, "");
+    auto res = m.source->list(ctx.make_node(m, root_rel, true));
+    if (!res.ok()) {
+      std::cerr << "smoke list [" << m.folder_name << "] FAILED: " << res.error.message << "\n";
+      return 1;
+    }
+    std::cout << "smoke list [" << m.folder_name << "]: ok entries=" << res.value.entries.size() << "\n";
+
+    const cratebridge::Node* sample = nullptr;
+    for (const auto& e : res.value.entries) {
+      if (e.kind == cratebridge::NodeKind::File && is_audio_name(e.name)) {
+        sample = &e;
+        break;
+      }
+    }
+    if (!sample) {
+      for (const auto& e : res.value.entries) {
+        if (e.kind == cratebridge::NodeKind::File) {
+          sample = &e;
+          break;
+        }
+      }
+    }
+    if (sample) {
+      auto meta = m.source->stat(*sample);
+      if (!meta.ok()) {
+        std::cerr << "smoke stat [" << sample->name << "] FAILED: " << meta.error.message << "\n";
+        return 1;
+      }
+      auto bytes = m.source->read_range(
+          meta.value.node, 0, static_cast<std::size_t>(meta.value.node.size));
+      if (!bytes.ok()) {
+        std::cerr << "smoke read [" << sample->name << "] FAILED: " << bytes.error.message << "\n";
+        return 1;
+      }
+      std::string cache_key = m.folder_name + "/" + sample->name;
+      auto put_res = ctx.cache.put(cache_key, bytes.value);
+      if (!put_res.ok()) {
+        std::cerr << "smoke cache [" << sample->name << "] FAILED: " << put_res.error.message << "\n";
+        return 1;
+      }
+      std::cout << "smoke open+cache [" << sample->name << "]: ok bytes="
+                << bytes.value.size() << " staged=" << put_res.value << "\n";
+    } else {
+      std::cout << "smoke open+cache: skipped (no top-level files in mount)\n";
+    }
+    std::cout << "smoke-check: PASS\n";
+    return 0;
+  }
 
   ::unlink(sock_path.c_str());
   int srv_fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
