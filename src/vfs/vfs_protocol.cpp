@@ -85,6 +85,24 @@ bool is_mpc_process_name(const std::string& cmdline_or_exe) {
   return low == "mpc" || low == "acvs" || low == "mpc-standalone";
 }
 
+bool is_edisksd_get_managed_objects_call(const char* dest, const char* path,
+                                         const char* iface, const char* member) {
+  if (!dest || !path || !iface || !member) return false;
+  return std::strcmp(dest, kEdisksdBusName) == 0 &&
+         std::strcmp(path, kEdisksdObjectRoot) == 0 &&
+         std::strcmp(iface, kEdisksdObjectManagerIface) == 0 &&
+         std::strcmp(member, "GetManagedObjects") == 0;
+}
+
+bool is_synthetic_drive_unmount_call(const char* dest, const char* path,
+                                     const char* iface, const char* member) {
+  if (!path || !iface || !member) return false;
+  if (dest && std::strcmp(dest, kEdisksdBusName) != 0) return false;
+  return std::strcmp(path, kSyntheticDriveObjectPath) == 0 &&
+         std::strcmp(iface, kEdisksdFsIface) == 0 &&
+         std::strcmp(member, "Unmount") == 0;
+}
+
 std::vector<std::uint8_t> encode_vfs_frame(const VfsFrame& frame) {
   std::vector<std::uint8_t> out;
   out.reserve(8 + frame.json_control.size() + frame.binary_data.size());

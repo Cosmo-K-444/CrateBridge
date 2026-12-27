@@ -526,6 +526,22 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(!vfs::is_mpc_process_name("/usr/bin/cratebridge"));
     CHECK(!vfs::is_mpc_process_name("/bin/sh"));
 
+    // Option A edisksd D-Bus matchers (GetManagedObjects + synthetic Unmount guard).
+    CHECK(vfs::is_edisksd_get_managed_objects_call(
+        vfs::kEdisksdBusName, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"));
+    CHECK(!vfs::is_edisksd_get_managed_objects_call(
+        "org.freedesktop.UDisks2", "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"));
+    CHECK(!vfs::is_edisksd_get_managed_objects_call(
+        vfs::kEdisksdBusName, "/io/github/inmusicdev/edisksd", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"));
+    CHECK(vfs::is_synthetic_drive_unmount_call(
+        vfs::kEdisksdBusName, vfs::kSyntheticDriveObjectPath, vfs::kEdisksdFsIface, "Unmount"));
+    CHECK(vfs::is_synthetic_drive_unmount_call(
+        nullptr, vfs::kSyntheticDriveObjectPath, vfs::kEdisksdFsIface, "Unmount"));
+    CHECK(!vfs::is_synthetic_drive_unmount_call(
+        vfs::kEdisksdBusName, "/io/github/inmusicdev/edisksd/dev/mmcblk1p1", vfs::kEdisksdFsIface, "Unmount"));
+    CHECK(!vfs::is_synthetic_drive_unmount_call(
+        vfs::kEdisksdBusName, vfs::kSyntheticDriveObjectPath, vfs::kEdisksdFsIface, "Mount"));
+
     vfs::VfsFrame f{R"({"op":"write_stage"})", {1, 2, 3, 4}};
     auto wire = vfs::encode_vfs_frame(f);
     auto dec = vfs::decode_vfs_frame(wire);

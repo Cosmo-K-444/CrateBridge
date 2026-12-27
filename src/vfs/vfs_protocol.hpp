@@ -14,6 +14,21 @@ inline constexpr int kVfsSocketTimeoutMs = 2500;
 inline constexpr int kVfsOpenTimeoutMs = 30000;
 inline constexpr std::uint32_t kMaxVfsFrameBytes = 16u * 1024u * 1024u;
 
+// Synthetic edisksd D-Bus object constants (Option A client-side interception).
+inline constexpr const char* kEdisksdBusName = "io.github.inmusicdev.edisksd";
+inline constexpr const char* kEdisksdObjectRoot = "/";
+inline constexpr const char* kEdisksdObjectManagerIface = "org.freedesktop.DBus.ObjectManager";
+inline constexpr const char* kEdisksdPropertiesIface = "org.freedesktop.DBus.Properties";
+inline constexpr const char* kEdisksdBlockIface = "io.github.inmusicdev.edisksd.Block";
+inline constexpr const char* kEdisksdFsIface = "io.github.inmusicdev.edisksd.Filesystem";
+inline constexpr const char* kEdisksdBusyError = "io.github.inmusicdev.edisksd.Error.Busy";
+inline constexpr const char* kSyntheticDriveObjectPath = "/io/github/inmusicdev/edisksd/dev/cratebridge";
+inline constexpr const char* kSyntheticDriveLabel = "CrateBridge";
+inline constexpr const char* kSyntheticDriveUuid = "CB00-0001";
+inline constexpr const char* kSyntheticDriveFsType = "exfat";
+inline constexpr const char* kSyntheticDriveSysPath = "/sys/devices/virtual/block/cratebridge";
+inline constexpr const char* kSyntheticDriveDevNode = "/dev/cratebridge";
+
 struct VfsFrame {
   std::string json_control;
   std::vector<std::uint8_t> binary_data;
@@ -25,6 +40,10 @@ Result<std::string> strip_vfs_prefix(const std::string& path,
                                      const std::string& vfs_root = kDefaultVfsRoot);
 bool is_disallowed_remote_op(const std::string& op);
 bool is_mpc_process_name(const std::string& cmdline_or_exe);
+bool is_edisksd_get_managed_objects_call(const char* dest, const char* path,
+                                         const char* iface, const char* member);
+bool is_synthetic_drive_unmount_call(const char* dest, const char* path,
+                                     const char* iface, const char* member);
 
 std::vector<std::uint8_t> encode_vfs_frame(const VfsFrame& frame);
 Result<VfsFrame> decode_vfs_frame(const std::vector<std::uint8_t>& wire);
