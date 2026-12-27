@@ -20,9 +20,8 @@ if(CRATEBRIDGE_ENABLE_SMB2)
   set(ENABLE_LIBKRB5 OFF CACHE BOOL "" FORCE)
   FetchContent_Declare(
     libsmb2
-    GIT_REPOSITORY https://github.com/sahlberg/libsmb2.git
-    GIT_TAG f48ceca3184ad718a9db20d98266678adc9dcd80
-    GIT_SHALLOW TRUE
+    URL https://github.com/sahlberg/libsmb2/archive/f48ceca3184ad718a9db20d98266678adc9dcd80.tar.gz
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
   )
   FetchContent_MakeAvailable(libsmb2)
 endif()
@@ -32,18 +31,16 @@ if(CRATEBRIDGE_ENABLE_SODIUM)
   set(SODIUM_STATIC ON CACHE BOOL "" FORCE)
   FetchContent_Declare(
     libsodium_cmake
-    GIT_REPOSITORY https://github.com/robinlinden/libsodium-cmake.git
-    GIT_TAG 9b2848dfc1b917a9410f0de9d81059b26cbfaa8d
-    GIT_SHALLOW TRUE
+    URL https://github.com/robinlinden/libsodium-cmake/archive/9b2848dfc1b917a9410f0de9d81059b26cbfaa8d.tar.gz
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
   )
   FetchContent_MakeAvailable(libsodium_cmake)
 endif()
 
 FetchContent_Declare(
   nlohmann_json
-  GIT_REPOSITORY https://github.com/nlohmann/json.git
-  GIT_TAG f19ae72ba9be6d51f0c360915228bfd52077f114
-  GIT_SHALLOW TRUE
+  URL https://github.com/nlohmann/json/archive/f19ae72ba9be6d51f0c360915228bfd52077f114.tar.gz
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(nlohmann_json)
@@ -63,9 +60,8 @@ endif()
 
 FetchContent_Declare(
   dr_libs
-  GIT_REPOSITORY https://github.com/mackron/dr_libs.git
-  GIT_TAG dfbebc36e7a17a0f9511798c1bd77d96f0e74413
-  GIT_SHALLOW TRUE
+  URL https://github.com/mackron/dr_libs/archive/dfbebc36e7a17a0f9511798c1bd77d96f0e74413.tar.gz
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 FetchContent_GetProperties(dr_libs)
 if(NOT dr_libs_POPULATED)
@@ -75,9 +71,8 @@ set(CRATEBRIDGE_DR_LIBS_DIR ${dr_libs_SOURCE_DIR})
 
 FetchContent_Declare(
   stb
-  GIT_REPOSITORY https://github.com/nothings/stb.git
-  GIT_TAG 21866938dc8288aec83f31bb02e655a0d3847cd7
-  GIT_SHALLOW TRUE
+  URL https://github.com/nothings/stb/archive/21866938dc8288aec83f31bb02e655a0d3847cd7.tar.gz
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 FetchContent_GetProperties(stb)
 if(NOT stb_POPULATED)
@@ -88,9 +83,8 @@ set(CRATEBRIDGE_STB_DIR ${stb_SOURCE_DIR})
 if(CRATEBRIDGE_ENABLE_SIGNALSMITH)
   FetchContent_Declare(
     signalsmith_stretch
-    GIT_REPOSITORY https://github.com/Signalsmith-Audio/signalsmith-stretch.git
-    GIT_TAG 88061fd4eda56a2353c5d65c74aa3f4ccf76f9da
-    GIT_SHALLOW TRUE
+    URL https://github.com/Signalsmith-Audio/signalsmith-stretch/archive/88061fd4eda56a2353c5d65c74aa3f4ccf76f9da.tar.gz
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
   )
   FetchContent_GetProperties(signalsmith_stretch)
   if(NOT signalsmith_stretch_POPULATED)
@@ -100,9 +94,8 @@ if(CRATEBRIDGE_ENABLE_SIGNALSMITH)
 
   FetchContent_Declare(
     signalsmith_linear
-    GIT_REPOSITORY https://github.com/Signalsmith-Audio/linear.git
-    GIT_TAG 7bb1c8f36794d6980080ce817c91f8da8fe56a66
-    GIT_SHALLOW TRUE
+    URL https://github.com/Signalsmith-Audio/linear/archive/7bb1c8f36794d6980080ce817c91f8da8fe56a66.tar.gz
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
   )
   FetchContent_GetProperties(signalsmith_linear)
   if(NOT signalsmith_linear_POPULATED)
@@ -114,9 +107,8 @@ endif()
 if(CRATEBRIDGE_ENABLE_RUBBERBAND)
   FetchContent_Declare(
     rubberband
-    GIT_REPOSITORY https://github.com/breakfastquay/rubberband.git
-    GIT_TAG 4b373f4502b64ce33aaceb7a6b1fe6283e070715
-    GIT_SHALLOW TRUE
+    URL https://github.com/breakfastquay/rubberband/archive/4b373f4502b64ce33aaceb7a6b1fe6283e070715.tar.gz
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
   )
   FetchContent_GetProperties(rubberband)
   if(NOT rubberband_POPULATED)
@@ -144,9 +136,8 @@ if(CRATEBRIDGE_ENABLE_LVGL)
   set(LV_BUILD_CONF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/lv_conf.h" CACHE PATH "" FORCE)
   FetchContent_Declare(
     lvgl
-    GIT_REPOSITORY https://github.com/lvgl/lvgl.git
-    GIT_TAG 2d4f6d437706e2033b07379863cac0b8e07068af
-    GIT_SHALLOW TRUE
+    URL https://github.com/lvgl/lvgl/archive/2d4f6d437706e2033b07379863cac0b8e07068af.tar.gz
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
   )
   FetchContent_MakeAvailable(lvgl)
 endif()
