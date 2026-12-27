@@ -371,6 +371,7 @@ void AppUi::record_conn_history(const std::string& line) {
 bool AppUi::initialize(std::uint32_t width, std::uint32_t height) {
   if (initialized_) return true;
   exit_requested_ = false;
+  web_bind_lan_ = state_.settings.web_allow_lan;
   if (svc_.player) {
     svc_.player->set_volume(preview_volume_);
   }
@@ -758,11 +759,26 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     }, LV_EVENT_FOCUSED, this);
     return ta;
   };
-  mount_host_ta_ = make_ta(mform, "Host / IP", "192.168.1.250", 0, 84, 514, false, true);
-  mount_share_ta_ = make_ta(mform, "Share / Volume", "milhouse", 0, 148, 266, false, false);
+  mount_host_ta_ = make_ta(mform, "Host / IP", "NAS IP / hostname", 0, 84, 514, false, true);
+  mount_share_ta_ = make_ta(mform, "Share / Volume", "Samples", 0, 148, 266, false, false);
   mount_subpath_ta_ = make_ta(mform, "Folder / Subpath", "optional", 278, 148, 236, false, false);
   mount_user_ta_ = make_ta(mform, "Username", "username", 0, 212, 266, false, false);
-  mount_pass_ta_ = make_ta(mform, "Password", "blank keeps saved", 278, 212, 236, true, false);
+  mount_pass_ta_ = make_ta(mform, "Password", "blank keeps saved", 278, 212, 190, true, false);
+  lv_obj_t* mp_eye = make_btn(mform, LV_SYMBOL_EYE_CLOSE, 40, 40, kColPanel, [](lv_event_t* e) {
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    self->mount_pass_visible_ = !self->mount_pass_visible_;
+    if (self->mount_pass_ta_) {
+      lv_textarea_set_password_mode(static_cast<lv_obj_t*>(self->mount_pass_ta_),
+                                    !self->mount_pass_visible_);
+    }
+    if (self->mount_pass_eye_label_) {
+      lv_label_set_text(static_cast<lv_obj_t*>(self->mount_pass_eye_label_),
+                        self->mount_pass_visible_ ? LV_SYMBOL_EYE_OPEN : LV_SYMBOL_EYE_CLOSE);
+    }
+  }, this);
+  lv_obj_align(mp_eye, LV_ALIGN_TOP_LEFT, 474, 230);
+  mount_pass_eye_btn_ = mp_eye;
+  mount_pass_eye_label_ = lv_obj_get_child(mp_eye, 0);
 
   lv_obj_t* add_conn_btn = make_btn(mform, "Add & Connect", 210, 48, kColAccent, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
@@ -876,10 +892,25 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_t* vhdr = make_lbl(vcard, "Encrypted Credential Vault", kColText);
   lv_obj_set_style_text_font(vhdr, &lv_font_montserrat_16, 0);
 
-  lv_obj_t* pin_ta = make_ta(vcard, "Vault PIN / passphrase", "PIN / passphrase", 0, 36, 286, true, false);
+  lv_obj_t* pin_ta = make_ta(vcard, "Vault PIN / passphrase", "PIN / passphrase", 0, 36, 238, true, false);
   vault_pin_ta_ = pin_ta;
 
-  lv_obj_t* unl_btn = make_btn(vcard, "Unlock", 92, 40, kColAccent, [](lv_event_t* e) {
+  lv_obj_t* vp_eye = make_btn(vcard, LV_SYMBOL_EYE_CLOSE, 40, 40, kColPanel, [](lv_event_t* e) {
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    self->vault_pin_visible_ = !self->vault_pin_visible_;
+    if (self->vault_pin_ta_) {
+      lv_textarea_set_password_mode(static_cast<lv_obj_t*>(self->vault_pin_ta_),
+                                    !self->vault_pin_visible_);
+    }
+    if (self->vault_pin_eye_label_) {
+      lv_label_set_text(static_cast<lv_obj_t*>(self->vault_pin_eye_label_),
+                        self->vault_pin_visible_ ? LV_SYMBOL_EYE_OPEN : LV_SYMBOL_EYE_CLOSE);
+    }
+  }, this);
+  lv_obj_align_to(vp_eye, pin_ta, LV_ALIGN_OUT_RIGHT_MID, 6, 0);
+  vault_pin_eye_label_ = lv_obj_get_child(vp_eye, 0);
+
+  lv_obj_t* unl_btn = make_btn(vcard, "Unlock", 84, 40, kColAccent, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     self->hide_keyboard();
     if (!self->svc_.vault) return;
@@ -892,11 +923,12 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     }
     self->update_top_bar();
   }, this);
-  lv_obj_align_to(unl_btn, pin_ta, LV_ALIGN_OUT_RIGHT_MID, 8, 0);
+  lv_obj_align_to(unl_btn, vp_eye, LV_ALIGN_OUT_RIGHT_MID, 8, 0);
 
-  lv_obj_t* lck_btn = make_btn(vcard, "Lock", 76, 40, kColPanel, [](lv_event_t* e) {
+  lv_obj_t* lck_btn = make_btn(vcard, "Lock", 70, 40, kColPanel, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     if (self->svc_.vault) self->svc_.vault->lock();
+    self->reset_password_visibility(false, true);
     if (self->vault_status_label_) {
       lv_label_set_text(static_cast<lv_obj_t*>(self->vault_status_label_), "Vault: LOCKED");
       lv_obj_set_style_text_color(static_cast<lv_obj_t*>(self->vault_status_label_),
@@ -904,7 +936,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     }
     self->update_top_bar();
   }, this);
-  lv_obj_align_to(lck_btn, pin_ta, LV_ALIGN_OUT_RIGHT_MID, 108, 0);
+  lv_obj_align_to(lck_btn, unl_btn, LV_ALIGN_OUT_RIGHT_MID, 6, 0);
 
   lv_obj_t* da_lbl = make_lbl(vcard, "Don't ask again", kColText);
   lv_obj_align(da_lbl, LV_ALIGN_TOP_LEFT, 0, 118);
@@ -971,13 +1003,19 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
 
   lv_obj_t* lan_sw = lv_switch_create(wcard);
   style_switch_crimson(lan_sw);
-  lv_obj_remove_state(lan_sw, LV_STATE_CHECKED);
+  if (web_bind_lan_) {
+    lv_obj_add_state(lan_sw, LV_STATE_CHECKED);
+  } else {
+    lv_obj_remove_state(lan_sw, LV_STATE_CHECKED);
+  }
   lv_obj_align(lan_sw, LV_ALIGN_TOP_LEFT, 480, 104);
   lv_obj_add_event_cb(lan_sw, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     if (!self->svc_.web) return;
     self->web_bind_lan_ =
         lv_obj_has_state(static_cast<lv_obj_t*>(self->web_lan_sw_), LV_STATE_CHECKED);
+    self->state_.settings.web_allow_lan = self->web_bind_lan_;
+    self->persist_settings();
     std::string host = self->web_bind_lan_ ? "0.0.0.0" : "127.0.0.1";
     self->svc_.web->stop();
     self->svc_.web->start(host, self->state_.settings.web_companion_port);
@@ -1286,8 +1324,36 @@ void AppUi::set_guest_fields_disabled(bool is_guest) {
     lv_obj_set_style_opa(static_cast<lv_obj_t*>(mount_pass_ta_),
                          is_guest ? LV_OPA_40 : LV_OPA_COVER, 0);
   }
+  if (mount_pass_eye_btn_) {
+    lv_obj_set_disabled(static_cast<lv_obj_t*>(mount_pass_eye_btn_), is_guest);
+    lv_obj_set_style_opa(static_cast<lv_obj_t*>(mount_pass_eye_btn_),
+                         is_guest ? LV_OPA_40 : LV_OPA_COVER, 0);
+  }
 #else
   (void)is_guest;
+#endif
+}
+
+void AppUi::reset_password_visibility(bool mount_pw, bool vault_pw) {
+  if (mount_pw) mount_pass_visible_ = false;
+  if (vault_pw) vault_pin_visible_ = false;
+#if CRATEBRIDGE_HAVE_LVGL
+  if (mount_pw) {
+    if (mount_pass_ta_) {
+      lv_textarea_set_password_mode(static_cast<lv_obj_t*>(mount_pass_ta_), true);
+    }
+    if (mount_pass_eye_label_) {
+      lv_label_set_text(static_cast<lv_obj_t*>(mount_pass_eye_label_), LV_SYMBOL_EYE_CLOSE);
+    }
+  }
+  if (vault_pw) {
+    if (vault_pin_ta_) {
+      lv_textarea_set_password_mode(static_cast<lv_obj_t*>(vault_pin_ta_), true);
+    }
+    if (vault_pin_eye_label_) {
+      lv_label_set_text(static_cast<lv_obj_t*>(vault_pin_eye_label_), LV_SYMBOL_EYE_CLOSE);
+    }
+  }
 #endif
 }
 
@@ -1509,6 +1575,43 @@ void AppUi::rebuild_breadcrumb_bar() {
   if (!browse_breadcrumb_bar_) return;
   lv_obj_t* bar = static_cast<lv_obj_t*>(browse_breadcrumb_bar_);
   lv_obj_clean(bar);
+
+  // When browsing Local Storage, show tappable drive-selector chips so every
+  // discovered mount (/media/*, /mnt/*, /storage, legacy) is reachable.
+  if (active_kind_ == SourceKind::Local) {
+    auto drives = LocalSource::discover_drives();
+    if (!drives.empty()) {
+      for (const auto& d : drives) {
+        if (!d.present) continue;
+        const bool is_cur = (d.mount_path == local_root_path_);
+        lv_obj_t* db = lv_button_create(bar);
+        lv_obj_set_size(db, LV_SIZE_CONTENT, 28);
+        lv_obj_set_style_bg_color(db, lv_color_hex(is_cur ? kColSelBg : kColCard), 0);
+        lv_obj_set_style_border_width(db, 1, 0);
+        lv_obj_set_style_border_color(db, lv_color_hex(is_cur ? kColAccent : kColBorder), 0);
+        lv_obj_set_style_radius(db, 3, 0);
+        lv_obj_set_style_pad_hor(db, 8, 0);
+        lv_obj_t* dl = make_lbl(db, (LV_SYMBOL_DRIVE " " + d.label).c_str(),
+                                is_cur ? kColAccent : kColText);
+        lv_obj_center(dl);
+        auto* info = new std::pair<std::string, std::string>(d.mount_path, "Local: " + d.label);
+        lv_obj_set_user_data(db, info);
+        lv_obj_add_event_cb(db, [](lv_event_t* e) {
+          auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+          auto* target = static_cast<lv_obj_t*>(lv_event_get_target(e));
+          auto* p = static_cast<std::pair<std::string, std::string>*>(lv_obj_get_user_data(target));
+          if (self && p) self->open_local_drive(p->first, p->second);
+        }, LV_EVENT_CLICKED, this);
+        lv_obj_add_event_cb(db, [](lv_event_t* e) {
+          delete static_cast<std::pair<std::string, std::string>*>(
+              lv_obj_get_user_data(static_cast<lv_obj_t*>(lv_event_get_target(e))));
+        }, LV_EVENT_DELETE, nullptr);
+      }
+      if (!current_dir_id_.empty()) {
+        make_lbl(bar, "|", kColBorder);
+      }
+    }
+  }
 
   lv_obj_t* root_btn = lv_button_create(bar);
   lv_obj_set_size(root_btn, LV_SIZE_CONTENT, 28);
@@ -1859,6 +1962,7 @@ void AppUi::edit_profile_by_id(const std::string& profile_id) {
   if (mount_user_ta_) lv_textarea_set_text(static_cast<lv_obj_t*>(mount_user_ta_), it->username.c_str());
   if (mount_pass_ta_) lv_textarea_set_text(static_cast<lv_obj_t*>(mount_pass_ta_), "");
 #endif
+  reset_password_visibility(true, false);
   clear_mount_inline_msg();
   update_mount_form_mode();
 }
@@ -1933,6 +2037,7 @@ void AppUi::cancel_profile_edit() {
   if (mount_pass_ta_) lv_textarea_set_text(static_cast<lv_obj_t*>(mount_pass_ta_), "");
   if (mount_guest_sw_) lv_obj_remove_state(static_cast<lv_obj_t*>(mount_guest_sw_), LV_STATE_CHECKED);
 #endif
+  reset_password_visibility(true, false);
   set_guest_fields_disabled(false);
   update_mount_form_mode();
 }
@@ -2318,6 +2423,17 @@ void AppUi::refresh_diagnostics() {
          << (web_bind_lan_ ? WebCompanionServer::format_url(true, port) : "LAN access off")
          << "\n";
     }
+    auto local_drives = LocalSource::discover_drives();
+    os << "Local drives: ";
+    if (local_drives.empty()) {
+      os << "(none)";
+    } else {
+      for (std::size_t i = 0; i < local_drives.size(); ++i) {
+        if (i > 0) os << "; ";
+        os << local_drives[i].label << "=" << local_drives[i].mount_path;
+      }
+    }
+    os << "\n";
     lv_label_set_text(static_cast<lv_obj_t*>(diag_text_label_), os.str().c_str());
   }
   if (diag_midi_label_ && svc_.rawmidi) {
@@ -2394,12 +2510,15 @@ void AppUi::shutdown() {
   mount_subpath_ta_ = nullptr;
   mount_user_ta_ = nullptr;
   mount_pass_ta_ = nullptr;
+  mount_pass_eye_btn_ = nullptr;
+  mount_pass_eye_label_ = nullptr;
   mount_kind_dd_ = nullptr;
   mount_guest_sw_ = nullptr;
   mount_save_btn_label_ = nullptr;
   mount_cancel_edit_btn_ = nullptr;
   mount_status_label_ = nullptr;
   vault_pin_ta_ = nullptr;
+  vault_pin_eye_label_ = nullptr;
   vault_auto_sw_ = nullptr;
   vault_status_label_ = nullptr;
   web_status_label_ = nullptr;

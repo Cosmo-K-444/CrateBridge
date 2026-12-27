@@ -33,6 +33,8 @@
 #include "preview/xpj_target_reader.hpp"
 #include "transfer/transfer_queue.hpp"
 #include "ui/app_ui.hpp"
+#include "vfs/staging_cache.hpp"
+#include "vfs/vfs_protocol.hpp"
 
 #if CRATEBRIDGE_HAVE_LIBSMB2
 #include "smb/smb_source.hpp"
@@ -490,6 +492,54 @@ void test_vault_controls_ui_web_and_kit_builder() {
   CHECK(html.find("subpath") != std::string::npos);
   CHECK(html.find("#e11d48") != std::string::npos);
   CHECK(html.find("#000000") != std::string::npos);
+  CHECK(html.find("NAS IP / hostname") != std::string::npos);
+  CHECK(html.find("Samples") != std::string::npos);
+  CHECK(html.find("192.168.1.250") == std::string::npos);
+  CHECK(html.find("milhouse") == std::string::npos);
+  CHECK(html.find("passwordEye") != std::string::npos);
+  CHECK(html.find("vaultPinEye") != std::string::npos);
+
+  // web_allow_lan persists across save/load (defaults false).
+  {
+    AppSettings defaults;
+    CHECK(!defaults.web_allow_lan);
+    defaults.web_allow_lan = true;
+    std::string spath = (tmp / "lan_settings.json").string();
+    CHECK(defaults.save_to_file(spath).ok());
+    auto loaded = AppSettings::load_from_file(spath);
+    CHECK(loaded.ok() && loaded.value.web_allow_lan);
+  }
+
+  // Option B VFS protocol, exec guard, disallowed ops, and bounded staging cache.
+  {
+    CHECK(vfs::is_vfs_path("/tmp/cratebridge-vfs/smb-1/kick.wav"));
+    CHECK(!vfs::is_vfs_path("/tmp/cratebridge-vfs-other/a.wav"));
+    CHECK(vfs::strip_vfs_prefix("/tmp/cratebridge-vfs/smb-1/kick.wav").value == "smb-1/kick.wav");
+    CHECK(!vfs::strip_vfs_prefix("/tmp/cratebridge-vfs/../etc/passwd").ok());
+    CHECK(vfs::is_disallowed_remote_op("rename"));
+    CHECK(vfs::is_disallowed_remote_op("move"));
+    CHECK(vfs::is_disallowed_remote_op("unlink"));
+    CHECK(vfs::is_disallowed_remote_op("delete"));
+    CHECK(!vfs::is_disallowed_remote_op("open"));
+    CHECK(vfs::is_mpc_process_name("/usr/bin/acvs"));
+    CHECK(vfs::is_mpc_process_name("/opt/mpc/MPC"));
+    CHECK(!vfs::is_mpc_process_name("/usr/bin/cratebridge"));
+    CHECK(!vfs::is_mpc_process_name("/bin/sh"));
+
+    vfs::VfsFrame f{R"({"op":"write_stage"})", {1, 2, 3, 4}};
+    auto wire = vfs::encode_vfs_frame(f);
+    auto dec = vfs::decode_vfs_frame(wire);
+    CHECK(dec.ok() && dec.value.json_control == f.json_control &&
+          dec.value.binary_data == f.binary_data);
+
+    vfs::StagingCache sc((tmp / "stage_cache").string(), 16);
+    CHECK(sc.put("smb-1/a.bin", std::vector<std::uint8_t>(10, 0x11)).ok());
+    CHECK(sc.put("smb-1/b.bin", std::vector<std::uint8_t>(10, 0x22)).ok());
+    CHECK(!sc.lookup("smb-1/a.bin").ok());  // evicted to stay within 16 bytes
+    CHECK(sc.lookup("smb-1/b.bin").ok());
+    sc.clear();
+    CHECK(sc.used_bytes() == 0);
+  }
 
   WebCompanionServer web_srv(state, web_vault);
   int connect_calls = 0;

@@ -57,18 +57,28 @@ std::vector<LocalDriveInfo> LocalSource::discover_drives() {
     drives.push_back(std::move(info));
   };
 
-  // Scan dynamic MPC/Linux mount roots first (/media/* and /storage).
-  std::error_code ec;
-  if (fs::exists("/media", ec) && fs::is_directory("/media", ec)) {
-    fs::directory_iterator it("/media", fs::directory_options::skip_permission_denied, ec);
-    for (; !ec && it != fs::directory_iterator(); it.increment(ec)) {
+  // Scan dynamic MPC/Linux mount roots (/media/*, /mnt/*, and /storage).
+  auto scan_parent = [&](const char* parent_path) {
+    std::error_code ec;
+    if (!fs::exists(parent_path, ec) || !fs::is_directory(parent_path, ec)) return;
+    fs::directory_iterator it(parent_path, fs::directory_options::skip_permission_denied, ec);
+    if (ec) return;
+    fs::directory_iterator end;
+    while (it != end) {
       std::error_code iec;
-      if (!it->is_directory(iec)) continue;
-      std::string name = it->path().filename().string();
-      if (name.empty() || name[0] == '.') continue;
-      add_candidate(name, it->path().string());
+      const fs::path p = it->path();
+      if (fs::is_directory(p, iec) && !iec) {
+        std::string name = p.filename().string();
+        if (!name.empty() && name[0] != '.') {
+          add_candidate(name, p.string());
+        }
+      }
+      it.increment(iec);
+      if (iec) break;
     }
-  }
+  };
+  scan_parent("/media");
+  scan_parent("/mnt");
   add_candidate("Storage", "/storage");
 
   // Also check legacy fixed MPC paths (deduplicated via canonical path).

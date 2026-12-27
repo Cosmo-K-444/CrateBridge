@@ -138,6 +138,7 @@ class AppUi {
   void update_top_bar();
   void update_mount_form_mode();
   void set_guest_fields_disabled(bool is_guest);
+  void reset_password_visibility(bool mount_pw, bool vault_pw);
   void clear_mount_inline_msg();
   void set_mount_inline_msg(const std::string& msg, bool is_error);
   void show_keyboard_for(void* textarea, bool prefer_numeric = false);
@@ -177,6 +178,8 @@ class AppUi {
   int pitch_override_semitones_ = 0;
   int selected_kit_pad_ = 0;
   bool web_bind_lan_ = false;
+  bool mount_pass_visible_ = false;
+  bool vault_pin_visible_ = false;
   bool overwrite_modal_visible_ = false;
   bool preview_loading_ = false;
   std::string editing_profile_id_;
@@ -223,12 +226,15 @@ class AppUi {
   void* mount_subpath_ta_ = nullptr;
   void* mount_user_ta_ = nullptr;
   void* mount_pass_ta_ = nullptr;
+  void* mount_pass_eye_btn_ = nullptr;
+  void* mount_pass_eye_label_ = nullptr;
   void* mount_kind_dd_ = nullptr;
   void* mount_guest_sw_ = nullptr;
   void* mount_save_btn_label_ = nullptr;
   void* mount_cancel_edit_btn_ = nullptr;
   void* mount_status_label_ = nullptr;
   void* vault_pin_ta_ = nullptr;
+  void* vault_pin_eye_label_ = nullptr;
   void* vault_auto_sw_ = nullptr;
   void* vault_status_label_ = nullptr;
   void* web_status_label_ = nullptr;

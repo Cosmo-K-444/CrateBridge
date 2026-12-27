@@ -96,6 +96,13 @@ jobs:
           mkdir -p "${PKG}/lib"
           cp -r packaging/launcher/Launchers/CrateBridge/* "${PKG}/"
           cp build/cratebridge "${PKG}/cratebridge"
+          if [ -f build/cratebridge-daemon ]; then
+            cp build/cratebridge-daemon "${PKG}/cratebridge-daemon"
+            chmod +x "${PKG}/cratebridge-daemon"
+          fi
+          if [ -f build/libcratebridge_vfs.so ]; then
+            cp build/libcratebridge_vfs.so "${PKG}/lib/libcratebridge_vfs.so"
+          fi
           cp /tmp/afp-build/helper-build/cratebridge-afp-helper "${PKG}/cratebridge-afp-helper"
           chmod +x "${PKG}/run.sh" "${PKG}/watchdog.sh" "${PKG}/cratebridge" "${PKG}/cratebridge-afp-helper" \
             "${PKG}/startup-addin/install-addin.sh" "${PKG}/startup-addin/uninstall-addin.sh"

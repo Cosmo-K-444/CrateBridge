@@ -186,7 +186,8 @@ int main(int argc, char** argv) {
   web.set_callbacks(std::move(web_cbs));
 
   if (!self_check && state.settings.web_companion_enabled) {
-    web.start("127.0.0.1", state.settings.web_companion_port);
+    const char* bind_host = state.settings.web_allow_lan ? "0.0.0.0" : "127.0.0.1";
+    web.start(bind_host, state.settings.web_companion_port);
   }
 
   ui.initialize(dm.width, dm.height);

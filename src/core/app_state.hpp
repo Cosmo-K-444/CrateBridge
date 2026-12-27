@@ -30,6 +30,7 @@ struct AppSettings {
   std::uint64_t cache_max_bytes = 256ull * 1024ull * 1024ull;
   std::uint16_t web_companion_port = 8765;
   bool web_companion_enabled = true;
+  bool web_allow_lan = false;
   bool vault_dont_ask_again = false;  // Convenience-only (D9)
   std::string screenshot_dir;
   WarpSettings warp;

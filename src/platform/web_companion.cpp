@@ -222,6 +222,7 @@ std::string WebCompanionServer::render_html_page(const AppState& state) {
     <div id="vaultState" class="sub">Loading...</div>
     <div class="row">
       <input id="vaultPin" type="password" placeholder="PIN / passphrase" style="flex:1;min-width:180px">
+      <button type="button" id="vaultPinEye" onclick="togglePw('vaultPin','vaultPinEye')">Show</button>
       <button class="primary" onclick="unlockVault()">Unlock</button>
       <button onclick="lockVault()">Lock</button>
     </div>
@@ -239,11 +240,11 @@ std::string WebCompanionServer::render_html_page(const AppState& state) {
       </select>
       <label class="chk"><input id="guest" type="checkbox" onchange="syncGuest()"> Guest</label>
       <label for="host">Host / IP</label>
-      <input id="host" type="text" placeholder="192.168.1.250">
+      <input id="host" type="text" placeholder="NAS IP / hostname">
       <div class="two">
         <div>
           <label for="share">Share / Volume</label>
-          <input id="share" type="text" placeholder="milhouse">
+          <input id="share" type="text" placeholder="Samples">
         </div>
         <div>
           <label for="subpath">Folder / Subpath</label>
@@ -253,7 +254,10 @@ std::string WebCompanionServer::render_html_page(const AppState& state) {
       <label for="username">Username</label>
       <input id="username" type="text" placeholder="username">
       <label for="password">Password</label>
-      <input id="password" type="password" placeholder="blank keeps saved">
+      <div class="row" style="margin-top:0;flex-wrap:nowrap">
+        <input id="password" type="password" placeholder="blank keeps saved" style="flex:1">
+        <button type="button" id="passwordEye" onclick="togglePw('password','passwordEye')">Show</button>
+      </div>
       <div class="row">
         <button class="primary" onclick="saveProfile()">Save Profile</button>
         <button id="cancelEditBtn" style="display:none" onclick="resetForm()">Cancel Edit</button>
@@ -277,6 +281,18 @@ function syncGuest(){
   const g=document.getElementById('guest').checked;
   document.getElementById('username').disabled=g;
   document.getElementById('password').disabled=g;
+  document.getElementById('passwordEye').disabled=g;
+}
+function togglePw(inputId, btnId){
+  const el=document.getElementById(inputId);
+  const btn=document.getElementById(btnId);
+  const show=(el.type==='password');
+  el.type=show?'text':'password';
+  btn.textContent=show?'Hide':'Show';
+}
+function maskPw(inputId, btnId){
+  document.getElementById(inputId).type='password';
+  document.getElementById(btnId).textContent='Show';
 }
 function resetForm(){
   document.getElementById('editId').value='';
@@ -288,6 +304,7 @@ function resetForm(){
   document.getElementById('subpath').value='';
   document.getElementById('username').value='';
   document.getElementById('password').value='';
+  maskPw('password','passwordEye');
   document.getElementById('cancelEditBtn').style.display='none';
   syncGuest();
 }
@@ -303,6 +320,7 @@ function editProfile(id){
   document.getElementById('subpath').value=p.subpath||'';
   document.getElementById('username').value=p.username||'';
   document.getElementById('password').value='';
+  maskPw('password','passwordEye');
   document.getElementById('cancelEditBtn').style.display='inline-block';
   syncGuest();
   setMsg('formMsg','',false);
@@ -387,11 +405,13 @@ async function deleteProfile(id){
 }
 async function unlockVault(){
   const pin = document.getElementById('vaultPin').value;
+  maskPw('vaultPin','vaultPinEye');
   const r = await api('/api/vault/unlock',{method:'POST',body:JSON.stringify({passphrase:pin})});
   setMsg('vaultMsg', r.ok ? 'Vault unlocked.' : (r.data.error||'Unlock failed'), !r.ok);
   refresh();
 }
 async function lockVault(){
+  maskPw('vaultPin','vaultPinEye');
   const r = await api('/api/vault/lock',{method:'POST'});
   setMsg('vaultMsg', r.ok ? 'Vault locked.' : 'Lock failed', !r.ok);
   refresh();

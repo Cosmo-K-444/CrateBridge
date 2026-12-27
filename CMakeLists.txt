@@ -54,6 +54,8 @@ add_library(cratebridge_core STATIC
   src/platform/screenshot.cpp
   src/platform/rawmidi_input.cpp
   src/platform/web_companion.cpp
+  src/vfs/vfs_protocol.cpp
+  src/vfs/staging_cache.cpp
   src/kit-builder/kit_builder.cpp
 )
 
@@ -171,6 +173,28 @@ endif()
 if(CRATEBRIDGE_BUILD_HEADLESS_APP)
   add_executable(cratebridge src/main.cpp)
   target_link_libraries(cratebridge PRIVATE cratebridge_core)
+endif()
+
+# Option B scaffold: Linux-only virtual-folder staging daemon + LD_PRELOAD library.
+# No Option A UI overlay, no kernel CIFS, no libfuse3 required.
+if(UNIX AND NOT APPLE)
+  add_executable(cratebridge-daemon src/vfs/daemon_main.cpp)
+  target_link_libraries(cratebridge-daemon PRIVATE cratebridge_core)
+
+  add_library(cratebridge_vfs SHARED
+    src/vfs/preload_vfs.cpp
+    src/vfs/vfs_protocol.cpp
+    src/core/error.cpp
+    src/core/path_safety.cpp
+  )
+  target_include_directories(cratebridge_vfs PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+  )
+  if(TARGET nlohmann_json::nlohmann_json)
+    target_link_libraries(cratebridge_vfs PRIVATE nlohmann_json::nlohmann_json)
+  endif()
+  target_link_libraries(cratebridge_vfs PRIVATE dl)
+  set_target_properties(cratebridge_vfs PROPERTIES OUTPUT_NAME "cratebridge_vfs")
 endif()
 
 # Separate GPL-2.0 AFP helper process (NEVER linked into GPL-3.0 cratebridge)
