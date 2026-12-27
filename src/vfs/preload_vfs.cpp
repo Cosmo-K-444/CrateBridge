@@ -154,6 +154,15 @@ const char* env_log_path() {
   return p;
 }
 
+bool fake_drive_enabled() {
+  static const bool enabled = []() -> bool {
+    const char* env = std::getenv("CRATEBRIDGE_FAKE_DRIVE");
+    if (!env) return false;
+    return std::strcmp(env, "1") == 0 || std::strcmp(env, "true") == 0;
+  }();
+  return enabled;
+}
+
 // Strict exec guard: never activate inside shells, systemd, sshd, helpers,
 // or CrateBridge itself.
 bool hooks_enabled_for_process() {
@@ -684,9 +693,253 @@ int open_virtual_path(const std::string& full_path, int flags, mode_t mode,
   return fd;
 }
 
+enum class MountFileKind {
+  None,
+  Mounts,
+  Mountinfo,
+};
+
+std::string normalized_vfs_root() {
+  std::string root = vfs_root();
+  while (root.size() > 1 && root.back() == '/') root.pop_back();
+  return root;
+}
+
+bool media_mount_basename(std::string& out_name) {
+  std::string root = normalized_vfs_root();
+  static constexpr const char* kPrefix = "/media/";
+  static constexpr std::size_t kPrefixLen = 7;
+  if (root.size() <= kPrefixLen || root.compare(0, kPrefixLen, kPrefix) != 0) {
+    return false;
+  }
+  std::string rest = root.substr(kPrefixLen);
+  if (rest.empty() || rest.find('/') != std::string::npos) {
+    return false;
+  }
+  out_name = std::move(rest);
+  return true;
+}
+
+bool is_media_dir_path(const char* pathname) {
+  if (!pathname) return false;
+  return std::strcmp(pathname, "/media") == 0 || std::strcmp(pathname, "/media/") == 0;
+}
+
+std::string escape_mount_field(const std::string& path) {
+  std::string out;
+  out.reserve(path.size());
+  for (char c : path) {
+    if (c == ' ') {
+      out += "\\040";
+    } else if (c == '\t') {
+      out += "\\011";
+    } else if (c == '\n') {
+      out += "\\012";
+    } else if (c == '\\') {
+      out += "\\134";
+    } else {
+      out.push_back(c);
+    }
+  }
+  return out;
+}
+
+MountFileKind classify_mount_file(const char* pathname) {
+  if (!pathname || pathname[0] != '/') return MountFileKind::None;
+  if (std::strcmp(pathname, "/proc/mounts") == 0 ||
+      std::strcmp(pathname, "/etc/mtab") == 0) {
+    return MountFileKind::Mounts;
+  }
+  if (std::strcmp(pathname, "/proc/self/mountinfo") == 0) {
+    return MountFileKind::Mountinfo;
+  }
+  std::string pid_prefix = "/proc/" + std::to_string(static_cast<long>(::getpid())) + "/";
+  if (std::strncmp(pathname, pid_prefix.c_str(), pid_prefix.size()) == 0) {
+    const char* tail = pathname + pid_prefix.size();
+    if (std::strcmp(tail, "mounts") == 0) return MountFileKind::Mounts;
+    if (std::strcmp(tail, "mountinfo") == 0) return MountFileKind::Mountinfo;
+  }
+  return MountFileKind::None;
+}
+
+bool read_real_file_all(const char* pathname, std::string& out_content, int& out_errno) {
+  OpenFn ro = real_open();
+  if (!ro) { out_errno = EIO; return false; }
+  int fd = ro(pathname, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    out_errno = errno;
+    return false;
+  }
+  CloseFn rc = real_close();
+  auto close_fd = [&](int f) { if (rc) rc(f); else ::close(f); };
+  out_content.clear();
+  char buf[4096];
+  while (true) {
+    ssize_t n = ::read(fd, buf, sizeof(buf));
+    if (n > 0) {
+      out_content.append(buf, static_cast<std::size_t>(n));
+    } else if (n == 0) {
+      break;
+    } else {
+      if (errno == EINTR) continue;
+      out_errno = errno;
+      close_fd(fd);
+      return false;
+    }
+  }
+  close_fd(fd);
+  return true;
+}
+
+std::string append_synthetic_mount_entry(const std::string& real_content, MountFileKind kind) {
+  std::string escaped_mp = escape_mount_field(normalized_vfs_root());
+  std::string result = real_content;
+
+  bool already_present = false;
+  long parent_id = 1;
+  long high_mount_id = 9999;
+
+  std::istringstream iss(real_content);
+  std::string line;
+  while (std::getline(iss, line)) {
+    std::istringstream ls(line);
+    std::vector<std::string> fields;
+    std::string tok;
+    while (ls >> tok) {
+      fields.push_back(std::move(tok));
+      if (fields.size() >= 6) break;
+    }
+    if (kind == MountFileKind::Mounts) {
+      if (fields.size() >= 2 && fields[1] == escaped_mp) {
+        already_present = true;
+        break;
+      }
+    } else if (kind == MountFileKind::Mountinfo) {
+      if (!fields.empty()) {
+        char* endp = nullptr;
+        long mid = std::strtol(fields[0].c_str(), &endp, 10);
+        if (endp && *endp == '\0' && mid >= high_mount_id) {
+          high_mount_id = mid + 1;
+        }
+        if (fields.size() >= 5) {
+          if (fields[4] == escaped_mp) {
+            already_present = true;
+            break;
+          }
+          if (fields[4] == "/media" && endp && *endp == '\0') {
+            parent_id = mid;
+          }
+        }
+      }
+    }
+  }
+
+  if (already_present) return result;
+  if (!result.empty() && result.back() != '\n') result.push_back('\n');
+
+  if (kind == MountFileKind::Mounts) {
+    result += "cratebridge " + escaped_mp + " exfat ro,nosuid,nodev,noexec,relatime 0 0\n";
+  } else if (kind == MountFileKind::Mountinfo) {
+    result += std::to_string(high_mount_id) + " " + std::to_string(parent_id) +
+              " 0:250 / " + escaped_mp +
+              " ro,nosuid,nodev,noexec,relatime - exfat cratebridge ro\n";
+  }
+  return result;
+}
+
+int create_memfd_from_string(const std::string& data, int flags, int& out_errno) {
+  int fd = -1;
+#ifdef SYS_memfd_create
+#ifndef MFD_CLOEXEC
+#define MFD_CLOEXEC 0x0001u
+#endif
+  unsigned int mfd_flags = (flags & O_CLOEXEC) ? MFD_CLOEXEC : 0u;
+  fd = static_cast<int>(::syscall(SYS_memfd_create, "cratebridge-mounts", mfd_flags));
+#endif
+  if (fd < 0) {
+    char tmpl[] = "/tmp/cratebridge-mounts-XXXXXX";
+    fd = ::mkstemp(tmpl);
+    if (fd < 0) {
+      out_errno = errno;
+      return -1;
+    }
+    UnlinkFn ru = real_unlink();
+    if (ru) ru(tmpl);
+    else ::unlink(tmpl);
+    if (flags & O_CLOEXEC) {
+      int fd_flags = ::fcntl(fd, F_GETFD, 0);
+      if (fd_flags >= 0) ::fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC);
+    }
+  }
+  std::size_t written = 0;
+  while (written < data.size()) {
+    ssize_t w = ::write(fd, data.data() + written, data.size() - written);
+    if (w > 0) {
+      written += static_cast<std::size_t>(w);
+    } else if (w < 0 && errno == EINTR) {
+      continue;
+    } else {
+      out_errno = (w < 0) ? errno : EIO;
+      CloseFn rc = real_close();
+      if (rc) rc(fd); else ::close(fd);
+      return -1;
+    }
+  }
+  if (::lseek(fd, 0, SEEK_SET) < 0) {
+    out_errno = errno;
+    CloseFn rc = real_close();
+    if (rc) rc(fd); else ::close(fd);
+    return -1;
+  }
+  return fd;
+}
+
+int open_fake_mount_file(const char* pathname, MountFileKind kind, int flags,
+                         const char* hook_name) {
+  std::string real_content;
+  int err = EIO;
+  if (!read_real_file_all(pathname, real_content, err)) {
+    vfs_log(std::string("hook=") + hook_name + " path=" + pathname +
+            " fake_mount=1 rc=-1 errno=" + std::to_string(err));
+    errno = err;
+    return -1;
+  }
+  std::string combined = append_synthetic_mount_entry(real_content, kind);
+  int fd = create_memfd_from_string(combined, flags, err);
+  if (fd < 0) {
+    vfs_log(std::string("hook=") + hook_name + " path=" + pathname +
+            " fake_mount=1 rc=-1 errno=" + std::to_string(err));
+    errno = err;
+    return -1;
+  }
+  vfs_log(std::string("hook=") + hook_name + " path=" + pathname +
+          " fake_mount=1 fd=" + std::to_string(fd));
+  return fd;
+}
+
+FILE* fopen_fake_mount_file(const char* pathname, MountFileKind kind, const char* mode,
+                            FILE* existing_stream, const char* hook_name) {
+  int flags = (mode && std::strchr(mode, 'e') != nullptr) ? O_CLOEXEC : 0;
+  int fd = open_fake_mount_file(pathname, kind, flags, hook_name);
+  if (fd < 0) return nullptr;
+  if (existing_stream) {
+    ::fclose(existing_stream);
+  }
+  FILE* fp = ::fdopen(fd, (mode && mode[0] != '\0') ? mode : "r");
+  if (!fp) {
+    int saved_errno = errno;
+    CloseFn rc = real_close();
+    if (rc) rc(fd); else ::close(fd);
+    errno = saved_errno;
+    return nullptr;
+  }
+  return fp;
+}
+
 struct SyntheticDirEntry {
   std::string name;
   bool is_dir = false;
+  unsigned char d_type = DT_UNKNOWN;
   ino64_t ino = 1;
 };
 
@@ -726,8 +979,17 @@ int open(const char* pathname, int flags, ...) {
   if (flags & O_CREAT) { va_list ap; va_start(ap, flags); mode = static_cast<mode_t>(va_arg(ap, int)); va_end(ap); }
   OpenFn ro = real_open();
   if (!ro) { errno = EIO; return -1; }
-  if (!pathname || g_in_hook || !hooks_enabled_for_process() ||
-      !cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
+  if (!pathname || g_in_hook || !hooks_enabled_for_process()) {
+    return (flags & O_CREAT) ? ro(pathname, flags, mode) : ro(pathname, flags);
+  }
+  if (fake_drive_enabled() && !is_write_open_flags(flags)) {
+    MountFileKind mkind = classify_mount_file(pathname);
+    if (mkind != MountFileKind::None) {
+      HookGuard guard;
+      return open_fake_mount_file(pathname, mkind, flags, "open");
+    }
+  }
+  if (!cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
     return (flags & O_CREAT) ? ro(pathname, flags, mode) : ro(pathname, flags);
   }
   HookGuard guard;
@@ -740,8 +1002,17 @@ int open64(const char* pathname, int flags, ...) {
   OpenFn ro = real_open64();
   if (!ro) ro = real_open();
   if (!ro) { errno = EIO; return -1; }
-  if (!pathname || g_in_hook || !hooks_enabled_for_process() ||
-      !cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
+  if (!pathname || g_in_hook || !hooks_enabled_for_process()) {
+    return (flags & O_CREAT) ? ro(pathname, flags, mode) : ro(pathname, flags);
+  }
+  if (fake_drive_enabled() && !is_write_open_flags(flags)) {
+    MountFileKind mkind = classify_mount_file(pathname);
+    if (mkind != MountFileKind::None) {
+      HookGuard guard;
+      return open_fake_mount_file(pathname, mkind, flags, "open64");
+    }
+  }
+  if (!cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
     return (flags & O_CREAT) ? ro(pathname, flags, mode) : ro(pathname, flags);
   }
   HookGuard guard;
@@ -754,8 +1025,17 @@ int openat(int dirfd, const char* pathname, int flags, ...) {
   OpenatFn ro = real_openat();
   if (!ro) { errno = EIO; return -1; }
   std::string full_path;
-  if (!pathname || g_in_hook || !hooks_enabled_for_process() ||
-      !resolve_vfs_path_at(dirfd, pathname, full_path)) {
+  if (!pathname || g_in_hook || !hooks_enabled_for_process()) {
+    return (flags & O_CREAT) ? ro(dirfd, pathname, flags, mode) : ro(dirfd, pathname, flags);
+  }
+  if (fake_drive_enabled() && !is_write_open_flags(flags)) {
+    MountFileKind mkind = classify_mount_file(pathname);
+    if (mkind != MountFileKind::None) {
+      HookGuard guard;
+      return open_fake_mount_file(pathname, mkind, flags, "openat");
+    }
+  }
+  if (!resolve_vfs_path_at(dirfd, pathname, full_path)) {
     return (flags & O_CREAT) ? ro(dirfd, pathname, flags, mode) : ro(dirfd, pathname, flags);
   }
   HookGuard guard;
@@ -769,8 +1049,17 @@ int openat64(int dirfd, const char* pathname, int flags, ...) {
   if (!ro) ro = real_openat();
   if (!ro) { errno = EIO; return -1; }
   std::string full_path;
-  if (!pathname || g_in_hook || !hooks_enabled_for_process() ||
-      !resolve_vfs_path_at(dirfd, pathname, full_path)) {
+  if (!pathname || g_in_hook || !hooks_enabled_for_process()) {
+    return (flags & O_CREAT) ? ro(dirfd, pathname, flags, mode) : ro(dirfd, pathname, flags);
+  }
+  if (fake_drive_enabled() && !is_write_open_flags(flags)) {
+    MountFileKind mkind = classify_mount_file(pathname);
+    if (mkind != MountFileKind::None) {
+      HookGuard guard;
+      return open_fake_mount_file(pathname, mkind, flags, "openat64");
+    }
+  }
+  if (!resolve_vfs_path_at(dirfd, pathname, full_path)) {
     return (flags & O_CREAT) ? ro(dirfd, pathname, flags, mode) : ro(dirfd, pathname, flags);
   }
   HookGuard guard;
@@ -780,8 +1069,17 @@ int openat64(int dirfd, const char* pathname, int flags, ...) {
 FILE* fopen(const char* pathname, const char* mode) {
   FopenFn rf = real_fopen();
   if (!rf) { errno = EIO; return nullptr; }
-  if (!pathname || g_in_hook || !hooks_enabled_for_process() ||
-      !cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
+  if (!pathname || g_in_hook || !hooks_enabled_for_process()) {
+    return rf(pathname, mode);
+  }
+  if (fake_drive_enabled() && !is_write_stdio_mode(mode)) {
+    MountFileKind mkind = classify_mount_file(pathname);
+    if (mkind != MountFileKind::None) {
+      HookGuard guard;
+      return fopen_fake_mount_file(pathname, mkind, mode, nullptr, "fopen");
+    }
+  }
+  if (!cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
     return rf(pathname, mode);
   }
   HookGuard guard;
@@ -811,8 +1109,17 @@ FILE* fopen64(const char* pathname, const char* mode) {
   FopenFn rf = real_fopen64();
   if (!rf) rf = real_fopen();
   if (!rf) { errno = EIO; return nullptr; }
-  if (!pathname || g_in_hook || !hooks_enabled_for_process() ||
-      !cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
+  if (!pathname || g_in_hook || !hooks_enabled_for_process()) {
+    return rf(pathname, mode);
+  }
+  if (fake_drive_enabled() && !is_write_stdio_mode(mode)) {
+    MountFileKind mkind = classify_mount_file(pathname);
+    if (mkind != MountFileKind::None) {
+      HookGuard guard;
+      return fopen_fake_mount_file(pathname, mkind, mode, nullptr, "fopen64");
+    }
+  }
+  if (!cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
     return rf(pathname, mode);
   }
   HookGuard guard;
@@ -841,8 +1148,17 @@ FILE* fopen64(const char* pathname, const char* mode) {
 FILE* freopen(const char* pathname, const char* mode, FILE* stream) {
   FreopenFn rf = real_freopen();
   if (!rf) { errno = EIO; return nullptr; }
-  if (!pathname || g_in_hook || !hooks_enabled_for_process() ||
-      !cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
+  if (!pathname || g_in_hook || !hooks_enabled_for_process()) {
+    return rf(pathname, mode, stream);
+  }
+  if (fake_drive_enabled() && !is_write_stdio_mode(mode)) {
+    MountFileKind mkind = classify_mount_file(pathname);
+    if (mkind != MountFileKind::None) {
+      HookGuard guard;
+      return fopen_fake_mount_file(pathname, mkind, mode, stream, "freopen");
+    }
+  }
+  if (!cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
     return rf(pathname, mode, stream);
   }
   HookGuard guard;
@@ -872,8 +1188,17 @@ FILE* freopen64(const char* pathname, const char* mode, FILE* stream) {
   FreopenFn rf = real_freopen64();
   if (!rf) rf = real_freopen();
   if (!rf) { errno = EIO; return nullptr; }
-  if (!pathname || g_in_hook || !hooks_enabled_for_process() ||
-      !cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
+  if (!pathname || g_in_hook || !hooks_enabled_for_process()) {
+    return rf(pathname, mode, stream);
+  }
+  if (fake_drive_enabled() && !is_write_stdio_mode(mode)) {
+    MountFileKind mkind = classify_mount_file(pathname);
+    if (mkind != MountFileKind::None) {
+      HookGuard guard;
+      return fopen_fake_mount_file(pathname, mkind, mode, stream, "freopen64");
+    }
+  }
+  if (!cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
     return rf(pathname, mode, stream);
   }
   HookGuard guard;
@@ -1315,8 +1640,41 @@ ssize_t readlinkat(int dirfd, const char* pathname, char* buf, size_t bufsiz) no
 DIR* opendir(const char* name) {
   OpendirFn ro = real_opendir();
   if (!ro) { errno = EIO; return nullptr; }
-  if (!name || g_in_hook || !hooks_enabled_for_process() ||
-      !cratebridge::vfs::is_vfs_path(name, vfs_root())) {
+  if (!name || g_in_hook || !hooks_enabled_for_process()) {
+    return ro(name);
+  }
+  if (fake_drive_enabled() && is_media_dir_path(name)) {
+    std::string inject_name;
+    if (media_mount_basename(inject_name)) {
+      HookGuard guard;
+      DIR* real_d = ro(name);
+      if (!real_d) return nullptr;
+      auto* sd = new SyntheticDir();
+      if (OpenFn real_o = real_open()) {
+        sd->fd = real_o("/media", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+      }
+      bool seen = false;
+      if (ReaddirFn rr = real_readdir()) {
+        while (struct dirent* ent = rr(real_d)) {
+          std::string ename(ent->d_name);
+          if (ename == inject_name) seen = true;
+          sd->entries.push_back({ename, ent->d_type == DT_DIR, ent->d_type,
+                                 static_cast<ino64_t>(ent->d_ino)});
+        }
+      }
+      if (ClosedirFn rc_d = real_closedir()) rc_d(real_d);
+      if (!seen) {
+        sd->entries.push_back({inject_name, true, DT_DIR, compute_virtual_ino("")});
+      }
+      DIR* handle = reinterpret_cast<DIR*>(sd);
+      std::lock_guard<std::mutex> lock(g_dirs_mutex);
+      g_dirs[handle] = sd;
+      vfs_log(std::string("hook=opendir path=") + name + " fake_media=1 injected=" +
+              (seen ? "0" : "1") + " entries=" + std::to_string(sd->entries.size()));
+      return handle;
+    }
+  }
+  if (!cratebridge::vfs::is_vfs_path(name, vfs_root())) {
     return ro(name);
   }
   HookGuard guard;
@@ -1335,8 +1693,8 @@ DIR* opendir(const char* name) {
     sd->fd = real_o("/dev/null", O_RDONLY | O_CLOEXEC);
     if (sd->fd >= 0) register_dirfd(sd->fd, sd->norm_rel);
   }
-  sd->entries.push_back({".", true, compute_virtual_ino(sd->norm_rel)});
-  sd->entries.push_back({"..", true, compute_virtual_ino(parent_rel(sd->norm_rel))});
+  sd->entries.push_back({".", true, DT_DIR, compute_virtual_ino(sd->norm_rel)});
+  sd->entries.push_back({"..", true, DT_DIR, compute_virtual_ino(parent_rel(sd->norm_rel))});
   if (resp.contains("entries") && resp["entries"].is_array()) {
     for (const auto& item : resp["entries"]) {
       if (!item.is_object()) continue;
@@ -1347,7 +1705,7 @@ DIR* opendir(const char* name) {
       std::int64_t emtime = item.value("mtime", static_cast<std::int64_t>(0));
       std::string child_rel = join_rel(sd->norm_rel, ename);
       meta_cache_put(child_rel, StatInfo{is_d, esize, emtime});
-      sd->entries.push_back({ename, is_d, compute_virtual_ino(child_rel)});
+      sd->entries.push_back({ename, is_d, static_cast<unsigned char>(is_d ? DT_DIR : DT_REG), compute_virtual_ino(child_rel)});
     }
   }
   DIR* handle = reinterpret_cast<DIR*>(sd);
@@ -1365,7 +1723,7 @@ struct dirent* readdir(DIR* dirp) {
       const auto& e = sd->entries[sd->index++];
       std::memset(&sd->cur, 0, sizeof(sd->cur));
       sd->cur.d_ino = static_cast<ino_t>(e.ino);
-      sd->cur.d_type = e.is_dir ? DT_DIR : DT_REG;
+      sd->cur.d_type = e.d_type;
       std::strncpy(sd->cur.d_name, e.name.c_str(), sizeof(sd->cur.d_name) - 1);
       return &sd->cur;
     }
@@ -1382,7 +1740,7 @@ struct dirent64* readdir64(DIR* dirp) {
       const auto& e = sd->entries[sd->index++];
       std::memset(&sd->cur64, 0, sizeof(sd->cur64));
       sd->cur64.d_ino = e.ino;
-      sd->cur64.d_type = e.is_dir ? DT_DIR : DT_REG;
+      sd->cur64.d_type = e.d_type;
       std::strncpy(sd->cur64.d_name, e.name.c_str(), sizeof(sd->cur64.d_name) - 1);
       return &sd->cur64;
     }
