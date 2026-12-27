@@ -97,6 +97,16 @@ bool send_json(int fd, const nlohmann::json& j) {
   return write_all(fd, wire.data(), wire.size());
 }
 
+void log_rpc(const std::string& op, const std::string& path, bool ok, int err_no,
+             const std::string& detail = {}) {
+  std::cerr << "rpc op=" << op << " path=" << path << " ok=" << (ok ? 1 : 0)
+            << " errno=" << err_no;
+  if (!detail.empty()) {
+    std::cerr << " " << detail;
+  }
+  std::cerr << "\n" << std::flush;
+}
+
 void block_nonessential_signals() {
   sigset_t mask;
   sigemptyset(&mask);
@@ -262,19 +272,26 @@ void handle_client(int client_fd, DaemonContext& ctx) {
 
   auto j = nlohmann::json::parse(req.json_control, nullptr, false);
   if (j.is_discarded() || !j.is_object()) {
+    log_rpc("invalid", "", false, EINVAL, "err=invalid_json");
     send_json(client_fd, {{"ok", false}, {"errno", EINVAL}, {"error", "invalid json"}});
     return;
   }
   std::string op = j.value("op", std::string{});
   std::string path = j.value("path", std::string{});
 
+  if (op == "open") {
+    apply_socket_timeouts(client_fd, cratebridge::vfs::kVfsOpenTimeoutMs);
+  }
+
   if (cratebridge::vfs::is_disallowed_remote_op(op)) {
+    log_rpc(op, path, false, EROFS, "err=ro_guard");
     send_json(client_fd, {{"ok", false}, {"errno", EROFS},
                           {"error", "read-only remote mount: operation disabled"}});
     return;
   }
 
   if (op == "ping") {
+    log_rpc(op, path, true, 0, "mounts=" + std::to_string(ctx.mounts.size()));
     send_json(client_fd, {{"ok", true},
                           {"profiles", ctx.mounts.size()},
                           {"vault_unlocked", ctx.vault.is_unlocked()}});
@@ -283,6 +300,7 @@ void handle_client(int client_fd, DaemonContext& ctx) {
 
   auto norm = cratebridge::normalize_relative_path(path);
   if (!norm.ok()) {
+    log_rpc(op, path, false, EINVAL, "err=" + norm.error.message);
     send_json(client_fd, {{"ok", false}, {"errno", EINVAL}, {"error", norm.error.message}});
     return;
   }
@@ -296,101 +314,130 @@ void handle_client(int client_fd, DaemonContext& ctx) {
                        {"label", m.profile.label},
                        {"profile_id", m.profile.id}});
       }
+      log_rpc(op, norm.value, true, 0, "entries=" + std::to_string(arr.size()));
       send_json(client_fd, {{"ok", true}, {"entries", arr}});
       return;
     }
     std::string rel_inside;
     DaemonMount* m = ctx.resolve_mount(norm.value, rel_inside);
     if (!m) {
+      log_rpc(op, norm.value, false, ENOENT, "err=unknown_mount");
       send_json(client_fd, {{"ok", false}, {"errno", ENOENT}, {"error", "unknown mount"}});
       return;
     }
     auto conn_err = ctx.ensure_connected(*m);
     if (!conn_err.ok()) {
+      int e = error_to_errno(conn_err);
+      log_rpc(op, norm.value, false, e, "err=" + conn_err.message);
       send_json(client_fd, {{"ok", false},
-                            {"errno", error_to_errno(conn_err)},
+                            {"errno", e},
                             {"error", conn_err.message}});
       return;
     }
     std::string remote_rel = ctx.join_subpath(m->profile, rel_inside);
     auto res = m->source->list(ctx.make_node(*m, remote_rel, true));
     if (!res.ok()) {
+      int e = error_to_errno(res.error);
+      log_rpc(op, norm.value, false, e, "err=" + res.error.message);
       send_json(client_fd, {{"ok", false},
-                            {"errno", error_to_errno(res.error)},
+                            {"errno", e},
                             {"error", res.error.message}});
       return;
     }
     for (const auto& e : res.value.entries) {
       arr.push_back({{"name", e.name},
                      {"is_dir", e.kind == cratebridge::NodeKind::Directory},
-                     {"size", e.size}});
+                     {"size", e.size},
+                     {"mtime", e.modified_unix}});
     }
+    log_rpc(op, norm.value, true, 0, "entries=" + std::to_string(arr.size()));
     send_json(client_fd, {{"ok", true}, {"entries", arr}});
     return;
   }
 
   if (op == "stat" || op == "open") {
     if (norm.value.empty()) {
-      send_json(client_fd, {{"ok", true}, {"is_dir", true}, {"size", 0}});
+      log_rpc(op, norm.value, true, 0, "is_dir=1 bytes=0");
+      send_json(client_fd, {{"ok", true}, {"is_dir", true}, {"size", 0}, {"mtime", 0}});
       return;
     }
     auto staged = ctx.cache.lookup(norm.value);
     if (staged.ok() && op == "open") {
+      log_rpc(op, norm.value, true, 0, "cached=1 staged=" + staged.value);
       send_json(client_fd, {{"ok", true}, {"staged_path", staged.value}, {"is_dir", false}});
       return;
     }
     std::string rel_inside;
     DaemonMount* m = ctx.resolve_mount(norm.value, rel_inside);
     if (!m) {
+      log_rpc(op, norm.value, false, ENOENT, "err=unknown_mount");
       send_json(client_fd, {{"ok", false}, {"errno", ENOENT}, {"error", "unknown mount"}});
       return;
     }
     if (rel_inside.empty()) {
-      send_json(client_fd, {{"ok", true}, {"is_dir", true}, {"size", 0}});
+      log_rpc(op, norm.value, true, 0, "is_dir=1 bytes=0");
+      send_json(client_fd, {{"ok", true}, {"is_dir", true}, {"size", 0}, {"mtime", 0}});
       return;
     }
     auto conn_err = ctx.ensure_connected(*m);
     if (!conn_err.ok()) {
+      int e = error_to_errno(conn_err);
+      log_rpc(op, norm.value, false, e, "err=" + conn_err.message);
       send_json(client_fd, {{"ok", false},
-                            {"errno", error_to_errno(conn_err)},
+                            {"errno", e},
                             {"error", conn_err.message}});
       return;
     }
     std::string remote_rel = ctx.join_subpath(m->profile, rel_inside);
     auto meta = m->source->stat(ctx.make_node(*m, remote_rel, false));
     if (!meta.ok()) {
+      int e = error_to_errno(meta.error);
+      log_rpc(op, norm.value, false, e, "err=" + meta.error.message);
       send_json(client_fd, {{"ok", false},
-                            {"errno", error_to_errno(meta.error)},
+                            {"errno", e},
                             {"error", meta.error.message}});
       return;
     }
     if (meta.value.node.kind == cratebridge::NodeKind::Directory) {
-      send_json(client_fd, {{"ok", true}, {"is_dir", true}, {"size", 0}});
+      log_rpc(op, norm.value, true, 0, "is_dir=1 bytes=0");
+      send_json(client_fd, {{"ok", true},
+                            {"is_dir", true},
+                            {"size", 0},
+                            {"mtime", meta.value.node.modified_unix}});
       return;
     }
     if (op == "stat") {
+      log_rpc(op, norm.value, true, 0,
+              "is_dir=0 bytes=" + std::to_string(meta.value.node.size));
       send_json(client_fd, {{"ok", true},
                             {"is_dir", false},
-                            {"size", meta.value.node.size}});
+                            {"size", meta.value.node.size},
+                            {"mtime", meta.value.node.modified_unix}});
       return;
     }
     if (staged.ok()) {
+      log_rpc(op, norm.value, true, 0, "cached=1 staged=" + staged.value);
       send_json(client_fd, {{"ok", true}, {"staged_path", staged.value}, {"is_dir", false}});
       return;
     }
     auto bytes = m->source->read_range(
         meta.value.node, 0, static_cast<std::size_t>(meta.value.node.size));
     if (!bytes.ok()) {
+      int e = error_to_errno(bytes.error);
+      log_rpc(op, norm.value, false, e, "err=" + bytes.error.message);
       send_json(client_fd, {{"ok", false},
-                            {"errno", error_to_errno(bytes.error)},
+                            {"errno", e},
                             {"error", bytes.error.message}});
       return;
     }
     auto put_res = ctx.cache.put(norm.value, bytes.value);
     if (!put_res.ok()) {
+      log_rpc(op, norm.value, false, EIO, "err=" + put_res.error.message);
       send_json(client_fd, {{"ok", false}, {"errno", EIO}, {"error", put_res.error.message}});
       return;
     }
+    log_rpc(op, norm.value, true, 0,
+            "bytes=" + std::to_string(bytes.value.size()) + " staged=" + put_res.value);
     send_json(client_fd, {{"ok", true},
                           {"staged_path", put_res.value},
                           {"is_dir", false},
@@ -401,13 +448,17 @@ void handle_client(int client_fd, DaemonContext& ctx) {
   if (op == "write_stage") {
     auto put_res = ctx.cache.put(norm.value, req.binary_data);
     if (!put_res.ok()) {
+      log_rpc(op, norm.value, false, EIO, "err=" + put_res.error.message);
       send_json(client_fd, {{"ok", false}, {"errno", EIO}, {"error", put_res.error.message}});
       return;
     }
+    log_rpc(op, norm.value, true, 0,
+            "bytes=" + std::to_string(req.binary_data.size()) + " staged=" + put_res.value);
     send_json(client_fd, {{"ok", true}, {"staged_path", put_res.value}});
     return;
   }
 
+  log_rpc(op, norm.value, false, ENOSYS, "err=unsupported_op");
   send_json(client_fd, {{"ok", false}, {"errno", ENOSYS}, {"error", "unsupported op"}});
 }
 
@@ -580,7 +631,8 @@ int main(int argc, char** argv) {
   apply_socket_timeouts(srv_fd, 500);
   std::cout << "cratebridge-daemon listening on " << sock_path
             << " mounts=" << ctx.mounts.size()
-            << " vault_unlocked=" << (ctx.vault.is_unlocked() ? "yes" : "no") << "\n";
+            << " vault_unlocked=" << (ctx.vault.is_unlocked() ? "yes" : "no")
+            << "\n" << std::flush;
 
   while (!g_stop) {
     int cfd = ::accept(srv_fd, nullptr, nullptr);

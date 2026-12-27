@@ -11,6 +11,7 @@ namespace cratebridge::vfs {
 inline constexpr const char* kDefaultVfsRoot = "/tmp/cratebridge-vfs";
 inline constexpr const char* kDefaultSocketPath = "/tmp/cratebridge-daemon.sock";
 inline constexpr int kVfsSocketTimeoutMs = 2500;
+inline constexpr int kVfsOpenTimeoutMs = 30000;
 inline constexpr std::uint32_t kMaxVfsFrameBytes = 16u * 1024u * 1024u;
 
 struct VfsFrame {
