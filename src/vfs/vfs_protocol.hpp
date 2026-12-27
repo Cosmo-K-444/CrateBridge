@@ -23,6 +23,7 @@ inline constexpr const char* kEdisksdBlockIface = "io.github.inmusicdev.edisksd.
 inline constexpr const char* kEdisksdFsIface = "io.github.inmusicdev.edisksd.Filesystem";
 inline constexpr const char* kEdisksdBusyError = "io.github.inmusicdev.edisksd.Error.Busy";
 inline constexpr const char* kSyntheticDriveObjectPath = "/io/github/inmusicdev/edisksd/dev/cratebridge";
+inline constexpr const char* kSyntheticDriveObjectPrefix = "/io/github/inmusicdev/edisksd/dev/cratebridge";
 inline constexpr const char* kSyntheticDriveLabel = "CrateBridge";
 inline constexpr const char* kSyntheticDriveUuid = "CB00-0001";
 inline constexpr const char* kSyntheticDriveFsType = "exfat";
@@ -40,10 +41,13 @@ Result<std::string> strip_vfs_prefix(const std::string& path,
                                      const std::string& vfs_root = kDefaultVfsRoot);
 bool is_disallowed_remote_op(const std::string& op);
 bool is_mpc_process_name(const std::string& cmdline_or_exe);
+bool is_synthetic_drive_object_path(const char* path);
 bool is_edisksd_get_managed_objects_call(const char* dest, const char* path,
                                          const char* iface, const char* member);
 bool is_synthetic_drive_unmount_call(const char* dest, const char* path,
                                      const char* iface, const char* member);
+bool is_same_parent_dir(const std::string& rel_a, const std::string& rel_b);
+bool is_likely_temp_filename(const std::string& rel_path);
 
 std::vector<std::uint8_t> encode_vfs_frame(const VfsFrame& frame);
 Result<VfsFrame> decode_vfs_frame(const std::vector<std::uint8_t>& wire);

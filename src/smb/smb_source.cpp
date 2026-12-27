@@ -507,6 +507,36 @@ Error SmbSource::read_to_file(const Node& node, const std::string& local_dest_pa
 #endif
 }
 
+namespace {
+
+Error map_smb_open_error(const std::string& err, bool overwrite,
+                         const std::string& label, const std::string& op) {
+  std::string upper = err;
+  std::transform(upper.begin(), upper.end(), upper.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+  if (!overwrite && (upper.find("EXISTS") != std::string::npos ||
+                     upper.find("COLLISION") != std::string::npos)) {
+    return Error::make(ErrorCode::AlreadyExists, "Remote file already exists", false, label, op);
+  }
+  if (upper.find("ACCESS_DENIED") != std::string::npos ||
+      upper.find("PERMISSION") != std::string::npos ||
+      upper.find("LOGON") != std::string::npos ||
+      upper.find("READ_ONLY") != std::string::npos ||
+      upper.find("WRITE_PROTECT") != std::string::npos) {
+    return Error::make(ErrorCode::PermissionDenied, err, false, label, op);
+  }
+  if (upper.find("NOT_FOUND") != std::string::npos ||
+      upper.find("NO_SUCH") != std::string::npos ||
+      upper.find("BAD_NETWORK") != std::string::npos ||
+      upper.find("OBJECT_PATH") != std::string::npos ||
+      upper.find("OBJECT_NAME") != std::string::npos) {
+    return Error::make(ErrorCode::NotFound, err, false, label, op);
+  }
+  return Error::make(ErrorCode::IoError, err, true, label, op);
+}
+
+}  // namespace
+
 Error SmbSource::upload_save(const Node& target_dir,
                              const std::string& file_name,
                              const std::vector<std::uint8_t>& data,
@@ -526,10 +556,7 @@ Error SmbSource::upload_save(const Node& target_dir,
   smb2fh* fh = smb2_open(ctx_, smb_path.c_str(), flags);
   if (!fh) {
     std::string err = format_errno_message(0, smb2_get_error(ctx_));
-    if (!overwrite && err.find("EXISTS") != std::string::npos) {
-      return Error::make(ErrorCode::AlreadyExists, "Remote file already exists");
-    }
-    return Error::make(ErrorCode::PermissionDenied, err, false, label_, "upload_save");
+    return map_smb_open_error(err, overwrite, label_, "upload_save");
   }
 
   std::uint64_t written = 0;
@@ -548,6 +575,82 @@ Error SmbSource::upload_save(const Node& target_dir,
     }
   }
   smb2_close(ctx_, fh);
+  return Error::success();
+}
+
+Error SmbSource::upload_from_file(const Node& target_dir,
+                                  const std::string& file_name,
+                                  const std::string& local_src_path,
+                                  bool overwrite) {
+  if (!ctx_ || auth_ != AuthState::Ready) {
+    return Error::make(ErrorCode::AuthFailed, "SMB source not connected");
+  }
+  auto name_ok = validate_single_filename(file_name);
+  if (!name_ok.ok()) return name_ok.error;
+  auto dir_norm = normalize_relative_path(target_dir.id);
+  if (!dir_norm.ok()) return dir_norm.error;
+
+  std::ifstream ifs(local_src_path, std::ios::binary);
+  if (!ifs) {
+    return Error::make(ErrorCode::IoError, "Cannot open staged file for upload");
+  }
+
+  std::string rel = dir_norm.value.empty() ? file_name : (dir_norm.value + "/" + file_name);
+  std::string smb_path = to_smb_path(rel);
+  int flags = O_WRONLY | O_CREAT | (overwrite ? O_TRUNC : O_EXCL);
+  smb2fh* fh = smb2_open(ctx_, smb_path.c_str(), flags);
+  if (!fh) {
+    std::string err = format_errno_message(0, smb2_get_error(ctx_));
+    return map_smb_open_error(err, overwrite, label_, "upload_from_file");
+  }
+
+  std::vector<std::uint8_t> buf(65536);
+  std::uint64_t offset = 0;
+  while (ifs) {
+    ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+    std::streamsize got = ifs.gcount();
+    if (got <= 0) break;
+    std::size_t sent = 0;
+    while (sent < static_cast<std::size_t>(got)) {
+      int n = smb2_pwrite(ctx_, fh, buf.data() + sent,
+                          static_cast<std::uint32_t>(got - sent),
+                          offset + sent);
+      if (n <= 0) {
+        std::string err = format_errno_message(n, smb2_get_error(ctx_));
+        smb2_close(ctx_, fh);
+        return Error::make(ErrorCode::IoError, "SMB pwrite failed: " + err, true, label_, "upload_from_file");
+      }
+      sent += static_cast<std::size_t>(n);
+    }
+    offset += static_cast<std::uint64_t>(got);
+  }
+  smb2_close(ctx_, fh);
+  return Error::success();
+}
+
+Error SmbSource::create_directory(const Node& parent_dir, const std::string& dir_name) {
+  if (!ctx_ || auth_ != AuthState::Ready) {
+    return Error::make(ErrorCode::AuthFailed, "SMB source not connected");
+  }
+  auto name_ok = validate_single_filename(dir_name);
+  if (!name_ok.ok()) return name_ok.error;
+  auto dir_norm = normalize_relative_path(parent_dir.id);
+  if (!dir_norm.ok()) return dir_norm.error;
+
+  std::string rel = dir_norm.value.empty() ? dir_name : (dir_norm.value + "/" + dir_name);
+  std::string smb_path = to_smb_path(rel);
+  int rc = smb2_mkdir(ctx_, smb_path.c_str());
+  if (rc < 0) {
+    std::string err = format_errno_message(rc, smb2_get_error(ctx_));
+    std::string upper = err;
+    std::transform(upper.begin(), upper.end(), upper.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    if (upper.find("EXISTS") != std::string::npos ||
+        upper.find("COLLISION") != std::string::npos) {
+      return Error::success();
+    }
+    return map_smb_open_error(err, false, label_, "create_directory");
+  }
   return Error::success();
 }
 

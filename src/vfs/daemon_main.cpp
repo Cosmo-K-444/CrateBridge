@@ -5,6 +5,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -348,8 +349,25 @@ void handle_client(int client_fd, DaemonContext& ctx) {
   std::string op = j.value("op", std::string{});
   std::string path = j.value("path", std::string{});
 
-  if (op == "open") {
+  if (op == "open" || op == "upload_file") {
     apply_socket_timeouts(client_fd, cratebridge::vfs::kVfsOpenTimeoutMs);
+  }
+
+  if (op == "eject") {
+    std::size_t disconnected = 0;
+    for (auto& m : ctx.mounts) {
+      if (m.source) {
+        m.source->disconnect();
+        m.source.reset();
+        ++disconnected;
+      }
+      m.connected = false;
+    }
+    ctx.meta_clear();
+    ctx.cache.clear();
+    log_rpc(op, "", true, 0, "disconnected=" + std::to_string(disconnected));
+    send_json(client_fd, {{"ok", true}, {"disconnected", disconnected}});
+    return;
   }
 
   if (cratebridge::vfs::is_disallowed_remote_op(op)) {
@@ -577,6 +595,98 @@ void handle_client(int client_fd, DaemonContext& ctx) {
     return;
   }
 
+  if (op == "mkdir") {
+    if (norm.value.empty()) {
+      send_json(client_fd, {{"ok", false}, {"errno", EEXIST}, {"error", "root exists"}});
+      return;
+    }
+    std::string rel_inside;
+    DaemonMount* m = ctx.resolve_mount(norm.value, rel_inside);
+    if (!m) {
+      log_rpc(op, norm.value, false, ENOENT, "err=unknown_mount");
+      send_json(client_fd, {{"ok", false}, {"errno", ENOENT}, {"error", "unknown mount"}});
+      return;
+    }
+    if (rel_inside.empty()) {
+      send_json(client_fd, {{"ok", true}});
+      return;
+    }
+    auto conn_err = ctx.ensure_connected(*m);
+    if (!conn_err.ok()) {
+      int e = error_to_errno(conn_err);
+      log_rpc(op, norm.value, false, e, "err=" + conn_err.message);
+      send_json(client_fd, {{"ok", false}, {"errno", e}, {"error", conn_err.message}});
+      return;
+    }
+    std::string full_rel = ctx.join_subpath(m->profile, rel_inside);
+    auto slash = full_rel.rfind('/');
+    std::string parent_rel = (slash == std::string::npos) ? "" : full_rel.substr(0, slash);
+    std::string dir_name = (slash == std::string::npos) ? full_rel : full_rel.substr(slash + 1);
+    auto mk_err = m->source->create_directory(ctx.make_node(*m, parent_rel, true), dir_name);
+    if (!mk_err.ok()) {
+      int e = error_to_errno(mk_err);
+      log_rpc(op, norm.value, false, e, "err=" + mk_err.message);
+      send_json(client_fd, {{"ok", false}, {"errno", e}, {"error", mk_err.message}});
+      return;
+    }
+    std::int64_t now_ts = static_cast<std::int64_t>(std::time(nullptr));
+    ctx.meta_put(norm.value, true, 0, now_ts);
+    log_rpc(op, norm.value, true, 0, "mkdir=1");
+    send_json(client_fd, {{"ok", true}});
+    return;
+  }
+
+  if (op == "upload_file") {
+    std::string local_path = j.value("local_path", std::string{});
+    bool overwrite = j.value("overwrite", true);
+    bool remove_local = j.value("remove_local", false);
+    if (local_path.rfind("/tmp/cratebridge-", 0) != 0 ||
+        local_path.find("..") != std::string::npos) {
+      log_rpc(op, norm.value, false, EINVAL, "err=invalid_local_path");
+      send_json(client_fd, {{"ok", false}, {"errno", EINVAL}, {"error", "invalid local staging path"}});
+      return;
+    }
+    std::string rel_inside;
+    DaemonMount* m = ctx.resolve_mount(norm.value, rel_inside);
+    if (!m || rel_inside.empty()) {
+      log_rpc(op, norm.value, false, ENOENT, "err=invalid_target");
+      send_json(client_fd, {{"ok", false}, {"errno", ENOENT}, {"error", "invalid upload target"}});
+      return;
+    }
+    auto conn_err = ctx.ensure_connected(*m);
+    if (!conn_err.ok()) {
+      int e = error_to_errno(conn_err);
+      log_rpc(op, norm.value, false, e, "err=" + conn_err.message);
+      send_json(client_fd, {{"ok", false}, {"errno", e}, {"error", conn_err.message}});
+      return;
+    }
+    std::string full_rel = ctx.join_subpath(m->profile, rel_inside);
+    auto slash = full_rel.rfind('/');
+    std::string parent_rel = (slash == std::string::npos) ? "" : full_rel.substr(0, slash);
+    std::string fname = (slash == std::string::npos) ? full_rel : full_rel.substr(slash + 1);
+    auto up_err = m->source->upload_from_file(ctx.make_node(*m, parent_rel, true),
+                                              fname, local_path, overwrite);
+    if (!up_err.ok()) {
+      int e = error_to_errno(up_err);
+      log_rpc(op, norm.value, false, e, "err=" + up_err.message);
+      send_json(client_fd, {{"ok", false}, {"errno", e}, {"error", up_err.message}});
+      return;
+    }
+    std::error_code sz_ec;
+    std::uint64_t fsz = static_cast<std::uint64_t>(fs::file_size(local_path, sz_ec));
+    if (sz_ec) fsz = 0;
+    std::int64_t now_ts = static_cast<std::int64_t>(std::time(nullptr));
+    ctx.cache.invalidate(norm.value);
+    ctx.meta_put(norm.value, false, fsz, now_ts);
+    if (remove_local) {
+      std::error_code rm_ec;
+      fs::remove(local_path, rm_ec);
+    }
+    log_rpc(op, norm.value, true, 0, "upload=1 bytes=" + std::to_string(fsz));
+    send_json(client_fd, {{"ok", true}, {"size", fsz}, {"mtime", now_ts}});
+    return;
+  }
+
   if (op == "write_stage") {
     auto put_res = ctx.cache.put(norm.value, req.binary_data);
     if (!put_res.ok()) {
@@ -673,62 +783,76 @@ int main(int argc, char** argv) {
       return 0;
     }
 
-    DaemonMount& m = ctx.mounts[0];
-    auto conn_err = ctx.ensure_connected(m);
-    if (!conn_err.ok()) {
-      std::cerr << "smoke connect [" << m.folder_name << "] FAILED: " << conn_err.message << "\n";
-      return 1;
-    }
-    std::cout << "smoke connect [" << m.folder_name << "]: ok\n";
-
-    std::string root_rel = ctx.join_subpath(m.profile, "");
-    auto res = m.source->list(ctx.make_node(m, root_rel, true));
-    if (!res.ok()) {
-      std::cerr << "smoke list [" << m.folder_name << "] FAILED: " << res.error.message << "\n";
-      return 1;
-    }
-    std::cout << "smoke list [" << m.folder_name << "]: ok entries=" << res.value.entries.size() << "\n";
-
-    const cratebridge::Node* sample = nullptr;
-    for (const auto& e : res.value.entries) {
-      if (e.kind == cratebridge::NodeKind::File && is_audio_name(e.name)) {
-        sample = &e;
-        break;
+    bool all_ok = true;
+    bool tested_sample = false;
+    for (std::size_t mi = 0; mi < ctx.mounts.size(); ++mi) {
+      DaemonMount& m = ctx.mounts[mi];
+      auto conn_err = ctx.ensure_connected(m);
+      if (!conn_err.ok()) {
+        std::cerr << "smoke connect [" << m.folder_name << "] FAILED: " << conn_err.message << "\n";
+        all_ok = false;
+        continue;
       }
-    }
-    if (!sample) {
-      for (const auto& e : res.value.entries) {
-        if (e.kind == cratebridge::NodeKind::File) {
-          sample = &e;
-          break;
+      std::cout << "smoke connect [" << m.folder_name << "]: ok\n";
+
+      std::string root_rel = ctx.join_subpath(m.profile, "");
+      auto res = m.source->list(ctx.make_node(m, root_rel, true));
+      if (!res.ok()) {
+        std::cerr << "smoke list [" << m.folder_name << "] FAILED: " << res.error.message << "\n";
+        all_ok = false;
+        continue;
+      }
+      std::cout << "smoke list [" << m.folder_name << "]: ok entries=" << res.value.entries.size() << "\n";
+
+      if (!tested_sample) {
+        const cratebridge::Node* sample = nullptr;
+        for (const auto& e : res.value.entries) {
+          if (e.kind == cratebridge::NodeKind::File && is_audio_name(e.name)) {
+            sample = &e;
+            break;
+          }
+        }
+        if (!sample) {
+          for (const auto& e : res.value.entries) {
+            if (e.kind == cratebridge::NodeKind::File) {
+              sample = &e;
+              break;
+            }
+          }
+        }
+        if (sample) {
+          tested_sample = true;
+          auto meta = m.source->stat(*sample);
+          if (!meta.ok()) {
+            std::cerr << "smoke stat [" << sample->name << "] FAILED: " << meta.error.message << "\n";
+            all_ok = false;
+            continue;
+          }
+          std::cout << "smoke stat [" << sample->name << "]: ok size=" << meta.value.node.size << "\n";
+          auto bytes = m.source->read_range(
+              meta.value.node, 0, static_cast<std::size_t>(meta.value.node.size));
+          if (!bytes.ok()) {
+            std::cerr << "smoke read [" << sample->name << "] FAILED: " << bytes.error.message << "\n";
+            all_ok = false;
+            continue;
+          }
+          std::string cache_key = m.folder_name + "/" + sample->name;
+          auto put_res = ctx.cache.put(cache_key, bytes.value);
+          if (!put_res.ok()) {
+            std::cerr << "smoke cache [" << sample->name << "] FAILED: " << put_res.error.message << "\n";
+            all_ok = false;
+            continue;
+          }
+          std::cout << "smoke open+cache [" << sample->name << "]: ok bytes="
+                    << bytes.value.size() << " staged=" << put_res.value << "\n";
         }
       }
     }
-    if (sample) {
-      auto meta = m.source->stat(*sample);
-      if (!meta.ok()) {
-        std::cerr << "smoke stat [" << sample->name << "] FAILED: " << meta.error.message << "\n";
-        return 1;
-      }
-      auto bytes = m.source->read_range(
-          meta.value.node, 0, static_cast<std::size_t>(meta.value.node.size));
-      if (!bytes.ok()) {
-        std::cerr << "smoke read [" << sample->name << "] FAILED: " << bytes.error.message << "\n";
-        return 1;
-      }
-      std::string cache_key = m.folder_name + "/" + sample->name;
-      auto put_res = ctx.cache.put(cache_key, bytes.value);
-      if (!put_res.ok()) {
-        std::cerr << "smoke cache [" << sample->name << "] FAILED: " << put_res.error.message << "\n";
-        return 1;
-      }
-      std::cout << "smoke open+cache [" << sample->name << "]: ok bytes="
-                << bytes.value.size() << " staged=" << put_res.value << "\n";
-    } else {
-      std::cout << "smoke open+cache: skipped (no top-level files in mount)\n";
+    if (!tested_sample) {
+      std::cout << "smoke open+cache: skipped (no top-level files in any mount)\n";
     }
-    std::cout << "smoke-check: PASS\n";
-    return 0;
+    std::cout << "smoke-check: " << (all_ok ? "PASS" : "FAIL") << "\n";
+    return all_ok ? 0 : 1;
   }
 
   ::unlink(sock_path.c_str());

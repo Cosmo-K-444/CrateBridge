@@ -520,27 +520,55 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(vfs::is_disallowed_remote_op("move"));
     CHECK(vfs::is_disallowed_remote_op("unlink"));
     CHECK(vfs::is_disallowed_remote_op("delete"));
+    CHECK(vfs::is_disallowed_remote_op("rmdir"));
     CHECK(!vfs::is_disallowed_remote_op("open"));
+    CHECK(!vfs::is_disallowed_remote_op("mkdir"));
+    CHECK(!vfs::is_disallowed_remote_op("upload_file"));
+    CHECK(!vfs::is_disallowed_remote_op("eject"));
     CHECK(vfs::is_mpc_process_name("/usr/bin/acvs"));
     CHECK(vfs::is_mpc_process_name("/opt/mpc/MPC"));
     CHECK(!vfs::is_mpc_process_name("/usr/bin/cratebridge"));
     CHECK(!vfs::is_mpc_process_name("/bin/sh"));
 
-    // Option A edisksd D-Bus matchers (GetManagedObjects + synthetic Unmount guard).
+    // Option A edisksd D-Bus matchers (GetManagedObjects + prefix Unmount guard).
     CHECK(vfs::is_edisksd_get_managed_objects_call(
         vfs::kEdisksdBusName, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"));
     CHECK(!vfs::is_edisksd_get_managed_objects_call(
         "org.freedesktop.UDisks2", "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"));
     CHECK(!vfs::is_edisksd_get_managed_objects_call(
         vfs::kEdisksdBusName, "/io/github/inmusicdev/edisksd", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"));
+    CHECK(vfs::is_synthetic_drive_object_path(vfs::kSyntheticDriveObjectPath));
+    CHECK(vfs::is_synthetic_drive_object_path("/io/github/inmusicdev/edisksd/dev/cratebridge_1"));
+    CHECK(vfs::is_synthetic_drive_object_path("/io/github/inmusicdev/edisksd/dev/cratebridge_12"));
+    CHECK(!vfs::is_synthetic_drive_object_path("/io/github/inmusicdev/edisksd/dev/cratebridge_foo"));
+    CHECK(!vfs::is_synthetic_drive_object_path("/io/github/inmusicdev/edisksd/dev/cratebridge2"));
+    CHECK(!vfs::is_synthetic_drive_object_path("/io/github/inmusicdev/edisksd/dev/mmcblk1p1"));
     CHECK(vfs::is_synthetic_drive_unmount_call(
         vfs::kEdisksdBusName, vfs::kSyntheticDriveObjectPath, vfs::kEdisksdFsIface, "Unmount"));
     CHECK(vfs::is_synthetic_drive_unmount_call(
+        vfs::kEdisksdBusName, "/io/github/inmusicdev/edisksd/dev/cratebridge_1", vfs::kEdisksdFsIface, "Unmount"));
+    CHECK(vfs::is_synthetic_drive_unmount_call(
+        vfs::kEdisksdBusName, "/io/github/inmusicdev/edisksd/dev/cratebridge_12", vfs::kEdisksdFsIface, "Unmount"));
+    CHECK(vfs::is_synthetic_drive_unmount_call(
         nullptr, vfs::kSyntheticDriveObjectPath, vfs::kEdisksdFsIface, "Unmount"));
+    CHECK(!vfs::is_synthetic_drive_unmount_call(
+        vfs::kEdisksdBusName, "/io/github/inmusicdev/edisksd/dev/cratebridge_foo", vfs::kEdisksdFsIface, "Unmount"));
     CHECK(!vfs::is_synthetic_drive_unmount_call(
         vfs::kEdisksdBusName, "/io/github/inmusicdev/edisksd/dev/mmcblk1p1", vfs::kEdisksdFsIface, "Unmount"));
     CHECK(!vfs::is_synthetic_drive_unmount_call(
         vfs::kEdisksdBusName, vfs::kSyntheticDriveObjectPath, vfs::kEdisksdFsIface, "Mount"));
+
+    // Save helpers (same-dir temp commit scoping).
+    CHECK(vfs::is_same_parent_dir("share/proj/.proj.xpj.tmp", "share/proj/proj.xpj"));
+    CHECK(vfs::is_same_parent_dir(".a.tmp", "a.wav"));
+    CHECK(!vfs::is_same_parent_dir("share/a/.x.tmp", "share/b/x.xpj"));
+    CHECK(!vfs::is_same_parent_dir(".x.tmp", "sub/x.xpj"));
+    CHECK(vfs::is_likely_temp_filename("share/.save.tmp"));
+    CHECK(vfs::is_likely_temp_filename("share/proj.xpj.tmp"));
+    CHECK(vfs::is_likely_temp_filename("share/proj.xpj~"));
+    CHECK(vfs::is_likely_temp_filename("share/audio.wav.part"));
+    CHECK(!vfs::is_likely_temp_filename("share/proj.xpj"));
+    CHECK(!vfs::is_likely_temp_filename("share/kick.wav"));
 
     vfs::VfsFrame f{R"({"op":"write_stage"})", {1, 2, 3, 4}};
     auto wire = vfs::encode_vfs_frame(f);
@@ -553,8 +581,19 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(sc.put("smb-1/b.bin", std::vector<std::uint8_t>(10, 0x22)).ok());
     CHECK(!sc.lookup("smb-1/a.bin").ok());  // evicted to stay within 16 bytes
     CHECK(sc.lookup("smb-1/b.bin").ok());
+    sc.invalidate("smb-1/b.bin");
+    CHECK(!sc.lookup("smb-1/b.bin").ok());
+    CHECK(sc.used_bytes() == 0);
+    // Orphaned .part.<seq> files must be swept by clear().
+    fs::path orphan_part = tmp / "stage_cache" / "stage_deadbeefdeadbeef.bin.part.1";
+    {
+      std::ofstream ofs(orphan_part, std::ios::binary);
+      ofs << "partial";
+    }
+    CHECK(fs::exists(orphan_part));
     sc.clear();
     CHECK(sc.used_bytes() == 0);
+    CHECK(!fs::exists(orphan_part));
   }
 
   WebCompanionServer web_srv(state, web_vault);

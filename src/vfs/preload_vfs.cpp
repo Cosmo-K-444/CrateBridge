@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <climits>
@@ -10,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -25,6 +27,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -61,9 +64,15 @@ using OpenatFn = int (*)(int, const char*, int, ...);
 using CloseFn = int (*)(int);
 using FopenFn = FILE* (*)(const char*, const char*);
 using FreopenFn = FILE* (*)(const char*, const char*, FILE*);
+using FcloseFn = int (*)(FILE*);
+using FsyncFn = int (*)(int);
 using AccessFn = int (*)(const char*, int);
 using FaccessatFn = int (*)(int, const char*, int, int);
 using UnlinkFn = int (*)(const char*);
+using UnlinkatFn = int (*)(int, const char*, int);
+using RmdirFn = int (*)(const char*);
+using MkdirFn = int (*)(const char*, mode_t);
+using MkdiratFn = int (*)(int, const char*, mode_t);
 using RenameFn = int (*)(const char*, const char*);
 using StatFn = int (*)(const char*, struct stat*);
 using Stat64Fn = int (*)(const char*, struct stat64*);
@@ -97,11 +106,18 @@ FopenFn real_fopen() { static auto fn = reinterpret_cast<FopenFn>(resolve_next("
 FopenFn real_fopen64() { static auto fn = reinterpret_cast<FopenFn>(resolve_next("fopen64")); return fn; }
 FreopenFn real_freopen() { static auto fn = reinterpret_cast<FreopenFn>(resolve_next("freopen")); return fn; }
 FreopenFn real_freopen64() { static auto fn = reinterpret_cast<FreopenFn>(resolve_next("freopen64")); return fn; }
+FcloseFn real_fclose() { static auto fn = reinterpret_cast<FcloseFn>(resolve_next("fclose")); return fn; }
+FsyncFn real_fsync() { static auto fn = reinterpret_cast<FsyncFn>(resolve_next("fsync")); return fn; }
+FsyncFn real_fdatasync() { static auto fn = reinterpret_cast<FsyncFn>(resolve_next("fdatasync")); return fn; }
 AccessFn real_access() { static auto fn = reinterpret_cast<AccessFn>(resolve_next("access")); return fn; }
 FaccessatFn real_faccessat() { static auto fn = reinterpret_cast<FaccessatFn>(resolve_next("faccessat")); return fn; }
 FaccessatFn real_faccessat2() { static auto fn = reinterpret_cast<FaccessatFn>(resolve_next("faccessat2")); return fn; }
 AccessFn real_eaccess() { static auto fn = reinterpret_cast<AccessFn>(resolve_next("eaccess")); return fn; }
 UnlinkFn real_unlink() { static auto fn = reinterpret_cast<UnlinkFn>(resolve_next("unlink")); return fn; }
+UnlinkatFn real_unlinkat() { static auto fn = reinterpret_cast<UnlinkatFn>(resolve_next("unlinkat")); return fn; }
+RmdirFn real_rmdir() { static auto fn = reinterpret_cast<RmdirFn>(resolve_next("rmdir")); return fn; }
+MkdirFn real_mkdir() { static auto fn = reinterpret_cast<MkdirFn>(resolve_next("mkdir")); return fn; }
+MkdiratFn real_mkdirat() { static auto fn = reinterpret_cast<MkdiratFn>(resolve_next("mkdirat")); return fn; }
 RenameFn real_rename() { static auto fn = reinterpret_cast<RenameFn>(resolve_next("rename")); return fn; }
 StatFn real_stat() { static auto fn = reinterpret_cast<StatFn>(resolve_next("stat")); return fn; }
 StatFn real_lstat() { static auto fn = reinterpret_cast<StatFn>(resolve_next("lstat")); return fn; }
@@ -157,6 +173,15 @@ const char* env_log_path() {
 bool dbus_drive_enabled() {
   static const bool enabled = []() -> bool {
     const char* env = std::getenv("CRATEBRIDGE_DBUS_DRIVE");
+    if (!env) return false;
+    return std::strcmp(env, "1") == 0 || std::strcmp(env, "true") == 0;
+  }();
+  return enabled;
+}
+
+bool allow_save_enabled() {
+  static const bool enabled = []() -> bool {
+    const char* env = std::getenv("CRATEBRIDGE_ALLOW_SAVE");
     if (!env) return false;
     return std::strcmp(env, "1") == 0 || std::strcmp(env, "true") == 0;
   }();
@@ -512,6 +537,201 @@ bool meta_cache_get(const std::string& norm_rel, bool& out_exists, StatInfo& out
   return true;
 }
 
+void meta_cache_erase(const std::string& norm_rel) {
+  std::lock_guard<std::mutex> lock(g_meta_cache_mutex);
+  g_meta_cache.erase(norm_rel);
+}
+
+void meta_cache_clear() {
+  std::lock_guard<std::mutex> lock(g_meta_cache_mutex);
+  g_meta_cache.clear();
+}
+
+void daemon_eject() {
+  meta_cache_clear();
+  nlohmann::json resp;
+  int err = 0;
+  daemon_rpc({{"op", "eject"}}, resp, err, cratebridge::vfs::kVfsSocketTimeoutMs);
+  vfs_log("eject rpc ok=" + std::string(err == 0 ? "1" : "0") + " errno=" + std::to_string(err));
+}
+
+struct WriteFdInfo {
+  std::string rel_path;
+  std::string temp_path;
+  bool is_temp_file = false;
+};
+
+struct SessionTempInfo {
+  std::string temp_path;
+  std::uint64_t size = 0;
+  std::int64_t mtime = 0;
+};
+
+std::mutex g_write_mutex;
+std::unordered_map<int, WriteFdInfo> g_write_fds;
+std::unordered_map<FILE*, WriteFdInfo> g_write_fps;
+std::unordered_map<std::string, SessionTempInfo> g_session_temps;
+std::atomic<std::uint64_t> g_write_seq{0};
+
+bool lookup_session_temp_path(const std::string& rel_path, std::string& out_temp_path) {
+  std::lock_guard<std::mutex> lock(g_write_mutex);
+  auto it = g_session_temps.find(rel_path);
+  if (it == g_session_temps.end()) return false;
+  out_temp_path = it->second.temp_path;
+  return true;
+}
+
+bool lookup_session_temp_stat(const std::string& rel_path, StatInfo& out_info) {
+  std::string temp_path;
+  if (!lookup_session_temp_path(rel_path, temp_path)) return false;
+  StatFn rs = real_stat();
+  if (!rs) return false;
+  struct stat st{};
+  if (rs(temp_path.c_str(), &st) != 0) return false;
+  out_info.is_dir = false;
+  out_info.size = static_cast<std::uint64_t>(st.st_size);
+  out_info.mtime = static_cast<std::int64_t>(st.st_mtime);
+  return true;
+}
+
+void record_session_temp(const std::string& rel_path, const std::string& temp_path) {
+  std::uint64_t sz = 0;
+  std::int64_t mt = static_cast<std::int64_t>(std::time(nullptr));
+  if (StatFn rs = real_stat()) {
+    struct stat st{};
+    if (rs(temp_path.c_str(), &st) == 0) {
+      sz = static_cast<std::uint64_t>(st.st_size);
+      mt = static_cast<std::int64_t>(st.st_mtime);
+    }
+  }
+  std::lock_guard<std::mutex> lock(g_write_mutex);
+  g_session_temps[rel_path] = SessionTempInfo{temp_path, sz, mt};
+}
+
+bool daemon_upload_file(const std::string& rel_path, const std::string& local_path,
+                        bool overwrite, bool remove_local, int& out_errno) {
+  nlohmann::json resp;
+  if (!daemon_rpc({{"op", "upload_file"},
+                   {"path", rel_path},
+                   {"local_path", local_path},
+                   {"overwrite", overwrite},
+                   {"remove_local", remove_local}},
+                  resp, out_errno, cratebridge::vfs::kVfsOpenTimeoutMs)) {
+    return false;
+  }
+  std::uint64_t fsz = resp.value("size", static_cast<std::uint64_t>(0));
+  std::int64_t mt = resp.value("mtime", static_cast<std::int64_t>(std::time(nullptr)));
+  meta_cache_put(rel_path, StatInfo{false, fsz, mt});
+  return true;
+}
+
+std::string make_local_write_temp_path() {
+  std::uint64_t seq = ++g_write_seq;
+  return "/tmp/cratebridge-write-" + std::to_string(static_cast<long>(::getpid())) +
+         "-" + std::to_string(seq) + ".tmp";
+}
+
+bool copy_file_fd(int src_fd, int dst_fd) {
+  unsigned char buf[65536];
+  while (true) {
+    ssize_t r = ::read(src_fd, buf, sizeof(buf));
+    if (r == 0) return true;
+    if (r < 0) return false;
+    ssize_t off = 0;
+    while (off < r) {
+      ssize_t w = ::write(dst_fd, buf + off, static_cast<std::size_t>(r - off));
+      if (w <= 0) return false;
+      off += w;
+    }
+  }
+}
+
+bool cached_stat(const std::string& rel_path, StatInfo& out_info, int& out_errno);
+bool daemon_open_staged(const std::string& rel_path, std::string& out_staged,
+                        bool& out_is_dir, int& out_errno);
+
+int create_local_write_file(const std::string& rel_path, bool need_seed, bool exclusive_create,
+                            std::string& out_temp_path, int& out_errno) {
+  OpenFn ro = real_open();
+  CloseFn rc = real_close();
+  UnlinkFn ru = real_unlink();
+  if (!ro) { out_errno = EIO; return -1; }
+
+  if (exclusive_create) {
+    StatInfo existing_info;
+    int st_err = 0;
+    if (cached_stat(rel_path, existing_info, st_err)) {
+      out_errno = EEXIST;
+      return -1;
+    }
+  }
+
+  std::string temp_path = make_local_write_temp_path();
+  int dst_fd = ro(temp_path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+  if (dst_fd < 0) {
+    out_errno = errno;
+    return -1;
+  }
+
+  if (need_seed) {
+    std::string seed_path;
+    if (!lookup_session_temp_path(rel_path, seed_path)) {
+      bool is_dir = false;
+      int st_err = 0;
+      if (daemon_open_staged(rel_path, seed_path, is_dir, st_err)) {
+        if (is_dir) {
+          if (rc) rc(dst_fd); else ::close(dst_fd);
+          if (ru) ru(temp_path.c_str()); else ::unlink(temp_path.c_str());
+          out_errno = EISDIR;
+          return -1;
+        }
+      } else if (st_err != ENOENT) {
+        if (rc) rc(dst_fd); else ::close(dst_fd);
+        if (ru) ru(temp_path.c_str()); else ::unlink(temp_path.c_str());
+        out_errno = st_err;
+        return -1;
+      } else {
+        seed_path.clear();
+      }
+    }
+    if (!seed_path.empty()) {
+      int src_fd = ro(seed_path.c_str(), O_RDONLY | O_CLOEXEC);
+      if (src_fd >= 0) {
+        bool ok = copy_file_fd(src_fd, dst_fd);
+        if (rc) rc(src_fd); else ::close(src_fd);
+        if (!ok) {
+          if (rc) rc(dst_fd); else ::close(dst_fd);
+          if (ru) ru(temp_path.c_str()); else ::unlink(temp_path.c_str());
+          out_errno = EIO;
+          return -1;
+        }
+        ::lseek(dst_fd, 0, SEEK_SET);
+      }
+    }
+  }
+
+  out_temp_path = std::move(temp_path);
+  return dst_fd;
+}
+
+void finish_write_entry(const WriteFdInfo& info, int& out_err) {
+  out_err = 0;
+  if (info.is_temp_file) {
+    record_session_temp(info.rel_path, info.temp_path);
+    vfs_log("write_temp_ready path=" + info.rel_path + " temp=" + info.temp_path);
+    return;
+  }
+  int err = EIO;
+  if (!daemon_upload_file(info.rel_path, info.temp_path, true, true, err)) {
+    out_err = err;
+    UnlinkFn ru = real_unlink();
+    if (ru) ru(info.temp_path.c_str()); else ::unlink(info.temp_path.c_str());
+    vfs_log("write_upload_failed path=" + info.rel_path + " errno=" + std::to_string(err));
+  } else {
+    vfs_log("write_upload_ok path=" + info.rel_path);
+  }
+}
+
 bool daemon_open_staged(const std::string& rel_path, std::string& out_staged,
                         bool& out_is_dir, int& out_errno) {
   nlohmann::json resp;
@@ -547,6 +767,9 @@ bool daemon_stat(const std::string& rel_path, StatInfo& out_info, int& out_errno
 }
 
 bool cached_stat(const std::string& rel_path, StatInfo& out_info, int& out_errno) {
+  if (lookup_session_temp_stat(rel_path, out_info)) {
+    return true;
+  }
   bool exists = false;
   if (meta_cache_get(rel_path, exists, out_info)) {
     if (exists) return true;
@@ -566,10 +789,12 @@ time_t resolve_timestamp(std::int64_t mtime_sec) {
 }
 
 void fill_stat_buf(struct stat* st, const std::string& norm_rel, const StatInfo& info) {
+  const bool rw = allow_save_enabled();
   std::memset(st, 0, sizeof(*st));
   st->st_dev = kSyntheticDev;
   st->st_ino = static_cast<ino_t>(compute_virtual_ino(norm_rel));
-  st->st_mode = info.is_dir ? (S_IFDIR | 0555) : (S_IFREG | 0444);
+  st->st_mode = info.is_dir ? (S_IFDIR | (rw ? 0755 : 0555))
+                            : (S_IFREG | (rw ? 0644 : 0444));
   st->st_nlink = info.is_dir ? 2 : 1;
   st->st_size = static_cast<off_t>(info.size);
   st->st_blksize = 4096;
@@ -581,10 +806,12 @@ void fill_stat_buf(struct stat* st, const std::string& norm_rel, const StatInfo&
 }
 
 void fill_stat64_buf(struct stat64* st, const std::string& norm_rel, const StatInfo& info) {
+  const bool rw = allow_save_enabled();
   std::memset(st, 0, sizeof(*st));
   st->st_dev = kSyntheticDev;
   st->st_ino = compute_virtual_ino(norm_rel);
-  st->st_mode = info.is_dir ? (S_IFDIR | 0555) : (S_IFREG | 0444);
+  st->st_mode = info.is_dir ? (S_IFDIR | (rw ? 0755 : 0555))
+                            : (S_IFREG | (rw ? 0644 : 0444));
   st->st_nlink = info.is_dir ? 2 : 1;
   st->st_size = static_cast<off64_t>(info.size);
   st->st_blksize = 4096;
@@ -597,13 +824,16 @@ void fill_stat64_buf(struct stat64* st, const std::string& norm_rel, const StatI
 
 #if defined(STATX_BASIC_STATS) && defined(SYS_statx)
 void fill_statx_buf(struct statx* stx, const std::string& norm_rel, const StatInfo& info) {
+  const bool rw = allow_save_enabled();
   std::memset(stx, 0, sizeof(*stx));
   stx->stx_mask = STATX_TYPE | STATX_MODE | STATX_NLINK | STATX_INO | STATX_SIZE |
                   STATX_BLOCKS | STATX_ATIME | STATX_MTIME | STATX_CTIME;
   stx->stx_blksize = 4096;
   stx->stx_nlink = info.is_dir ? 2 : 1;
   stx->stx_ino = static_cast<std::uint64_t>(compute_virtual_ino(norm_rel));
-  stx->stx_mode = static_cast<std::uint16_t>(info.is_dir ? (S_IFDIR | 0555) : (S_IFREG | 0444));
+  stx->stx_mode = static_cast<std::uint16_t>(
+      info.is_dir ? (S_IFDIR | (rw ? 0755 : 0555))
+                  : (S_IFREG | (rw ? 0644 : 0444)));
   stx->stx_size = info.size;
   stx->stx_blocks = (info.size + 511) / 512;
   stx->stx_dev_major = static_cast<std::uint32_t>((kSyntheticDev >> 16) & 0xFFFFu);
@@ -644,7 +874,7 @@ int check_access_virtual(const std::string& full_path, int mode, const char* hoo
     vfs_log(std::string("hook=") + hook_name + " path=" + full_path + " mode=0 rc=0 errno=0");
     return 0;
   }
-  if ((mode & W_OK) != 0 || ((mode & X_OK) != 0 && !info.is_dir)) {
+  if (((mode & W_OK) != 0 && !allow_save_enabled()) || ((mode & X_OK) != 0 && !info.is_dir)) {
     vfs_log(std::string("hook=") + hook_name + " path=" + full_path +
             " mode=" + std::to_string(mode) + " rc=-1 errno=13");
     errno = EACCES;
@@ -657,16 +887,51 @@ int check_access_virtual(const std::string& full_path, int mode, const char* hoo
 
 int open_virtual_path(const std::string& full_path, int flags, mode_t mode,
                       const char* hook_name, bool use_open64) {
-  if (is_write_open_flags(flags)) {
-    vfs_log(std::string("hook=") + hook_name + " path=" + full_path + " rc=-1 errno=30(EROFS)");
-    errno = EROFS;
-    return -1;
-  }
   auto rel = cratebridge::vfs::strip_vfs_prefix(full_path, vfs_root());
   if (!rel.ok()) {
     vfs_log(std::string("hook=") + hook_name + " path=" + full_path + " rc=-1 errno=22");
     errno = EINVAL;
     return -1;
+  }
+  if (is_write_open_flags(flags)) {
+    if (!allow_save_enabled()) {
+      vfs_log(std::string("hook=") + hook_name + " path=" + full_path + " rc=-1 errno=30(EROFS)");
+      errno = EROFS;
+      return -1;
+    }
+    const bool need_seed = ((flags & O_TRUNC) == 0);
+    const bool excl = ((flags & O_CREAT) != 0 && (flags & O_EXCL) != 0);
+    std::string temp_path;
+    int err = EIO;
+    int fd = create_local_write_file(rel.value, need_seed, excl, temp_path, err);
+    if (fd < 0) {
+      vfs_log(std::string("hook=") + hook_name + " write_open path=" + full_path +
+              " rc=-1 errno=" + std::to_string(err));
+      errno = err;
+      return -1;
+    }
+    if (flags & O_APPEND) {
+      ::lseek(fd, 0, SEEK_END);
+    }
+    const bool is_temp = cratebridge::vfs::is_likely_temp_filename(rel.value);
+    {
+      std::lock_guard<std::mutex> lock(g_write_mutex);
+      g_write_fds[fd] = WriteFdInfo{rel.value, temp_path, is_temp};
+    }
+    vfs_log(std::string("hook=") + hook_name + " write_open path=" + full_path +
+            " temp=" + temp_path + " is_temp=" + (is_temp ? "1" : "0") +
+            " fd=" + std::to_string(fd));
+    return fd;
+  }
+  OpenFn ro = use_open64 ? real_open64() : real_open();
+  if (!ro) ro = real_open();
+  if (!ro) { errno = EIO; return -1; }
+  std::string local_temp;
+  if (lookup_session_temp_path(rel.value, local_temp)) {
+    int fd = ro(local_temp.c_str(), flags);
+    vfs_log(std::string("hook=") + hook_name + " path=" + full_path + " session_temp=" + local_temp +
+            " rc=" + std::to_string(fd));
+    return fd;
   }
   std::string staged;
   bool is_dir = false;
@@ -676,9 +941,6 @@ int open_virtual_path(const std::string& full_path, int flags, mode_t mode,
     errno = err;
     return -1;
   }
-  OpenFn ro = use_open64 ? real_open64() : real_open();
-  if (!ro) ro = real_open();
-  if (!ro) { errno = EIO; return -1; }
   if (is_dir) {
     int dir_flags = O_RDONLY | ((flags & O_CLOEXEC) ? O_CLOEXEC : 0);
     int fd = ro("/dev/null", dir_flags);
@@ -939,8 +1201,63 @@ bool dbus_append_prop_variant_aay(LibDbusApi& a, DbusIterBuf* props_arr,
   return ok;
 }
 
-bool dbus_append_synthetic_object(LibDbusApi& a, DbusIterBuf* root_arr) {
-  const char* obj_path = cratebridge::vfs::kSyntheticDriveObjectPath;
+struct MountDescriptor {
+  std::string obj_path;
+  std::string sys_path;
+  std::string dev_node;
+  std::string label;
+  std::string uuid;
+  std::string mountpoint;
+};
+
+std::string format_synthetic_uuid(std::size_t index) {
+  char buf[32]{};
+  std::snprintf(buf, sizeof(buf), "CB00-%04X", static_cast<unsigned>(index & 0xFFFFu));
+  return buf;
+}
+
+std::vector<MountDescriptor> query_daemon_mounts() {
+  std::vector<MountDescriptor> out;
+  nlohmann::json resp;
+  int err = 0;
+  if (daemon_rpc({{"op", "list"}, {"path", ""}}, resp, err, 1500) &&
+      resp.contains("entries") && resp["entries"].is_array()) {
+    std::string root = normalized_vfs_root();
+    std::size_t index = 0;
+    for (const auto& item : resp["entries"]) {
+      if (!item.is_object()) continue;
+      std::string folder = item.value("name", std::string{});
+      if (folder.empty()) continue;
+      ++index;
+      std::string label = item.value("label", std::string{});
+      if (label.empty()) label = folder;
+      std::string idx_str = std::to_string(index);
+      MountDescriptor md;
+      md.obj_path = std::string(cratebridge::vfs::kSyntheticDriveObjectPrefix) + "_" + idx_str;
+      md.sys_path = std::string(cratebridge::vfs::kSyntheticDriveSysPath) + "_" + idx_str;
+      md.dev_node = std::string(cratebridge::vfs::kSyntheticDriveDevNode) + "_" + idx_str;
+      md.label = label;
+      md.uuid = format_synthetic_uuid(index);
+      md.mountpoint = join_rel(root, folder);
+      out.push_back(std::move(md));
+    }
+  }
+  if (out.empty()) {
+    MountDescriptor fallback;
+    fallback.obj_path = cratebridge::vfs::kSyntheticDriveObjectPath;
+    fallback.sys_path = cratebridge::vfs::kSyntheticDriveSysPath;
+    fallback.dev_node = cratebridge::vfs::kSyntheticDriveDevNode;
+    fallback.label = cratebridge::vfs::kSyntheticDriveLabel;
+    fallback.uuid = cratebridge::vfs::kSyntheticDriveUuid;
+    fallback.mountpoint = normalized_vfs_root();
+    out.push_back(std::move(fallback));
+  }
+  return out;
+}
+
+bool dbus_append_synthetic_object(LibDbusApi& a, DbusIterBuf* root_arr,
+                                  const MountDescriptor& md) {
+  const char* obj_path = md.obj_path.c_str();
   DbusIterBuf obj_ent{}, ifaces_arr{};
   if (!a.iter_open_container(root_arr, 'e', nullptr, &obj_ent)) return false;
   if (!a.iter_append_basic(&obj_ent, 'o', &obj_path)) {
@@ -974,14 +1291,13 @@ bool dbus_append_synthetic_object(LibDbusApi& a, DbusIterBuf* root_arr) {
         !a.iter_open_container(&ie, 'a', "{sv}", &props)) {
       return false;
     }
-    bool ok = dbus_append_prop_variant_ay(a, &props, "SysPath",
-                                          cratebridge::vfs::kSyntheticDriveSysPath) &&
-              dbus_append_prop_variant_ay(a, &props, "Device",
-                                          cratebridge::vfs::kSyntheticDriveDevNode) &&
+    const std::uint32_t ro_flag = allow_save_enabled() ? 0 : 1;
+    bool ok = dbus_append_prop_variant_ay(a, &props, "SysPath", md.sys_path) &&
+              dbus_append_prop_variant_ay(a, &props, "Device", md.dev_node) &&
               dbus_append_prop_variant_aay(a, &props, "DeviceLinks", {}) &&
               dbus_append_prop_variant_u64(a, &props, "DeviceNumber", 0) &&
               dbus_append_prop_variant_bool(a, &props, "HintIgnore", 0) &&
-              dbus_append_prop_variant_bool(a, &props, "ReadOnly", 1) &&
+              dbus_append_prop_variant_bool(a, &props, "ReadOnly", ro_flag) &&
               dbus_append_prop_variant_bool(a, &props, "Removable", 1) &&
               dbus_append_prop_variant_u64(a, &props, "Size", 107374182400ULL) &&
               dbus_append_prop_variant_string(a, &props, "ConnectionBus", "usb");
@@ -999,14 +1315,11 @@ bool dbus_append_synthetic_object(LibDbusApi& a, DbusIterBuf* root_arr) {
         !a.iter_open_container(&ie, 'a', "{sv}", &props)) {
       return false;
     }
-    std::string mp = normalized_vfs_root();
     bool ok = dbus_append_prop_variant_string(a, &props, "Type",
                                               cratebridge::vfs::kSyntheticDriveFsType) &&
-              dbus_append_prop_variant_string(a, &props, "Label",
-                                              cratebridge::vfs::kSyntheticDriveLabel) &&
-              dbus_append_prop_variant_string(a, &props, "UUID",
-                                              cratebridge::vfs::kSyntheticDriveUuid) &&
-              dbus_append_prop_variant_aay(a, &props, "Mountpoints", {mp});
+              dbus_append_prop_variant_string(a, &props, "Label", md.label.c_str()) &&
+              dbus_append_prop_variant_string(a, &props, "UUID", md.uuid.c_str()) &&
+              dbus_append_prop_variant_aay(a, &props, "Mountpoints", {md.mountpoint});
     if (!a.iter_close_container(&ie, &props)) ok = false;
     if (!a.iter_close_container(&ifaces_arr, &ie)) ok = false;
     if (!ok) return false;
@@ -1054,7 +1367,7 @@ void* dbus_rewrite_managed_objects_reply(void* req_msg, void* orig_reply) {
     return orig_reply;
   }
 
-  bool already_present = false;
+  std::unordered_set<std::string> existing_paths;
   a.iter_recurse(&in_root, &in_arr);
   while (a.iter_get_arg_type(&in_arr) != 0) {
     if (a.iter_get_arg_type(&in_arr) == 'e') {
@@ -1063,9 +1376,7 @@ void* dbus_rewrite_managed_objects_reply(void* req_msg, void* orig_reply) {
       if (a.iter_get_arg_type(&entry_peek) == 'o') {
         const char* p = nullptr;
         a.iter_get_basic(&entry_peek, &p);
-        if (p && std::strcmp(p, cratebridge::vfs::kSyntheticDriveObjectPath) == 0) {
-          already_present = true;
-        }
+        if (p) existing_paths.emplace(p);
       }
     }
     if (!dbus_copy_value(a, &in_arr, &out_arr)) {
@@ -1076,10 +1387,14 @@ void* dbus_rewrite_managed_objects_reply(void* req_msg, void* orig_reply) {
     a.iter_next(&in_arr);
   }
 
-  if (!already_present && !dbus_append_synthetic_object(a, &out_arr)) {
-    a.iter_close_container(&out_root, &out_arr);
-    a.msg_unref(out_msg);
-    return orig_reply;
+  auto mounts = query_daemon_mounts();
+  for (const auto& md : mounts) {
+    if (existing_paths.count(md.obj_path) > 0) continue;
+    if (!dbus_append_synthetic_object(a, &out_arr, md)) {
+      a.iter_close_container(&out_root, &out_arr);
+      a.msg_unref(out_msg);
+      return orig_reply;
+    }
   }
   if (!a.iter_close_container(&out_root, &out_arr)) {
     a.msg_unref(out_msg);
@@ -1203,9 +1518,9 @@ bool sdbus_append_prop_aay(SdBusApi& a, void* m, const char* k,
          a.msg_close_container(m) >= 0;
 }
 
-bool sdbus_append_synthetic_object(SdBusApi& a, void* dst) {
+bool sdbus_append_synthetic_object(SdBusApi& a, void* dst, const MountDescriptor& md) {
   if (a.msg_open_container(dst, 'e', "oa{sa{sv}}") < 0 ||
-      a.msg_append_basic(dst, 'o', cratebridge::vfs::kSyntheticDriveObjectPath) < 0 ||
+      a.msg_append_basic(dst, 'o', md.obj_path.c_str()) < 0 ||
       a.msg_open_container(dst, 'a', "{sa{sv}}") < 0) {
     return false;
   }
@@ -1218,15 +1533,16 @@ bool sdbus_append_synthetic_object(SdBusApi& a, void* dst) {
     return false;
   }
   // Block
+  const int ro_flag = allow_save_enabled() ? 0 : 1;
   if (a.msg_open_container(dst, 'e', "sa{sv}") < 0 ||
       a.msg_append_basic(dst, 's', cratebridge::vfs::kEdisksdBlockIface) < 0 ||
       a.msg_open_container(dst, 'a', "{sv}") < 0 ||
-      !sdbus_append_prop_ay(a, dst, "SysPath", cratebridge::vfs::kSyntheticDriveSysPath) ||
-      !sdbus_append_prop_ay(a, dst, "Device", cratebridge::vfs::kSyntheticDriveDevNode) ||
+      !sdbus_append_prop_ay(a, dst, "SysPath", md.sys_path) ||
+      !sdbus_append_prop_ay(a, dst, "Device", md.dev_node) ||
       !sdbus_append_prop_aay(a, dst, "DeviceLinks", {}) ||
       !sdbus_append_prop_t(a, dst, "DeviceNumber", 0) ||
       !sdbus_append_prop_b(a, dst, "HintIgnore", 0) ||
-      !sdbus_append_prop_b(a, dst, "ReadOnly", 1) ||
+      !sdbus_append_prop_b(a, dst, "ReadOnly", ro_flag) ||
       !sdbus_append_prop_b(a, dst, "Removable", 1) ||
       !sdbus_append_prop_t(a, dst, "Size", 107374182400ULL) ||
       !sdbus_append_prop_s(a, dst, "ConnectionBus", "usb") ||
@@ -1235,14 +1551,13 @@ bool sdbus_append_synthetic_object(SdBusApi& a, void* dst) {
     return false;
   }
   // Filesystem
-  std::string mp = normalized_vfs_root();
   if (a.msg_open_container(dst, 'e', "sa{sv}") < 0 ||
       a.msg_append_basic(dst, 's', cratebridge::vfs::kEdisksdFsIface) < 0 ||
       a.msg_open_container(dst, 'a', "{sv}") < 0 ||
       !sdbus_append_prop_s(a, dst, "Type", cratebridge::vfs::kSyntheticDriveFsType) ||
-      !sdbus_append_prop_s(a, dst, "Label", cratebridge::vfs::kSyntheticDriveLabel) ||
-      !sdbus_append_prop_s(a, dst, "UUID", cratebridge::vfs::kSyntheticDriveUuid) ||
-      !sdbus_append_prop_aay(a, dst, "Mountpoints", {mp}) ||
+      !sdbus_append_prop_s(a, dst, "Label", md.label.c_str()) ||
+      !sdbus_append_prop_s(a, dst, "UUID", md.uuid.c_str()) ||
+      !sdbus_append_prop_aay(a, dst, "Mountpoints", {md.mountpoint}) ||
       a.msg_close_container(dst) < 0 ||
       a.msg_close_container(dst) < 0) {
     return false;
@@ -1274,8 +1589,14 @@ bool sdbus_rewrite_managed_objects_reply(void* req_msg, void** reply_io) {
     }
   }
   a.msg_exit_container(orig);
-  if (!sdbus_append_synthetic_object(a, dst) ||
-      a.msg_close_container(dst) < 0 ||
+  auto mounts = query_daemon_mounts();
+  for (const auto& md : mounts) {
+    if (!sdbus_append_synthetic_object(a, dst, md)) {
+      a.msg_unref(dst);
+      return false;
+    }
+  }
+  if (a.msg_close_container(dst) < 0 ||
       a.msg_seal(dst, 1, 0) < 0 ||
       a.msg_rewind(dst, 1) < 0) {
     a.msg_unref(dst);
@@ -1322,8 +1643,116 @@ int close(int fd) {
   if (!rc) { errno = EIO; return -1; }
   if (!g_in_hook && fd >= 0) {
     unregister_dirfd(fd);
+    WriteFdInfo winfo;
+    bool is_write = false;
+    {
+      std::lock_guard<std::mutex> lock(g_write_mutex);
+      auto it = g_write_fds.find(fd);
+      if (it != g_write_fds.end()) {
+        winfo = std::move(it->second);
+        g_write_fds.erase(it);
+        is_write = true;
+      }
+    }
+    if (is_write) {
+      HookGuard guard;
+      int crc = rc(fd);
+      int uerr = 0;
+      finish_write_entry(winfo, uerr);
+      if (uerr != 0) {
+        errno = uerr;
+        return -1;
+      }
+      return crc;
+    }
   }
   return rc(fd);
+}
+
+int fclose(FILE* stream) {
+  FcloseFn rfc = real_fclose();
+  if (!rfc) { errno = EIO; return EOF; }
+  if (!g_in_hook && stream) {
+    WriteFdInfo winfo;
+    bool is_write = false;
+    {
+      std::lock_guard<std::mutex> lock(g_write_mutex);
+      auto it = g_write_fps.find(stream);
+      if (it != g_write_fps.end()) {
+        winfo = std::move(it->second);
+        g_write_fps.erase(it);
+        is_write = true;
+      }
+    }
+    if (is_write) {
+      HookGuard guard;
+      std::fflush(stream);
+      int crc = rfc(stream);
+      int uerr = 0;
+      finish_write_entry(winfo, uerr);
+      if (uerr != 0) {
+        errno = uerr;
+        return EOF;
+      }
+      return crc;
+    }
+  }
+  return rfc(stream);
+}
+
+int fsync(int fd) {
+  FsyncFn rfs = real_fsync();
+  if (!rfs) { errno = EIO; return -1; }
+  int rc = rfs(fd);
+  if (rc == 0 && !g_in_hook && fd >= 0) {
+    WriteFdInfo winfo;
+    bool is_write = false;
+    {
+      std::lock_guard<std::mutex> lock(g_write_mutex);
+      auto it = g_write_fds.find(fd);
+      if (it != g_write_fds.end()) {
+        winfo = it->second;
+        is_write = true;
+      }
+    }
+    if (is_write && !winfo.is_temp_file) {
+      HookGuard guard;
+      int uerr = EIO;
+      if (!daemon_upload_file(winfo.rel_path, winfo.temp_path, true, false, uerr)) {
+        errno = uerr;
+        return -1;
+      }
+    }
+  }
+  return rc;
+}
+
+int fdatasync(int fd) {
+  FsyncFn rfs = real_fdatasync();
+  if (!rfs) rfs = real_fsync();
+  if (!rfs) { errno = EIO; return -1; }
+  int rc = rfs(fd);
+  if (rc == 0 && !g_in_hook && fd >= 0) {
+    WriteFdInfo winfo;
+    bool is_write = false;
+    {
+      std::lock_guard<std::mutex> lock(g_write_mutex);
+      auto it = g_write_fds.find(fd);
+      if (it != g_write_fds.end()) {
+        winfo = it->second;
+        is_write = true;
+      }
+    }
+    if (is_write && !winfo.is_temp_file) {
+      HookGuard guard;
+      int uerr = EIO;
+      if (!daemon_upload_file(winfo.rel_path, winfo.temp_path, true, false, uerr)) {
+        errno = uerr;
+        return -1;
+      }
+    }
+  }
+  return rc;
 }
 
 int open(const char* pathname, int flags, ...) {
@@ -1400,13 +1829,42 @@ FILE* fopen(const char* pathname, const char* mode) {
     return rf(pathname, mode);
   }
   HookGuard guard;
-  if (is_write_stdio_mode(mode)) {
-    vfs_log(std::string("hook=fopen path=") + pathname + " mode=" + (mode ? mode : "") + " rc=null errno=30(EROFS)");
-    errno = EROFS;
-    return nullptr;
-  }
   auto rel = cratebridge::vfs::strip_vfs_prefix(pathname, vfs_root());
   if (!rel.ok()) { errno = EINVAL; return nullptr; }
+  if (is_write_stdio_mode(mode)) {
+    if (!allow_save_enabled()) {
+      vfs_log(std::string("hook=fopen path=") + pathname + " mode=" + (mode ? mode : "") + " rc=null errno=30(EROFS)");
+      errno = EROFS;
+      return nullptr;
+    }
+    const bool need_seed = (mode && (std::strchr(mode, 'w') == nullptr));
+    const bool excl = (mode && std::strchr(mode, 'x') != nullptr);
+    std::string temp_path;
+    int err = EIO;
+    int fd = create_local_write_file(rel.value, need_seed, excl, temp_path, err);
+    if (fd < 0) {
+      errno = err;
+      return nullptr;
+    }
+    if (CloseFn rcls = real_close()) rcls(fd); else ::close(fd);
+    FILE* fp = rf(temp_path.c_str(), mode);
+    if (!fp) {
+      if (UnlinkFn ru = real_unlink()) ru(temp_path.c_str()); else ::unlink(temp_path.c_str());
+      return nullptr;
+    }
+    bool is_temp = cratebridge::vfs::is_likely_temp_filename(rel.value);
+    {
+      std::lock_guard<std::mutex> lock(g_write_mutex);
+      g_write_fps[fp] = WriteFdInfo{rel.value, temp_path, is_temp};
+    }
+    vfs_log(std::string("hook=fopen write_open path=") + pathname + " temp=" + temp_path +
+            " is_temp=" + (is_temp ? "1" : "0"));
+    return fp;
+  }
+  std::string local_temp;
+  if (lookup_session_temp_path(rel.value, local_temp)) {
+    return rf(local_temp.c_str(), mode);
+  }
   std::string staged;
   bool is_dir = false;
   int err = EIO;
@@ -1433,13 +1891,42 @@ FILE* fopen64(const char* pathname, const char* mode) {
     return rf(pathname, mode);
   }
   HookGuard guard;
-  if (is_write_stdio_mode(mode)) {
-    vfs_log(std::string("hook=fopen64 path=") + pathname + " mode=" + (mode ? mode : "") + " rc=null errno=30(EROFS)");
-    errno = EROFS;
-    return nullptr;
-  }
   auto rel = cratebridge::vfs::strip_vfs_prefix(pathname, vfs_root());
   if (!rel.ok()) { errno = EINVAL; return nullptr; }
+  if (is_write_stdio_mode(mode)) {
+    if (!allow_save_enabled()) {
+      vfs_log(std::string("hook=fopen64 path=") + pathname + " mode=" + (mode ? mode : "") + " rc=null errno=30(EROFS)");
+      errno = EROFS;
+      return nullptr;
+    }
+    const bool need_seed = (mode && (std::strchr(mode, 'w') == nullptr));
+    const bool excl = (mode && std::strchr(mode, 'x') != nullptr);
+    std::string temp_path;
+    int err = EIO;
+    int fd = create_local_write_file(rel.value, need_seed, excl, temp_path, err);
+    if (fd < 0) {
+      errno = err;
+      return nullptr;
+    }
+    if (CloseFn rcls = real_close()) rcls(fd); else ::close(fd);
+    FILE* fp = rf(temp_path.c_str(), mode);
+    if (!fp) {
+      if (UnlinkFn ru = real_unlink()) ru(temp_path.c_str()); else ::unlink(temp_path.c_str());
+      return nullptr;
+    }
+    bool is_temp = cratebridge::vfs::is_likely_temp_filename(rel.value);
+    {
+      std::lock_guard<std::mutex> lock(g_write_mutex);
+      g_write_fps[fp] = WriteFdInfo{rel.value, temp_path, is_temp};
+    }
+    vfs_log(std::string("hook=fopen64 write_open path=") + pathname + " temp=" + temp_path +
+            " is_temp=" + (is_temp ? "1" : "0"));
+    return fp;
+  }
+  std::string local_temp;
+  if (lookup_session_temp_path(rel.value, local_temp)) {
+    return rf(local_temp.c_str(), mode);
+  }
   std::string staged;
   bool is_dir = false;
   int err = EIO;
@@ -1465,13 +1952,44 @@ FILE* freopen(const char* pathname, const char* mode, FILE* stream) {
     return rf(pathname, mode, stream);
   }
   HookGuard guard;
-  if (is_write_stdio_mode(mode)) {
-    vfs_log(std::string("hook=freopen path=") + pathname + " rc=null errno=30(EROFS)");
-    errno = EROFS;
-    return nullptr;
+  if (stream) {
+    std::lock_guard<std::mutex> lock(g_write_mutex);
+    g_write_fps.erase(stream);
   }
   auto rel = cratebridge::vfs::strip_vfs_prefix(pathname, vfs_root());
   if (!rel.ok()) { errno = EINVAL; return nullptr; }
+  if (is_write_stdio_mode(mode)) {
+    if (!allow_save_enabled()) {
+      vfs_log(std::string("hook=freopen path=") + pathname + " rc=null errno=30(EROFS)");
+      errno = EROFS;
+      return nullptr;
+    }
+    const bool need_seed = (mode && (std::strchr(mode, 'w') == nullptr));
+    const bool excl = (mode && std::strchr(mode, 'x') != nullptr);
+    std::string temp_path;
+    int err = EIO;
+    int fd = create_local_write_file(rel.value, need_seed, excl, temp_path, err);
+    if (fd < 0) {
+      errno = err;
+      return nullptr;
+    }
+    if (CloseFn rcls = real_close()) rcls(fd); else ::close(fd);
+    FILE* fp = rf(temp_path.c_str(), mode, stream);
+    if (!fp) {
+      if (UnlinkFn ru = real_unlink()) ru(temp_path.c_str()); else ::unlink(temp_path.c_str());
+      return nullptr;
+    }
+    bool is_temp = cratebridge::vfs::is_likely_temp_filename(rel.value);
+    {
+      std::lock_guard<std::mutex> lock(g_write_mutex);
+      g_write_fps[fp] = WriteFdInfo{rel.value, temp_path, is_temp};
+    }
+    return fp;
+  }
+  std::string local_temp;
+  if (lookup_session_temp_path(rel.value, local_temp)) {
+    return rf(local_temp.c_str(), mode, stream);
+  }
   std::string staged;
   bool is_dir = false;
   int err = EIO;
@@ -1498,13 +2016,44 @@ FILE* freopen64(const char* pathname, const char* mode, FILE* stream) {
     return rf(pathname, mode, stream);
   }
   HookGuard guard;
-  if (is_write_stdio_mode(mode)) {
-    vfs_log(std::string("hook=freopen64 path=") + pathname + " rc=null errno=30(EROFS)");
-    errno = EROFS;
-    return nullptr;
+  if (stream) {
+    std::lock_guard<std::mutex> lock(g_write_mutex);
+    g_write_fps.erase(stream);
   }
   auto rel = cratebridge::vfs::strip_vfs_prefix(pathname, vfs_root());
   if (!rel.ok()) { errno = EINVAL; return nullptr; }
+  if (is_write_stdio_mode(mode)) {
+    if (!allow_save_enabled()) {
+      vfs_log(std::string("hook=freopen64 path=") + pathname + " rc=null errno=30(EROFS)");
+      errno = EROFS;
+      return nullptr;
+    }
+    const bool need_seed = (mode && (std::strchr(mode, 'w') == nullptr));
+    const bool excl = (mode && std::strchr(mode, 'x') != nullptr);
+    std::string temp_path;
+    int err = EIO;
+    int fd = create_local_write_file(rel.value, need_seed, excl, temp_path, err);
+    if (fd < 0) {
+      errno = err;
+      return nullptr;
+    }
+    if (CloseFn rcls = real_close()) rcls(fd); else ::close(fd);
+    FILE* fp = rf(temp_path.c_str(), mode, stream);
+    if (!fp) {
+      if (UnlinkFn ru = real_unlink()) ru(temp_path.c_str()); else ::unlink(temp_path.c_str());
+      return nullptr;
+    }
+    bool is_temp = cratebridge::vfs::is_likely_temp_filename(rel.value);
+    {
+      std::lock_guard<std::mutex> lock(g_write_mutex);
+      g_write_fps[fp] = WriteFdInfo{rel.value, temp_path, is_temp};
+    }
+    return fp;
+  }
+  std::string local_temp;
+  if (lookup_session_temp_path(rel.value, local_temp)) {
+    return rf(local_temp.c_str(), mode, stream);
+  }
   std::string staged;
   bool is_dir = false;
   int err = EIO;
@@ -2089,6 +2638,61 @@ int closedir(DIR* dirp) {
   return rc(dirp);
 }
 
+int mkdir(const char* pathname, mode_t mode) noexcept {
+  MkdirFn rm = real_mkdir();
+  if (!rm) { errno = EIO; return -1; }
+  if (!pathname || g_in_hook || !hooks_enabled_for_process() ||
+      !cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
+    return rm(pathname, mode);
+  }
+  HookGuard guard;
+  if (!allow_save_enabled()) {
+    vfs_log(std::string("hook=mkdir path=") + pathname + " rc=-1 errno=30(EROFS)");
+    errno = EROFS;
+    return -1;
+  }
+  auto rel = cratebridge::vfs::strip_vfs_prefix(pathname, vfs_root());
+  if (!rel.ok()) { errno = EINVAL; return -1; }
+  nlohmann::json resp;
+  int err = EIO;
+  if (!daemon_rpc({{"op", "mkdir"}, {"path", rel.value}}, resp, err)) {
+    vfs_log(std::string("hook=mkdir path=") + pathname + " rc=-1 errno=" + std::to_string(err));
+    errno = err;
+    return -1;
+  }
+  meta_cache_put(rel.value, StatInfo{true, 0, static_cast<std::int64_t>(std::time(nullptr))});
+  vfs_log(std::string("hook=mkdir path=") + pathname + " rc=0");
+  return 0;
+}
+
+int mkdirat(int dirfd, const char* pathname, mode_t mode) noexcept {
+  MkdiratFn rm = real_mkdirat();
+  if (!rm) { errno = EIO; return -1; }
+  std::string full_path;
+  if (!pathname || g_in_hook || !hooks_enabled_for_process() ||
+      !resolve_vfs_path_at(dirfd, pathname, full_path)) {
+    return rm(dirfd, pathname, mode);
+  }
+  HookGuard guard;
+  if (!allow_save_enabled()) {
+    vfs_log("hook=mkdirat path=" + full_path + " rc=-1 errno=30(EROFS)");
+    errno = EROFS;
+    return -1;
+  }
+  auto rel = cratebridge::vfs::strip_vfs_prefix(full_path, vfs_root());
+  if (!rel.ok()) { errno = EINVAL; return -1; }
+  nlohmann::json resp;
+  int err = EIO;
+  if (!daemon_rpc({{"op", "mkdir"}, {"path", rel.value}}, resp, err)) {
+    vfs_log("hook=mkdirat path=" + full_path + " rc=-1 errno=" + std::to_string(err));
+    errno = err;
+    return -1;
+  }
+  meta_cache_put(rel.value, StatInfo{true, 0, static_cast<std::int64_t>(std::time(nullptr))});
+  vfs_log("hook=mkdirat path=" + full_path + " rc=0");
+  return 0;
+}
+
 int unlink(const char* pathname) noexcept {
   UnlinkFn ru = real_unlink();
   if (!ru) { errno = EIO; return -1; }
@@ -2101,12 +2705,72 @@ int unlink(const char* pathname) noexcept {
   return ru(pathname);
 }
 
+int unlinkat(int dirfd, const char* pathname, int flags) noexcept {
+  UnlinkatFn ru = real_unlinkat();
+  if (!ru) { errno = EIO; return -1; }
+  std::string full_path;
+  if (pathname && !g_in_hook && hooks_enabled_for_process() &&
+      resolve_vfs_path_at(dirfd, pathname, full_path)) {
+    vfs_log("hook=unlinkat path=" + full_path + " rc=-1 errno=30(EROFS)");
+    errno = EROFS;
+    return -1;
+  }
+  return ru(dirfd, pathname, flags);
+}
+
+int rmdir(const char* pathname) noexcept {
+  RmdirFn rr = real_rmdir();
+  if (!rr) { errno = EIO; return -1; }
+  if (pathname && !g_in_hook && hooks_enabled_for_process() &&
+      cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
+    vfs_log(std::string("hook=rmdir path=") + pathname + " rc=-1 errno=30(EROFS)");
+    errno = EROFS;
+    return -1;
+  }
+  return rr(pathname);
+}
+
 int rename(const char* oldpath, const char* newpath) noexcept {
   RenameFn rr = real_rename();
   if (!rr) { errno = EIO; return -1; }
   if (!g_in_hook && hooks_enabled_for_process() &&
       ((oldpath && cratebridge::vfs::is_vfs_path(oldpath, vfs_root())) ||
        (newpath && cratebridge::vfs::is_vfs_path(newpath, vfs_root())))) {
+    HookGuard guard;
+    if (allow_save_enabled() && oldpath && newpath &&
+        cratebridge::vfs::is_vfs_path(oldpath, vfs_root()) &&
+        cratebridge::vfs::is_vfs_path(newpath, vfs_root())) {
+      auto old_rel = cratebridge::vfs::strip_vfs_prefix(oldpath, vfs_root());
+      auto new_rel = cratebridge::vfs::strip_vfs_prefix(newpath, vfs_root());
+      if (old_rel.ok() && new_rel.ok() &&
+          cratebridge::vfs::is_same_parent_dir(old_rel.value, new_rel.value)) {
+        SessionTempInfo tinfo;
+        bool found_temp = false;
+        {
+          std::lock_guard<std::mutex> lock(g_write_mutex);
+          auto it = g_session_temps.find(old_rel.value);
+          if (it != g_session_temps.end()) {
+            tinfo = std::move(it->second);
+            g_session_temps.erase(it);
+            found_temp = true;
+          }
+        }
+        if (found_temp) {
+          int err = EIO;
+          if (!daemon_upload_file(new_rel.value, tinfo.temp_path, true, true, err)) {
+            std::lock_guard<std::mutex> lock(g_write_mutex);
+            g_session_temps[old_rel.value] = std::move(tinfo);
+            vfs_log(std::string("hook=rename temp_commit_failed old=") + oldpath +
+                    " new=" + newpath + " errno=" + std::to_string(err));
+            errno = err;
+            return -1;
+          }
+          meta_cache_erase(old_rel.value);
+          vfs_log(std::string("hook=rename temp_commit_ok old=") + oldpath + " new=" + newpath);
+          return 0;
+        }
+      }
+    }
     vfs_log(std::string("hook=rename old=") + (oldpath ? oldpath : "") +
             " new=" + (newpath ? newpath : "") + " rc=-1 errno=30(EROFS)");
     errno = EROFS;
@@ -2131,6 +2795,7 @@ int dbus_connection_send_with_reply(void* conn, void* msg, void** pending_ret,
   const char* member = a.msg_get_member ? a.msg_get_member(msg) : nullptr;
 
   if (cratebridge::vfs::is_synthetic_drive_unmount_call(dest, path, iface, member)) {
+    daemon_eject();
     if (pending_ret) *pending_ret = nullptr;
     vfs_log("hook=dbus_send_with_reply Unmount synthetic=1 lib=libdbus-1 rc=blocked");
     return 0;
@@ -2160,8 +2825,9 @@ void* dbus_connection_send_with_reply_and_block(void* conn, void* msg,
   const char* member = a.msg_get_member ? a.msg_get_member(msg) : nullptr;
 
   if (cratebridge::vfs::is_synthetic_drive_unmount_call(dest, path, iface, member)) {
+    daemon_eject();
     if (error && a.set_error) {
-      a.set_error(error, cratebridge::vfs::kEdisksdBusyError, "CrateBridge drive is busy");
+      a.set_error(error, cratebridge::vfs::kEdisksdBusyError, "CrateBridge cache cleared (soft eject)");
     }
     vfs_log("hook=dbus_send_with_reply_and_block Unmount synthetic=1 lib=libdbus-1 rc=EBUSY");
     return nullptr;
@@ -2211,8 +2877,9 @@ int sd_bus_call(void* bus, void* m, std::uint64_t usec, void* ret_error, void** 
   const char* member = a.msg_get_member ? a.msg_get_member(m) : nullptr;
 
   if (cratebridge::vfs::is_synthetic_drive_unmount_call(dest, path, iface, member)) {
+    daemon_eject();
     if (ret_error && a.error_set) {
-      a.error_set(ret_error, cratebridge::vfs::kEdisksdBusyError, "CrateBridge drive is busy");
+      a.error_set(ret_error, cratebridge::vfs::kEdisksdBusyError, "CrateBridge cache cleared (soft eject)");
     }
     vfs_log("hook=sd_bus_call Unmount synthetic=1 lib=libsystemd rc=EBUSY");
     return -EBUSY;
@@ -2238,8 +2905,9 @@ int sd_bus_call_methodv(void* bus, const char* destination, const char* path,
   }
   HookGuard guard;
   if (cratebridge::vfs::is_synthetic_drive_unmount_call(destination, path, interface, member)) {
+    daemon_eject();
     if (ret_error && a.error_set) {
-      a.error_set(ret_error, cratebridge::vfs::kEdisksdBusyError, "CrateBridge drive is busy");
+      a.error_set(ret_error, cratebridge::vfs::kEdisksdBusyError, "CrateBridge cache cleared (soft eject)");
     }
     vfs_log("hook=sd_bus_call_methodv Unmount synthetic=1 lib=libsystemd rc=EBUSY");
     return -EBUSY;

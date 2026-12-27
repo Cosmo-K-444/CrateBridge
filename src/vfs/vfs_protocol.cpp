@@ -85,6 +85,18 @@ bool is_mpc_process_name(const std::string& cmdline_or_exe) {
   return low == "mpc" || low == "acvs" || low == "mpc-standalone";
 }
 
+bool is_synthetic_drive_object_path(const char* path) {
+  if (!path) return false;
+  std::size_t plen = std::strlen(kSyntheticDriveObjectPrefix);
+  if (std::strcmp(path, kSyntheticDriveObjectPrefix) == 0) return true;
+  if (std::strncmp(path, kSyntheticDriveObjectPrefix, plen) != 0) return false;
+  if (path[plen] != '_' || path[plen + 1] == '\0') return false;
+  for (const char* p = path + plen + 1; *p != '\0'; ++p) {
+    if (!std::isdigit(static_cast<unsigned char>(*p))) return false;
+  }
+  return true;
+}
+
 bool is_edisksd_get_managed_objects_call(const char* dest, const char* path,
                                          const char* iface, const char* member) {
   if (!dest || !path || !iface || !member) return false;
@@ -98,9 +110,29 @@ bool is_synthetic_drive_unmount_call(const char* dest, const char* path,
                                      const char* iface, const char* member) {
   if (!path || !iface || !member) return false;
   if (dest && std::strcmp(dest, kEdisksdBusName) != 0) return false;
-  return std::strcmp(path, kSyntheticDriveObjectPath) == 0 &&
+  return is_synthetic_drive_object_path(path) &&
          std::strcmp(iface, kEdisksdFsIface) == 0 &&
          std::strcmp(member, "Unmount") == 0;
+}
+
+bool is_same_parent_dir(const std::string& rel_a, const std::string& rel_b) {
+  auto parent_of = [](const std::string& p) -> std::string {
+    auto s = p.rfind('/');
+    return (s == std::string::npos) ? "" : p.substr(0, s);
+  };
+  return parent_of(rel_a) == parent_of(rel_b);
+}
+
+bool is_likely_temp_filename(const std::string& rel_path) {
+  auto s = rel_path.rfind('/');
+  std::string base = (s == std::string::npos) ? rel_path : rel_path.substr(s + 1);
+  if (base.empty()) return false;
+  std::string low = to_lower(base);
+  if (low[0] == '.') return true;
+  if (low.back() == '~') return true;
+  if (low.find(".tmp") != std::string::npos) return true;
+  if (low.find(".part") != std::string::npos) return true;
+  return false;
 }
 
 std::vector<std::uint8_t> encode_vfs_frame(const VfsFrame& frame) {

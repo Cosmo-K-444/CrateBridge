@@ -29,6 +29,7 @@ class StagingCache {
                                  std::uint64_t expected_size,
                                  const StreamWriterFn& writer);
   Result<std::string> lookup(const std::string& logical_key);
+  void invalidate(const std::string& logical_key);
   std::uint64_t used_bytes() const;
   std::uint64_t max_bytes() const { return max_bytes_; }
   void clear();

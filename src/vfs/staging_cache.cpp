@@ -186,6 +186,19 @@ Result<std::string> StagingCache::lookup(const std::string& logical_key) {
   return Result<std::string>::success(it->second.file_path);
 }
 
+void StagingCache::invalidate(const std::string& logical_key) {
+  auto norm = normalize_relative_path(logical_key);
+  if (!norm.ok()) return;
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = map_.find(norm.value);
+  if (it == map_.end()) return;
+  std::error_code ec;
+  fs::remove(it->second.file_path, ec);
+  used_bytes_ = (used_bytes_ >= it->second.size) ? (used_bytes_ - it->second.size) : 0;
+  lru_.erase(it->second.it);
+  map_.erase(it);
+}
+
 std::uint64_t StagingCache::used_bytes() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return used_bytes_;
@@ -200,6 +213,22 @@ void StagingCache::clear() {
   map_.clear();
   lru_.clear();
   used_bytes_ = 0;
+
+  // Sweep orphaned .part.<seq> or leftover stage_*.bin files in cache_dir_.
+  std::error_code ec;
+  if (!cache_dir_.empty() && fs::exists(cache_dir_, ec) && fs::is_directory(cache_dir_, ec)) {
+    fs::directory_iterator it(cache_dir_, fs::directory_options::skip_permission_denied, ec);
+    fs::directory_iterator end;
+    while (!ec && it != end) {
+      std::error_code iec;
+      std::string fname = it->path().filename().string();
+      if (fname.rfind("stage_", 0) == 0 && fname.find(".bin") != std::string::npos) {
+        fs::remove(it->path(), iec);
+      }
+      it.increment(iec);
+      if (iec) break;
+    }
+  }
 }
 
 }  // namespace cratebridge::vfs

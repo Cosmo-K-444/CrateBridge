@@ -89,6 +89,27 @@ class RemoteSource {
                             const std::vector<std::uint8_t>& data,
                             bool overwrite,
                             ProgressCallback progress = nullptr) = 0;
+
+  // Stream a local temp file directly to a remote destination (bypasses in-memory
+  // frame caps). Default falls back to unsupported unless overridden by backend.
+  virtual Error upload_from_file(const Node& target_dir,
+                                 const std::string& file_name,
+                                 const std::string& local_src_path,
+                                 bool overwrite) {
+    (void)target_dir;
+    (void)file_name;
+    (void)local_src_path;
+    (void)overwrite;
+    return Error::make(ErrorCode::Unsupported, "Streaming upload unsupported on this source");
+  }
+
+  // Create a directory on remote mount (used for opt-in project saves).
+  virtual Error create_directory(const Node& parent_dir,
+                                 const std::string& dir_name) {
+    (void)parent_dir;
+    (void)dir_name;
+    return Error::make(ErrorCode::Unsupported, "Directory creation unsupported on this source");
+  }
 };
 
 }  // namespace cratebridge
