@@ -22,9 +22,11 @@
 #include <string>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/un.h>
+#include <sys/vfs.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <unordered_set>
@@ -96,6 +98,14 @@ using RewinddirFn = void (*)(DIR*);
 using SeekdirFn = void (*)(DIR*, long);
 using TelldirFn = long (*)(DIR*);
 using DirfdFn = int (*)(DIR*);
+using StatvfsFn = int (*)(const char*, struct statvfs*);
+using Statvfs64Fn = int (*)(const char*, struct statvfs64*);
+using StatfsFn = int (*)(const char*, struct statfs*);
+using Statfs64Fn = int (*)(const char*, struct statfs64*);
+using FstatvfsFn = int (*)(int, struct statvfs*);
+using Fstatvfs64Fn = int (*)(int, struct statvfs64*);
+using FstatfsFn = int (*)(int, struct statfs*);
+using Fstatfs64Fn = int (*)(int, struct statfs64*);
 
 OpenFn real_open() { static auto fn = reinterpret_cast<OpenFn>(resolve_next("open")); return fn; }
 OpenFn real_open64() { static auto fn = reinterpret_cast<OpenFn>(resolve_next("open64")); return fn; }
@@ -145,6 +155,14 @@ RewinddirFn real_rewinddir() { static auto fn = reinterpret_cast<RewinddirFn>(re
 SeekdirFn real_seekdir() { static auto fn = reinterpret_cast<SeekdirFn>(resolve_next("seekdir")); return fn; }
 TelldirFn real_telldir() { static auto fn = reinterpret_cast<TelldirFn>(resolve_next("telldir")); return fn; }
 DirfdFn real_dirfd() { static auto fn = reinterpret_cast<DirfdFn>(resolve_next("dirfd")); return fn; }
+StatvfsFn real_statvfs() { static auto fn = reinterpret_cast<StatvfsFn>(resolve_next("statvfs")); return fn; }
+Statvfs64Fn real_statvfs64() { static auto fn = reinterpret_cast<Statvfs64Fn>(resolve_next("statvfs64")); return fn; }
+StatfsFn real_statfs() { static auto fn = reinterpret_cast<StatfsFn>(resolve_next("statfs")); return fn; }
+Statfs64Fn real_statfs64() { static auto fn = reinterpret_cast<Statfs64Fn>(resolve_next("statfs64")); return fn; }
+FstatvfsFn real_fstatvfs() { static auto fn = reinterpret_cast<FstatvfsFn>(resolve_next("fstatvfs")); return fn; }
+Fstatvfs64Fn real_fstatvfs64() { static auto fn = reinterpret_cast<Fstatvfs64Fn>(resolve_next("fstatvfs64")); return fn; }
+FstatfsFn real_fstatfs() { static auto fn = reinterpret_cast<FstatfsFn>(resolve_next("fstatfs")); return fn; }
+Fstatfs64Fn real_fstatfs64() { static auto fn = reinterpret_cast<Fstatfs64Fn>(resolve_next("fstatfs64")); return fn; }
 
 const char* vfs_root() {
   static const char* root = []() -> const char* {
@@ -572,6 +590,43 @@ std::unordered_map<int, WriteFdInfo> g_write_fds;
 std::unordered_map<FILE*, WriteFdInfo> g_write_fps;
 std::unordered_map<std::string, SessionTempInfo> g_session_temps;
 std::atomic<std::uint64_t> g_write_seq{0};
+
+bool is_tracked_vfs_fd(int fd) {
+  if (fd < 0) return false;
+  std::string rel;
+  if (lookup_dirfd(fd, rel)) return true;
+  std::lock_guard<std::mutex> lock(g_write_mutex);
+  return g_write_fds.find(fd) != g_write_fds.end();
+}
+
+template <typename T>
+void fill_synthetic_statvfs(T* buf) {
+  std::memset(buf, 0, sizeof(*buf));
+  buf->f_bsize = 4096;
+  buf->f_frsize = 4096;
+  buf->f_blocks = 26214400;  // 100 GiB (107374182400ULL) / 4096
+  buf->f_bfree = 20971520;
+  buf->f_bavail = 20971520;
+  buf->f_files = 1000000;
+  buf->f_ffree = 900000;
+  buf->f_favail = 900000;
+  buf->f_namemax = 255;
+  buf->f_flag = allow_save_enabled() ? 0 : ST_RDONLY;
+}
+
+template <typename T>
+void fill_synthetic_statfs(T* buf) {
+  std::memset(buf, 0, sizeof(*buf));
+  buf->f_type = 0x2011BAB0;  // exFAT
+  buf->f_bsize = 4096;
+  buf->f_frsize = 4096;
+  buf->f_blocks = 26214400;  // 100 GiB (107374182400ULL) / 4096
+  buf->f_bfree = 20971520;
+  buf->f_bavail = 20971520;
+  buf->f_files = 1000000;
+  buf->f_ffree = 900000;
+  buf->f_namelen = 255;
+}
 
 bool lookup_session_temp_path(const std::string& rel_path, std::string& out_temp_path) {
   std::lock_guard<std::mutex> lock(g_write_mutex);
@@ -1230,13 +1285,16 @@ std::vector<MountDescriptor> query_daemon_mounts() {
       if (folder.empty()) continue;
       ++index;
       std::string label = item.value("label", std::string{});
-      if (label.empty()) label = folder;
+      std::string share = item.value("share", std::string{});
+      std::string subpath = item.value("subpath", std::string{});
+      std::string display_label = cratebridge::vfs::format_display_label(label, share, subpath);
+      if (display_label.empty()) display_label = folder;
       std::string idx_str = std::to_string(index);
       MountDescriptor md;
       md.obj_path = std::string(cratebridge::vfs::kSyntheticDriveObjectPrefix) + "_" + idx_str;
       md.sys_path = std::string(cratebridge::vfs::kSyntheticDriveSysPath) + "_" + idx_str;
       md.dev_node = std::string(cratebridge::vfs::kSyntheticDriveDevNode) + "_" + idx_str;
-      md.label = label;
+      md.label = display_label;
       md.uuid = format_synthetic_uuid(index);
       md.mountpoint = join_rel(root, folder);
       out.push_back(std::move(md));
@@ -2777,6 +2835,114 @@ int rename(const char* oldpath, const char* newpath) noexcept {
     return -1;
   }
   return rr(oldpath, newpath);
+}
+
+#undef statvfs
+int statvfs(const char* path, struct statvfs* buf) noexcept {
+  StatvfsFn rs = real_statvfs();
+  if (!rs) { errno = EIO; return -1; }
+  if (!path || !buf || g_in_hook || !hooks_enabled_for_process() ||
+      !cratebridge::vfs::is_vfs_path(path, vfs_root())) {
+    return rs(path, buf);
+  }
+  HookGuard guard;
+  fill_synthetic_statvfs(buf);
+  vfs_log(std::string("hook=statvfs path=") + path + " rc=0");
+  return 0;
+}
+
+#undef statvfs64
+int statvfs64(const char* path, struct statvfs64* buf) noexcept {
+  Statvfs64Fn rs = real_statvfs64();
+  if (!rs) { errno = EIO; return -1; }
+  if (!path || !buf || g_in_hook || !hooks_enabled_for_process() ||
+      !cratebridge::vfs::is_vfs_path(path, vfs_root())) {
+    return rs(path, buf);
+  }
+  HookGuard guard;
+  fill_synthetic_statvfs(buf);
+  vfs_log(std::string("hook=statvfs64 path=") + path + " rc=0");
+  return 0;
+}
+
+#undef statfs
+int statfs(const char* path, struct statfs* buf) noexcept {
+  StatfsFn rs = real_statfs();
+  if (!rs) { errno = EIO; return -1; }
+  if (!path || !buf || g_in_hook || !hooks_enabled_for_process() ||
+      !cratebridge::vfs::is_vfs_path(path, vfs_root())) {
+    return rs(path, buf);
+  }
+  HookGuard guard;
+  fill_synthetic_statfs(buf);
+  vfs_log(std::string("hook=statfs path=") + path + " rc=0");
+  return 0;
+}
+
+#undef statfs64
+int statfs64(const char* path, struct statfs64* buf) noexcept {
+  Statfs64Fn rs = real_statfs64();
+  if (!rs) { errno = EIO; return -1; }
+  if (!path || !buf || g_in_hook || !hooks_enabled_for_process() ||
+      !cratebridge::vfs::is_vfs_path(path, vfs_root())) {
+    return rs(path, buf);
+  }
+  HookGuard guard;
+  fill_synthetic_statfs(buf);
+  vfs_log(std::string("hook=statfs64 path=") + path + " rc=0");
+  return 0;
+}
+
+#undef fstatvfs
+int fstatvfs(int fd, struct statvfs* buf) noexcept {
+  FstatvfsFn rs = real_fstatvfs();
+  if (!rs) { errno = EIO; return -1; }
+  if (!buf || g_in_hook || !hooks_enabled_for_process() || !is_tracked_vfs_fd(fd)) {
+    return rs(fd, buf);
+  }
+  HookGuard guard;
+  fill_synthetic_statvfs(buf);
+  vfs_log("hook=fstatvfs fd=" + std::to_string(fd) + " rc=0");
+  return 0;
+}
+
+#undef fstatvfs64
+int fstatvfs64(int fd, struct statvfs64* buf) noexcept {
+  Fstatvfs64Fn rs = real_fstatvfs64();
+  if (!rs) { errno = EIO; return -1; }
+  if (!buf || g_in_hook || !hooks_enabled_for_process() || !is_tracked_vfs_fd(fd)) {
+    return rs(fd, buf);
+  }
+  HookGuard guard;
+  fill_synthetic_statvfs(buf);
+  vfs_log("hook=fstatvfs64 fd=" + std::to_string(fd) + " rc=0");
+  return 0;
+}
+
+#undef fstatfs
+int fstatfs(int fd, struct statfs* buf) noexcept {
+  FstatfsFn rs = real_fstatfs();
+  if (!rs) { errno = EIO; return -1; }
+  if (!buf || g_in_hook || !hooks_enabled_for_process() || !is_tracked_vfs_fd(fd)) {
+    return rs(fd, buf);
+  }
+  HookGuard guard;
+  fill_synthetic_statfs(buf);
+  vfs_log("hook=fstatfs fd=" + std::to_string(fd) + " rc=0");
+  return 0;
+}
+
+#undef fstatfs64
+int fstatfs64(int fd, struct statfs64* buf) noexcept {
+  Fstatfs64Fn rs = real_fstatfs64();
+  if (!rs) { errno = EIO; return -1; }
+  if (!buf || g_in_hook || !hooks_enabled_for_process() || !is_tracked_vfs_fd(fd)) {
+    return rs(fd, buf);
+  }
+  HookGuard guard;
+  fill_synthetic_statfs(buf);
+  vfs_log("hook=fstatfs64 fd=" + std::to_string(fd) + " rc=0");
+  return 0;
 }
 
 // ---------- Option A: libdbus-1 & sd-bus (libsystemd) LD_PRELOAD hooks ----------

@@ -135,6 +135,54 @@ bool is_likely_temp_filename(const std::string& rel_path) {
   return false;
 }
 
+std::string format_display_label(const std::string& label,
+                                 const std::string& share,
+                                 const std::string& subpath) {
+  auto trim_slashes = [](std::string s) {
+    std::replace(s.begin(), s.end(), '\\', '/');
+    std::size_t start = 0;
+    while (start < s.size() && s[start] == '/') ++start;
+    std::size_t end = s.size();
+    while (end > start && s[end - 1] == '/') --end;
+    return s.substr(start, end - start);
+  };
+
+  std::string norm_share = trim_slashes(share);
+  std::string norm_subpath = trim_slashes(subpath);
+  if (!norm_share.empty()) {
+    return norm_subpath.empty() ? norm_share : (norm_share + "/" + norm_subpath);
+  }
+
+  std::size_t pos = 0;
+  bool valid_ip = true;
+  for (int octet = 0; octet < 4; ++octet) {
+    if (octet > 0) {
+      if (pos >= label.size() || label[pos] != '.') { valid_ip = false; break; }
+      ++pos;
+    }
+    int digits = 0;
+    int val = 0;
+    while (pos < label.size() && std::isdigit(static_cast<unsigned char>(label[pos]))) {
+      val = val * 10 + (label[pos] - '0');
+      ++digits;
+      ++pos;
+      if (digits > 3 || val > 255) { valid_ip = false; break; }
+    }
+    if (!valid_ip || digits == 0) { valid_ip = false; break; }
+  }
+
+  if (valid_ip && pos < label.size()) {
+    auto is_sep = [](char c) {
+      return c == '_' || c == '-' || c == ':' || c == ' ' || c == '\t';
+    };
+    if (is_sep(label[pos])) {
+      while (pos < label.size() && is_sep(label[pos])) ++pos;
+      if (pos < label.size()) return label.substr(pos);
+    }
+  }
+  return label;
+}
+
 std::vector<std::uint8_t> encode_vfs_frame(const VfsFrame& frame) {
   std::vector<std::uint8_t> out;
   out.reserve(8 + frame.json_control.size() + frame.binary_data.size());

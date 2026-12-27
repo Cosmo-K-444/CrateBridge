@@ -48,6 +48,9 @@ bool is_synthetic_drive_unmount_call(const char* dest, const char* path,
                                      const char* iface, const char* member);
 bool is_same_parent_dir(const std::string& rel_a, const std::string& rel_b);
 bool is_likely_temp_filename(const std::string& rel_path);
+std::string format_display_label(const std::string& label,
+                                 const std::string& share = "",
+                                 const std::string& subpath = "");
 
 std::vector<std::uint8_t> encode_vfs_frame(const VfsFrame& frame);
 Result<VfsFrame> decode_vfs_frame(const std::vector<std::uint8_t>& wire);

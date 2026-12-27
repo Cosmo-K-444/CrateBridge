@@ -400,6 +400,8 @@ void handle_client(int client_fd, DaemonContext& ctx) {
         arr.push_back({{"name", m.folder_name},
                        {"is_dir", true},
                        {"label", m.profile.label},
+                       {"share", m.profile.share},
+                       {"subpath", m.profile.subpath},
                        {"profile_id", m.profile.id}});
       }
       log_rpc(op, norm.value, true, 0, "entries=" + std::to_string(arr.size()));

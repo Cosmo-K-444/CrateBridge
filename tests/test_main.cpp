@@ -570,6 +570,19 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(!vfs::is_likely_temp_filename("share/proj.xpj"));
     CHECK(!vfs::is_likely_temp_filename("share/kick.wav"));
 
+    // Display label formatting (share/subpath preference + IPv4 prefix stripping).
+    CHECK(vfs::format_display_label("192.0.2.10_old", "Samples", "") == "Samples");
+    CHECK(vfs::format_display_label("192.0.2.10_old", "Samples", "Drums/Kicks") == "Samples/Drums/Kicks");
+    CHECK(vfs::format_display_label("192.0.2.10_old", "/Samples/", "/MPC/") == "Samples/MPC");
+    CHECK(vfs::format_display_label("192.0.2.10_Samples") == "Samples");
+    CHECK(vfs::format_display_label("192.0.2.10-Samples") == "Samples");
+    CHECK(vfs::format_display_label("192.0.2.10 Samples") == "Samples");
+    CHECK(vfs::format_display_label("192.0.2.10:Samples") == "Samples");
+    CHECK(vfs::format_display_label("192.0.2.10__--: Samples") == "Samples");
+    CHECK(vfs::format_display_label("999.1.1.1_foo") == "999.1.1.1_foo");
+    CHECK(vfs::format_display_label("192.0.2.10_") == "192.0.2.10_");
+    CHECK(vfs::format_display_label("StudioNAS") == "StudioNAS");
+
     vfs::VfsFrame f{R"({"op":"write_stage"})", {1, 2, 3, 4}};
     auto wire = vfs::encode_vfs_frame(f);
     auto dec = vfs::decode_vfs_frame(wire);
