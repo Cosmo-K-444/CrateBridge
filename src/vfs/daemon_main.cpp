@@ -116,7 +116,7 @@ int error_to_errno(const cratebridge::Error& err) {
     case cratebridge::ErrorCode::AuthFailed:
     case cratebridge::ErrorCode::PermissionDenied:
       return EACCES;
-    case cratebridge::ErrorCode::InvalidArgument:
+    case cratebridge::ErrorCode::InvalidPath:
       return EINVAL;
     case cratebridge::ErrorCode::Unsupported:
       return ENOSYS;
@@ -240,7 +240,6 @@ struct DaemonContext {
   cratebridge::Node make_node(const DaemonMount& m, const std::string& rel_inside,
                               bool is_dir = true) const {
     cratebridge::Node n;
-    n.source = m.profile.kind;
     n.id = rel_inside;
     auto slash = rel_inside.rfind('/');
     n.name = (slash == std::string::npos) ? rel_inside : rel_inside.substr(slash + 1);
