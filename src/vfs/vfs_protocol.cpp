@@ -183,6 +183,32 @@ std::string format_display_label(const std::string& label,
   return label;
 }
 
+std::string format_mount_folder_name(const std::string& label,
+                                     const std::string& share,
+                                     const std::string& subpath) {
+  std::string raw = format_display_label(label, share, subpath);
+  std::string out;
+  out.reserve(raw.size());
+  bool prev_underscore = false;
+  for (unsigned char ch : raw) {
+    if (std::isalnum(ch) || ch == '-' || ch == '.' || ch == ' ') {
+      out.push_back(static_cast<char>(ch));
+      prev_underscore = false;
+    } else if (!prev_underscore) {
+      out.push_back('_');
+      prev_underscore = true;
+    }
+  }
+  while (!out.empty() && (out.front() == ' ' || out.front() == '.' || out.front() == '_')) {
+    out.erase(out.begin());
+  }
+  while (!out.empty() && (out.back() == ' ' || out.back() == '.' || out.back() == '_')) {
+    out.pop_back();
+  }
+  if (out == "." || out == "..") return "";
+  return out;
+}
+
 std::vector<std::uint8_t> encode_vfs_frame(const VfsFrame& frame) {
   std::vector<std::uint8_t> out;
   out.reserve(8 + frame.json_control.size() + frame.binary_data.size());

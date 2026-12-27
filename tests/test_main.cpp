@@ -583,6 +583,17 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(vfs::format_display_label("192.0.2.10_") == "192.0.2.10_");
     CHECK(vfs::format_display_label("StudioNAS") == "StudioNAS");
 
+    // Mount folder name formatting (single-segment underscore-separated, IP-free).
+    CHECK(vfs::format_mount_folder_name("192.0.2.10/Samples/Drums", "Samples", "Drums") == "Samples_Drums");
+    CHECK(vfs::format_mount_folder_name("192.0.2.10_old", "/Samples/", "/MPC/") == "Samples_MPC");
+    CHECK(vfs::format_mount_folder_name("192.0.2.10_old", "Samples", "") == "Samples");
+    CHECK(vfs::format_mount_folder_name("192.0.2.10_Samples") == "Samples");
+    CHECK(vfs::format_mount_folder_name("192.0.2.10__foo//bar") == "foo_bar");
+    CHECK(vfs::format_mount_folder_name("192.0.2.10:Samples/Drums") == "Samples_Drums");
+    CHECK(vfs::format_mount_folder_name("  ...__  ") == "");
+    CHECK(vfs::format_mount_folder_name("..") == "");
+    CHECK(vfs::format_mount_folder_name("StudioNAS") == "StudioNAS");
+
     vfs::VfsFrame f{R"({"op":"write_stage"})", {1, 2, 3, 4}};
     auto wire = vfs::encode_vfs_frame(f);
     auto dec = vfs::decode_vfs_frame(wire);

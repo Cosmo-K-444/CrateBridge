@@ -16,6 +16,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <map>
+#include <mntent.h>
 #include <mutex>
 #include <poll.h>
 #include <sstream>
@@ -106,6 +107,13 @@ using FstatvfsFn = int (*)(int, struct statvfs*);
 using Fstatvfs64Fn = int (*)(int, struct statvfs64*);
 using FstatfsFn = int (*)(int, struct statfs*);
 using Fstatfs64Fn = int (*)(int, struct statfs64*);
+using FstatFn = int (*)(int, struct stat*);
+using Fstat64Fn = int (*)(int, struct stat64*);
+using FxstatFn = int (*)(int, int, struct stat*);
+using Fxstat64Fn = int (*)(int, int, struct stat64*);
+using SetmntentFn = FILE* (*)(const char*, const char*);
+using GetmntentFn = struct mntent* (*)(FILE*);
+using GetmntentRFn = struct mntent* (*)(FILE*, struct mntent*, char*, int);
 
 OpenFn real_open() { static auto fn = reinterpret_cast<OpenFn>(resolve_next("open")); return fn; }
 OpenFn real_open64() { static auto fn = reinterpret_cast<OpenFn>(resolve_next("open64")); return fn; }
@@ -123,6 +131,7 @@ AccessFn real_access() { static auto fn = reinterpret_cast<AccessFn>(resolve_nex
 FaccessatFn real_faccessat() { static auto fn = reinterpret_cast<FaccessatFn>(resolve_next("faccessat")); return fn; }
 FaccessatFn real_faccessat2() { static auto fn = reinterpret_cast<FaccessatFn>(resolve_next("faccessat2")); return fn; }
 AccessFn real_eaccess() { static auto fn = reinterpret_cast<AccessFn>(resolve_next("eaccess")); return fn; }
+AccessFn real_euidaccess() { static auto fn = reinterpret_cast<AccessFn>(resolve_next("euidaccess")); return fn; }
 UnlinkFn real_unlink() { static auto fn = reinterpret_cast<UnlinkFn>(resolve_next("unlink")); return fn; }
 UnlinkatFn real_unlinkat() { static auto fn = reinterpret_cast<UnlinkatFn>(resolve_next("unlinkat")); return fn; }
 RmdirFn real_rmdir() { static auto fn = reinterpret_cast<RmdirFn>(resolve_next("rmdir")); return fn; }
@@ -163,6 +172,13 @@ FstatvfsFn real_fstatvfs() { static auto fn = reinterpret_cast<FstatvfsFn>(resol
 Fstatvfs64Fn real_fstatvfs64() { static auto fn = reinterpret_cast<Fstatvfs64Fn>(resolve_next("fstatvfs64")); return fn; }
 FstatfsFn real_fstatfs() { static auto fn = reinterpret_cast<FstatfsFn>(resolve_next("fstatfs")); return fn; }
 Fstatfs64Fn real_fstatfs64() { static auto fn = reinterpret_cast<Fstatfs64Fn>(resolve_next("fstatfs64")); return fn; }
+FstatFn real_fstat() { static auto fn = reinterpret_cast<FstatFn>(resolve_next("fstat")); return fn; }
+Fstat64Fn real_fstat64() { static auto fn = reinterpret_cast<Fstat64Fn>(resolve_next("fstat64")); return fn; }
+FxstatFn real_fxstat() { static auto fn = reinterpret_cast<FxstatFn>(resolve_next("__fxstat")); return fn; }
+Fxstat64Fn real_fxstat64() { static auto fn = reinterpret_cast<Fxstat64Fn>(resolve_next("__fxstat64")); return fn; }
+SetmntentFn real_setmntent() { static auto fn = reinterpret_cast<SetmntentFn>(resolve_next("setmntent")); return fn; }
+GetmntentFn real_getmntent() { static auto fn = reinterpret_cast<GetmntentFn>(resolve_next("getmntent")); return fn; }
+GetmntentRFn real_getmntent_r() { static auto fn = reinterpret_cast<GetmntentRFn>(resolve_next("getmntent_r")); return fn; }
 
 const char* vfs_root() {
   static const char* root = []() -> const char* {
@@ -599,6 +615,37 @@ bool is_tracked_vfs_fd(int fd) {
   return g_write_fds.find(fd) != g_write_fds.end();
 }
 
+bool is_mount_table_path(const char* path) {
+  if (!path) return false;
+  return std::strcmp(path, "/proc/mounts") == 0 ||
+         std::strcmp(path, "/proc/self/mounts") == 0 ||
+         std::strcmp(path, "/proc/self/mountinfo") == 0 ||
+         std::strcmp(path, "/etc/mtab") == 0;
+}
+
+std::mutex g_mntent_mutex;
+std::unordered_map<FILE*, std::string> g_mntent_fps;
+
+void log_mount_table_access(const char* hook_name, const char* path) {
+  if (!env_log_path() || !is_mount_table_path(path)) return;
+  vfs_log(std::string("diag hook=") + hook_name + " path=" + path);
+}
+
+void log_synthetic_dbus_diag(const char* hook_name, const char* lib_name,
+                             const char* dest, const char* path,
+                             const char* iface, const char* member) {
+  if (!env_log_path()) return;
+  const bool match_obj = cratebridge::vfs::is_synthetic_drive_object_path(path);
+  const bool match_cb = (dest && std::strcmp(dest, cratebridge::vfs::kEdisksdBusName) == 0 &&
+                         path && std::strstr(path, "cratebridge") != nullptr);
+  if (!match_obj && !match_cb) return;
+  vfs_log(std::string("diag hook=") + hook_name + " lib=" + lib_name +
+          " dest=" + (dest ? dest : "") +
+          " path=" + (path ? path : "") +
+          " iface=" + (iface ? iface : "") +
+          " member=" + (member ? member : ""));
+}
+
 template <typename T>
 void fill_synthetic_statvfs(T* buf) {
   std::memset(buf, 0, sizeof(*buf));
@@ -928,6 +975,14 @@ int check_access_virtual(const std::string& full_path, int mode, const char* hoo
   if (mode == F_OK) {
     vfs_log(std::string("hook=") + hook_name + " path=" + full_path + " mode=0 rc=0 errno=0");
     return 0;
+  }
+  if ((mode & W_OK) != 0 && env_log_path()) {
+    static std::atomic<bool> logged_ids{false};
+    bool expected = false;
+    if (logged_ids.compare_exchange_strong(expected, true)) {
+      vfs_log("diag ids euid=" + std::to_string(static_cast<unsigned long>(::geteuid())) +
+              " egid=" + std::to_string(static_cast<unsigned long>(::getegid())));
+    }
   }
   if (((mode & W_OK) != 0 && !allow_save_enabled()) || ((mode & X_OK) != 0 && !info.is_dir)) {
     vfs_log(std::string("hook=") + hook_name + " path=" + full_path +
@@ -1822,6 +1877,7 @@ int open(const char* pathname, int flags, ...) {
     return (flags & O_CREAT) ? ro(pathname, flags, mode) : ro(pathname, flags);
   }
   if (!cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
+    if (env_log_path() && is_mount_table_path(pathname)) log_mount_table_access("open", pathname);
     return (flags & O_CREAT) ? ro(pathname, flags, mode) : ro(pathname, flags);
   }
   HookGuard guard;
@@ -1838,6 +1894,7 @@ int open64(const char* pathname, int flags, ...) {
     return (flags & O_CREAT) ? ro(pathname, flags, mode) : ro(pathname, flags);
   }
   if (!cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
+    if (env_log_path() && is_mount_table_path(pathname)) log_mount_table_access("open64", pathname);
     return (flags & O_CREAT) ? ro(pathname, flags, mode) : ro(pathname, flags);
   }
   HookGuard guard;
@@ -1854,6 +1911,7 @@ int openat(int dirfd, const char* pathname, int flags, ...) {
     return (flags & O_CREAT) ? ro(dirfd, pathname, flags, mode) : ro(dirfd, pathname, flags);
   }
   if (!resolve_vfs_path_at(dirfd, pathname, full_path)) {
+    if (env_log_path() && is_mount_table_path(pathname)) log_mount_table_access("openat", pathname);
     return (flags & O_CREAT) ? ro(dirfd, pathname, flags, mode) : ro(dirfd, pathname, flags);
   }
   HookGuard guard;
@@ -1871,6 +1929,7 @@ int openat64(int dirfd, const char* pathname, int flags, ...) {
     return (flags & O_CREAT) ? ro(dirfd, pathname, flags, mode) : ro(dirfd, pathname, flags);
   }
   if (!resolve_vfs_path_at(dirfd, pathname, full_path)) {
+    if (env_log_path() && is_mount_table_path(pathname)) log_mount_table_access("openat64", pathname);
     return (flags & O_CREAT) ? ro(dirfd, pathname, flags, mode) : ro(dirfd, pathname, flags);
   }
   HookGuard guard;
@@ -1884,6 +1943,7 @@ FILE* fopen(const char* pathname, const char* mode) {
     return rf(pathname, mode);
   }
   if (!cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
+    if (env_log_path() && is_mount_table_path(pathname)) log_mount_table_access("fopen", pathname);
     return rf(pathname, mode);
   }
   HookGuard guard;
@@ -1946,6 +2006,7 @@ FILE* fopen64(const char* pathname, const char* mode) {
     return rf(pathname, mode);
   }
   if (!cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
+    if (env_log_path() && is_mount_table_path(pathname)) log_mount_table_access("fopen64", pathname);
     return rf(pathname, mode);
   }
   HookGuard guard;
@@ -2007,6 +2068,7 @@ FILE* freopen(const char* pathname, const char* mode, FILE* stream) {
     return rf(pathname, mode, stream);
   }
   if (!cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
+    if (env_log_path() && is_mount_table_path(pathname)) log_mount_table_access("freopen", pathname);
     return rf(pathname, mode, stream);
   }
   HookGuard guard;
@@ -2071,6 +2133,7 @@ FILE* freopen64(const char* pathname, const char* mode, FILE* stream) {
     return rf(pathname, mode, stream);
   }
   if (!cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
+    if (env_log_path() && is_mount_table_path(pathname)) log_mount_table_access("freopen64", pathname);
     return rf(pathname, mode, stream);
   }
   HookGuard guard;
@@ -2173,6 +2236,19 @@ int eaccess(const char* pathname, int mode) noexcept {
   }
   HookGuard guard;
   return check_access_virtual(pathname, mode, "eaccess");
+}
+
+int euidaccess(const char* pathname, int mode) noexcept {
+  AccessFn re = real_euidaccess();
+  if (!re) re = real_eaccess();
+  if (!re) re = real_access();
+  if (!re) { errno = EIO; return -1; }
+  if (!pathname || g_in_hook || !hooks_enabled_for_process() ||
+      !cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
+    return re(pathname, mode);
+  }
+  HookGuard guard;
+  return check_access_virtual(pathname, mode, "euidaccess");
 }
 
 int stat(const char* pathname, struct stat* statbuf) noexcept {
@@ -2353,6 +2429,7 @@ int __xstat(int ver, const char* pathname, struct stat* statbuf) noexcept {
     return -1;
   }
   fill_stat_buf(statbuf, rel.value, info);
+  vfs_log(std::string("hook=__xstat path=") + pathname + " rc=0 errno=0");
   return 0;
 }
 
@@ -2374,6 +2451,7 @@ int __xstat64(int ver, const char* pathname, struct stat64* statbuf) noexcept {
     return -1;
   }
   fill_stat64_buf(statbuf, rel.value, info);
+  vfs_log(std::string("hook=__xstat64 path=") + pathname + " rc=0 errno=0");
   return 0;
 }
 
@@ -2395,6 +2473,7 @@ int __lxstat(int ver, const char* pathname, struct stat* statbuf) noexcept {
     return -1;
   }
   fill_stat_buf(statbuf, rel.value, info);
+  vfs_log(std::string("hook=__lxstat path=") + pathname + " rc=0 errno=0");
   return 0;
 }
 
@@ -2416,6 +2495,7 @@ int __lxstat64(int ver, const char* pathname, struct stat64* statbuf) noexcept {
     return -1;
   }
   fill_stat64_buf(statbuf, rel.value, info);
+  vfs_log(std::string("hook=__lxstat64 path=") + pathname + " rc=0 errno=0");
   return 0;
 }
 
@@ -2438,6 +2518,7 @@ int __fxstatat(int ver, int dirfd, const char* pathname, struct stat* statbuf, i
     return -1;
   }
   fill_stat_buf(statbuf, rel.value, info);
+  vfs_log("hook=__fxstatat path=" + full_path + " rc=0 errno=0");
   return 0;
 }
 
@@ -2460,6 +2541,7 @@ int __fxstatat64(int ver, int dirfd, const char* pathname, struct stat64* statbu
     return -1;
   }
   fill_stat64_buf(statbuf, rel.value, info);
+  vfs_log("hook=__fxstatat64 path=" + full_path + " rc=0 errno=0");
   return 0;
 }
 
@@ -2847,7 +2929,8 @@ int statvfs(const char* path, struct statvfs* buf) noexcept {
   }
   HookGuard guard;
   fill_synthetic_statvfs(buf);
-  vfs_log(std::string("hook=statvfs path=") + path + " rc=0");
+  vfs_log(std::string("hook=statvfs path=") + path + " rc=0 f_flag=" +
+          std::to_string(buf->f_flag) + " f_fsid=" + std::to_string(buf->f_fsid));
   return 0;
 }
 
@@ -2861,7 +2944,8 @@ int statvfs64(const char* path, struct statvfs64* buf) noexcept {
   }
   HookGuard guard;
   fill_synthetic_statvfs(buf);
-  vfs_log(std::string("hook=statvfs64 path=") + path + " rc=0");
+  vfs_log(std::string("hook=statvfs64 path=") + path + " rc=0 f_flag=" +
+          std::to_string(buf->f_flag) + " f_fsid=" + std::to_string(buf->f_fsid));
   return 0;
 }
 
@@ -2875,7 +2959,9 @@ int statfs(const char* path, struct statfs* buf) noexcept {
   }
   HookGuard guard;
   fill_synthetic_statfs(buf);
-  vfs_log(std::string("hook=statfs path=") + path + " rc=0");
+  vfs_log(std::string("hook=statfs path=") + path + " rc=0 f_flags=" +
+          std::to_string(buf->f_flags) + " f_fsid=" +
+          std::to_string(buf->f_fsid.__val[0]) + ":" + std::to_string(buf->f_fsid.__val[1]));
   return 0;
 }
 
@@ -2889,7 +2975,9 @@ int statfs64(const char* path, struct statfs64* buf) noexcept {
   }
   HookGuard guard;
   fill_synthetic_statfs(buf);
-  vfs_log(std::string("hook=statfs64 path=") + path + " rc=0");
+  vfs_log(std::string("hook=statfs64 path=") + path + " rc=0 f_flags=" +
+          std::to_string(buf->f_flags) + " f_fsid=" +
+          std::to_string(buf->f_fsid.__val[0]) + ":" + std::to_string(buf->f_fsid.__val[1]));
   return 0;
 }
 
@@ -2902,7 +2990,8 @@ int fstatvfs(int fd, struct statvfs* buf) noexcept {
   }
   HookGuard guard;
   fill_synthetic_statvfs(buf);
-  vfs_log("hook=fstatvfs fd=" + std::to_string(fd) + " rc=0");
+  vfs_log("hook=fstatvfs fd=" + std::to_string(fd) + " rc=0 f_flag=" +
+          std::to_string(buf->f_flag) + " f_fsid=" + std::to_string(buf->f_fsid));
   return 0;
 }
 
@@ -2915,7 +3004,8 @@ int fstatvfs64(int fd, struct statvfs64* buf) noexcept {
   }
   HookGuard guard;
   fill_synthetic_statvfs(buf);
-  vfs_log("hook=fstatvfs64 fd=" + std::to_string(fd) + " rc=0");
+  vfs_log("hook=fstatvfs64 fd=" + std::to_string(fd) + " rc=0 f_flag=" +
+          std::to_string(buf->f_flag) + " f_fsid=" + std::to_string(buf->f_fsid));
   return 0;
 }
 
@@ -2928,7 +3018,9 @@ int fstatfs(int fd, struct statfs* buf) noexcept {
   }
   HookGuard guard;
   fill_synthetic_statfs(buf);
-  vfs_log("hook=fstatfs fd=" + std::to_string(fd) + " rc=0");
+  vfs_log("hook=fstatfs fd=" + std::to_string(fd) + " rc=0 f_flags=" +
+          std::to_string(buf->f_flags) + " f_fsid=" +
+          std::to_string(buf->f_fsid.__val[0]) + ":" + std::to_string(buf->f_fsid.__val[1]));
   return 0;
 }
 
@@ -2941,8 +3033,139 @@ int fstatfs64(int fd, struct statfs64* buf) noexcept {
   }
   HookGuard guard;
   fill_synthetic_statfs(buf);
-  vfs_log("hook=fstatfs64 fd=" + std::to_string(fd) + " rc=0");
+  vfs_log("hook=fstatfs64 fd=" + std::to_string(fd) + " rc=0 f_flags=" +
+          std::to_string(buf->f_flags) + " f_fsid=" +
+          std::to_string(buf->f_fsid.__val[0]) + ":" + std::to_string(buf->f_fsid.__val[1]));
   return 0;
+}
+
+#undef fstat
+int fstat(int fd, struct stat* statbuf) noexcept {
+  FstatFn rs = real_fstat();
+  if (!rs) { errno = EIO; return -1; }
+  int rc = rs(fd, statbuf);
+  if (!g_in_hook && env_log_path() && hooks_enabled_for_process() && is_tracked_vfs_fd(fd)) {
+    HookGuard guard;
+    int saved_errno = errno;
+    vfs_log("diag hook=fstat fd=" + std::to_string(fd) + " rc=" + std::to_string(rc) +
+            " mode=" + (rc == 0 && statbuf ? std::to_string(statbuf->st_mode) : "0") +
+            " dev=" + (rc == 0 && statbuf ? std::to_string(statbuf->st_dev) : "0"));
+    errno = saved_errno;
+  }
+  return rc;
+}
+
+#undef fstat64
+int fstat64(int fd, struct stat64* statbuf) noexcept {
+  Fstat64Fn rs = real_fstat64();
+  if (!rs) { errno = EIO; return -1; }
+  int rc = rs(fd, statbuf);
+  if (!g_in_hook && env_log_path() && hooks_enabled_for_process() && is_tracked_vfs_fd(fd)) {
+    HookGuard guard;
+    int saved_errno = errno;
+    vfs_log("diag hook=fstat64 fd=" + std::to_string(fd) + " rc=" + std::to_string(rc) +
+            " mode=" + (rc == 0 && statbuf ? std::to_string(statbuf->st_mode) : "0") +
+            " dev=" + (rc == 0 && statbuf ? std::to_string(statbuf->st_dev) : "0"));
+    errno = saved_errno;
+  }
+  return rc;
+}
+
+int __fxstat(int ver, int fd, struct stat* statbuf) noexcept {
+  FxstatFn rs = real_fxstat();
+  if (!rs) { errno = EIO; return -1; }
+  int rc = rs(ver, fd, statbuf);
+  if (!g_in_hook && env_log_path() && hooks_enabled_for_process() && is_tracked_vfs_fd(fd)) {
+    HookGuard guard;
+    int saved_errno = errno;
+    vfs_log("diag hook=__fxstat fd=" + std::to_string(fd) + " rc=" + std::to_string(rc) +
+            " mode=" + (rc == 0 && statbuf ? std::to_string(statbuf->st_mode) : "0") +
+            " dev=" + (rc == 0 && statbuf ? std::to_string(statbuf->st_dev) : "0"));
+    errno = saved_errno;
+  }
+  return rc;
+}
+
+int __fxstat64(int ver, int fd, struct stat64* statbuf) noexcept {
+  Fxstat64Fn rs = real_fxstat64();
+  if (!rs) { errno = EIO; return -1; }
+  int rc = rs(ver, fd, statbuf);
+  if (!g_in_hook && env_log_path() && hooks_enabled_for_process() && is_tracked_vfs_fd(fd)) {
+    HookGuard guard;
+    int saved_errno = errno;
+    vfs_log("diag hook=__fxstat64 fd=" + std::to_string(fd) + " rc=" + std::to_string(rc) +
+            " mode=" + (rc == 0 && statbuf ? std::to_string(statbuf->st_mode) : "0") +
+            " dev=" + (rc == 0 && statbuf ? std::to_string(statbuf->st_dev) : "0"));
+    errno = saved_errno;
+  }
+  return rc;
+}
+
+FILE* setmntent(const char* filename, const char* type) noexcept {
+  SetmntentFn rf = real_setmntent();
+  if (!rf) { errno = EIO; return nullptr; }
+  if (g_in_hook || !env_log_path() || !hooks_enabled_for_process()) {
+    return rf(filename, type);
+  }
+  HookGuard guard;
+  FILE* fp = rf(filename, type);
+  if (filename) {
+    int saved_errno = errno;
+    vfs_log(std::string("diag hook=setmntent path=") + filename +
+            " type=" + (type ? type : "") + " ok=" + (fp ? "1" : "0"));
+    if (fp) {
+      std::lock_guard<std::mutex> lock(g_mntent_mutex);
+      g_mntent_fps[fp] = filename;
+    }
+    errno = saved_errno;
+  }
+  return fp;
+}
+
+struct mntent* getmntent(FILE* stream) noexcept {
+  GetmntentFn rf = real_getmntent();
+  if (!rf) return nullptr;
+  if (!g_in_hook && env_log_path() && hooks_enabled_for_process() && stream) {
+    std::string fname;
+    {
+      std::lock_guard<std::mutex> lock(g_mntent_mutex);
+      auto it = g_mntent_fps.find(stream);
+      if (it != g_mntent_fps.end()) {
+        fname = std::move(it->second);
+        g_mntent_fps.erase(it);
+      }
+    }
+    if (!fname.empty()) {
+      HookGuard guard;
+      int saved_errno = errno;
+      vfs_log("diag hook=getmntent path=" + fname);
+      errno = saved_errno;
+    }
+  }
+  return rf(stream);
+}
+
+struct mntent* getmntent_r(FILE* stream, struct mntent* mntbuf, char* buf, int buflen) noexcept {
+  GetmntentRFn rf = real_getmntent_r();
+  if (!rf) return nullptr;
+  if (!g_in_hook && env_log_path() && hooks_enabled_for_process() && stream) {
+    std::string fname;
+    {
+      std::lock_guard<std::mutex> lock(g_mntent_mutex);
+      auto it = g_mntent_fps.find(stream);
+      if (it != g_mntent_fps.end()) {
+        fname = std::move(it->second);
+        g_mntent_fps.erase(it);
+      }
+    }
+    if (!fname.empty()) {
+      HookGuard guard;
+      int saved_errno = errno;
+      vfs_log("diag hook=getmntent_r path=" + fname);
+      errno = saved_errno;
+    }
+  }
+  return rf(stream, mntbuf, buf, buflen);
 }
 
 // ---------- Option A: libdbus-1 & sd-bus (libsystemd) LD_PRELOAD hooks ----------
@@ -2959,6 +3182,7 @@ int dbus_connection_send_with_reply(void* conn, void* msg, void** pending_ret,
   const char* path = a.msg_get_path ? a.msg_get_path(msg) : nullptr;
   const char* iface = a.msg_get_iface ? a.msg_get_iface(msg) : nullptr;
   const char* member = a.msg_get_member ? a.msg_get_member(msg) : nullptr;
+  log_synthetic_dbus_diag("dbus_send_with_reply", "libdbus-1", dest, path, iface, member);
 
   if (cratebridge::vfs::is_synthetic_drive_unmount_call(dest, path, iface, member)) {
     daemon_eject();
@@ -2989,6 +3213,7 @@ void* dbus_connection_send_with_reply_and_block(void* conn, void* msg,
   const char* path = a.msg_get_path ? a.msg_get_path(msg) : nullptr;
   const char* iface = a.msg_get_iface ? a.msg_get_iface(msg) : nullptr;
   const char* member = a.msg_get_member ? a.msg_get_member(msg) : nullptr;
+  log_synthetic_dbus_diag("dbus_send_with_reply_and_block", "libdbus-1", dest, path, iface, member);
 
   if (cratebridge::vfs::is_synthetic_drive_unmount_call(dest, path, iface, member)) {
     daemon_eject();
@@ -3041,6 +3266,7 @@ int sd_bus_call(void* bus, void* m, std::uint64_t usec, void* ret_error, void** 
   const char* path = a.msg_get_path ? a.msg_get_path(m) : nullptr;
   const char* iface = a.msg_get_iface ? a.msg_get_iface(m) : nullptr;
   const char* member = a.msg_get_member ? a.msg_get_member(m) : nullptr;
+  log_synthetic_dbus_diag("sd_bus_call", "libsystemd", dest, path, iface, member);
 
   if (cratebridge::vfs::is_synthetic_drive_unmount_call(dest, path, iface, member)) {
     daemon_eject();
@@ -3070,6 +3296,7 @@ int sd_bus_call_methodv(void* bus, const char* destination, const char* path,
     return a.call_methodv(bus, destination, path, interface, member, ret_error, reply, types, ap);
   }
   HookGuard guard;
+  log_synthetic_dbus_diag("sd_bus_call_methodv", "libsystemd", destination, path, interface, member);
   if (cratebridge::vfs::is_synthetic_drive_unmount_call(destination, path, interface, member)) {
     daemon_eject();
     if (ret_error && a.error_set) {

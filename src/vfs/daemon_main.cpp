@@ -255,26 +255,23 @@ struct DaemonContext {
 
   void build_mount_table() {
     meta_clear();
-    std::map<std::string, int> counts;
-    std::vector<std::string> sanitized;
-    sanitized.reserve(state.settings.profiles.size());
-    for (const auto& p : state.settings.profiles) {
-      std::string s = sanitize_folder_name(p.label);
-      sanitized.push_back(s);
-      if (!s.empty()) counts[s]++;
-    }
     std::set<std::string> used;
     for (std::size_t i = 0; i < state.settings.profiles.size(); ++i) {
       const auto& p = state.settings.profiles[i];
       if (p.kind != cratebridge::SourceKind::Smb && p.kind != cratebridge::SourceKind::Afp) {
         continue;
       }
-      std::string folder = sanitized[i];
-      if (folder.empty() || counts[folder] > 1 || used.count(folder) > 0) {
-        folder = sanitize_folder_name(p.id);
+      std::string base = cratebridge::vfs::format_mount_folder_name(p.label, p.share, p.subpath);
+      if (base.empty()) {
+        base = sanitize_folder_name(p.id);
       }
-      if (folder.empty() || used.count(folder) > 0) {
-        folder = "profile_" + std::to_string(i + 1);
+      if (base.empty()) {
+        base = "profile_" + std::to_string(i + 1);
+      }
+      std::string folder = base;
+      std::size_t suffix = 2;
+      while (used.count(folder) > 0) {
+        folder = base + "_" + std::to_string(suffix++);
       }
       used.insert(folder);
       DaemonMount m;
