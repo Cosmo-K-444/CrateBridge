@@ -143,12 +143,14 @@ Error CredentialVault::set_dont_ask_again(bool enabled,
     fs::remove(auto_unlock_path_, ec);
     return Error::success();
   }
-  if (passphrase.empty()) {
+  const std::string& effective_passphrase =
+      (!passphrase.empty()) ? passphrase : (unlocked_ ? active_passphrase_ : passphrase);
+  if (effective_passphrase.empty()) {
     return Error::make(ErrorCode::AuthFailed, "Passphrase required to enable auto-unlock");
   }
-  std::vector<std::uint8_t> masked(passphrase.size());
-  for (std::size_t i = 0; i < passphrase.size(); ++i) {
-    masked[i] = static_cast<std::uint8_t>(passphrase[i]) ^ 0x5Au;
+  std::vector<std::uint8_t> masked(effective_passphrase.size());
+  for (std::size_t i = 0; i < effective_passphrase.size(); ++i) {
+    masked[i] = static_cast<std::uint8_t>(effective_passphrase[i]) ^ 0x5Au;
   }
   std::string hex(masked.size() * 2 + 1, '\0');
   sodium_bin2hex(&hex[0], hex.size(), masked.data(), masked.size());

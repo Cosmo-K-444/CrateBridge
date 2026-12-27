@@ -79,7 +79,7 @@ std::vector<LocalDriveInfo> LocalSource::discover_drives() {
   };
   scan_parent("/media");
   scan_parent("/mnt");
-  add_candidate("Storage", "/storage");
+  add_candidate("User", "/storage");
 
   // Also check legacy fixed MPC paths (deduplicated via canonical path).
   struct Candidate { const char* label; const char* path; };

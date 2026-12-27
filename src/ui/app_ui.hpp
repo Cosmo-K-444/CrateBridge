@@ -49,6 +49,15 @@ enum class UiScreen {
   Diagnostics,
 };
 
+enum class EncoderFocus {
+  BrowseList,
+  Warp,
+  Bpm,
+  Pitch,
+  Vol,
+  Seek,
+};
+
 // Full 1280x800 Matte Black + Crimson LVGL 10 UI (software rendering, touch primary).
 // Wired directly to existing backend engines via AppServices.
 class AppUi {
@@ -114,6 +123,10 @@ class AppUi {
   bool is_initialized() const { return initialized_; }
   float preview_volume() const { return preview_volume_; }
   bool grid_view_enabled() const { return grid_view_; }
+  EncoderFocus encoder_focus() const { return encoder_focus_; }
+  void set_encoder_focus(EncoderFocus focus);
+  int pitch_override_semitones() const { return pitch_override_semitones_; }
+  float seek_ratio() const { return seek_ratio_; }
   std::string current_source_label() const { return current_source_label_; }
   std::string current_dir_id() const { return current_dir_id_; }
   std::string connected_profile_id() const { return state_.health.connected_profile_id; }
@@ -135,6 +148,7 @@ class AppUi {
   void rebuild_mount_list();
   void update_sidebar_highlight();
   void update_transport_labels();
+  void update_encoder_focus_styles();
   void update_top_bar();
   void update_mount_form_mode();
   void set_guest_fields_disabled(bool is_guest);
@@ -164,6 +178,7 @@ class AppUi {
   std::vector<Node> entries_;
   int selected_index_ = -1;
   bool grid_view_ = false;
+  EncoderFocus encoder_focus_ = EncoderFocus::BrowseList;
   std::uint32_t last_tap_index_ = 0xFFFFFFFFu;
   std::uint32_t last_tap_tick_ms_ = 0;
   std::uint32_t ui_clock_ms_ = 0;
@@ -251,6 +266,10 @@ class AppUi {
   void* pitch_label_ = nullptr;
   void* vol_slider_ = nullptr;
   void* seek_slider_ = nullptr;
+  void* bpm_focus_obj_ = nullptr;
+  void* pitch_focus_obj_ = nullptr;
+  void* vol_focus_obj_ = nullptr;
+  void* seek_focus_obj_ = nullptr;
   void* keyboard_ = nullptr;
   void* kb_toolbar_ = nullptr;
   void* active_kb_panel_ = nullptr;

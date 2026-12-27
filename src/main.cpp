@@ -122,6 +122,14 @@ int main(int argc, char** argv) {
   cratebridge::DrmEvdevBackend display;
   cratebridge::RawMidiInput rawmidi;
   cratebridge::CredentialVault vault(vault_path, autounlock_path);
+  if (state.settings.vault_dont_ask_again && vault.is_dont_ask_again_enabled()) {
+    cratebridge::Error auto_err = vault.try_auto_unlock();
+    if (auto_err.ok()) {
+      std::cout << "Vault auto-unlocked from saved local token.\n";
+    } else {
+      std::cout << "Vault auto-unlock skipped: " << auto_err.message << "\n";
+    }
+  }
   cratebridge::WebCompanionServer web(state, vault);
 
   // Initialize display BEFORE printing DRM backend status.

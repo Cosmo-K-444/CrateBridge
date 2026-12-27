@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>
@@ -5,6 +7,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -18,10 +23,15 @@
 #include "core/app_state.hpp"
 #include "core/logger.hpp"
 #include "core/path_safety.hpp"
+#include "core/remote_source.hpp"
+#include "core/source_registry.hpp"
+#include "platform/vault.hpp"
 #include "vfs/staging_cache.hpp"
 #include "vfs/vfs_protocol.hpp"
 
 namespace {
+
+namespace fs = std::filesystem;
 
 volatile std::sig_atomic_t g_stop = 0;
 
@@ -97,9 +107,156 @@ void block_nonessential_signals() {
   ::sigprocmask(SIG_BLOCK, &mask, nullptr);
 }
 
-void handle_client(int client_fd,
-                   const cratebridge::AppState& state,
-                   cratebridge::vfs::StagingCache& cache) {
+int error_to_errno(const cratebridge::Error& err) {
+  switch (err.code) {
+    case cratebridge::ErrorCode::NotFound:
+      return ENOENT;
+    case cratebridge::ErrorCode::Timeout:
+      return ETIMEDOUT;
+    case cratebridge::ErrorCode::AuthFailed:
+    case cratebridge::ErrorCode::PermissionDenied:
+      return EACCES;
+    case cratebridge::ErrorCode::InvalidArgument:
+      return EINVAL;
+    case cratebridge::ErrorCode::Unsupported:
+      return ENOSYS;
+    default:
+      return EIO;
+  }
+}
+
+std::string sanitize_folder_name(const std::string& raw) {
+  std::string out;
+  out.reserve(raw.size());
+  for (unsigned char ch : raw) {
+    if (std::isalnum(ch) || ch == '-' || ch == '_' || ch == '.' || ch == ' ') {
+      out.push_back(static_cast<char>(ch));
+    } else {
+      out.push_back('_');
+    }
+  }
+  while (!out.empty() && (out.front() == ' ' || out.front() == '.')) out.erase(out.begin());
+  while (!out.empty() && (out.back() == ' ' || out.back() == '.')) out.pop_back();
+  if (out == "." || out == "..") return "";
+  return out;
+}
+
+struct DaemonMount {
+  std::string folder_name;
+  cratebridge::SourceProfile profile;
+  std::unique_ptr<cratebridge::RemoteSource> source;
+  bool connected = false;
+};
+
+struct DaemonContext {
+  cratebridge::AppState state;
+  cratebridge::SourceRegistry registry;
+  cratebridge::CredentialVault vault;
+  cratebridge::vfs::StagingCache cache;
+  std::vector<DaemonMount> mounts;
+  std::map<std::string, std::size_t> by_folder;
+
+  DaemonContext(cratebridge::AppState s,
+                const std::string& vault_path,
+                const std::string& autounlock_path,
+                const std::string& cache_dir)
+      : state(std::move(s)),
+        registry(cratebridge::SourceRegistry::create_default()),
+        vault(vault_path, autounlock_path),
+        cache(cache_dir) {
+    if (state.settings.vault_dont_ask_again && vault.is_dont_ask_again_enabled()) {
+      auto err = vault.try_auto_unlock();
+      if (!err.ok()) {
+        cratebridge::Logger::instance().log(cratebridge::LogLevel::Warn, "vfs-daemon",
+                                            "Auto-unlock skipped: " + err.message);
+      }
+    }
+    build_mount_table();
+  }
+
+  void build_mount_table() {
+    std::map<std::string, int> counts;
+    std::vector<std::string> sanitized;
+    sanitized.reserve(state.settings.profiles.size());
+    for (const auto& p : state.settings.profiles) {
+      std::string s = sanitize_folder_name(p.label);
+      sanitized.push_back(s);
+      if (!s.empty()) counts[s]++;
+    }
+    std::set<std::string> used;
+    for (std::size_t i = 0; i < state.settings.profiles.size(); ++i) {
+      const auto& p = state.settings.profiles[i];
+      if (p.kind != cratebridge::SourceKind::Smb && p.kind != cratebridge::SourceKind::Afp) {
+        continue;
+      }
+      std::string folder = sanitized[i];
+      if (folder.empty() || counts[folder] > 1 || used.count(folder) > 0) {
+        folder = sanitize_folder_name(p.id);
+      }
+      if (folder.empty() || used.count(folder) > 0) {
+        folder = "profile_" + std::to_string(i + 1);
+      }
+      used.insert(folder);
+      DaemonMount m;
+      m.folder_name = folder;
+      m.profile = p;
+      by_folder[folder] = mounts.size();
+      mounts.push_back(std::move(m));
+    }
+  }
+
+  cratebridge::Error ensure_connected(DaemonMount& m) {
+    if (m.connected && m.source) return cratebridge::Error::success();
+    auto src = registry.create(m.profile.kind);
+    if (!src) {
+      return cratebridge::Error::make(cratebridge::ErrorCode::Unsupported,
+                                      "Source backend unavailable");
+    }
+    cratebridge::ConnectionCredentials creds;
+    creds.username = m.profile.username;
+    creds.guest = m.profile.guest;
+    if (!m.profile.guest && !m.profile.secret_vault_key.empty() && vault.is_unlocked()) {
+      auto sec = vault.get_secret(m.profile.secret_vault_key);
+      if (sec.ok()) creds.password = sec.value;
+    }
+    cratebridge::Error err = src->connect(m.profile, creds);
+    if (!err.ok()) {
+      return err;
+    }
+    m.source = std::move(src);
+    m.connected = true;
+    return cratebridge::Error::success();
+  }
+
+  DaemonMount* resolve_mount(const std::string& norm_path, std::string& rel_inside) {
+    auto slash = norm_path.find('/');
+    std::string head = (slash == std::string::npos) ? norm_path : norm_path.substr(0, slash);
+    rel_inside = (slash == std::string::npos) ? "" : norm_path.substr(slash + 1);
+    auto it = by_folder.find(head);
+    if (it == by_folder.end()) return nullptr;
+    return &mounts[it->second];
+  }
+
+  cratebridge::Node make_node(const DaemonMount& m, const std::string& rel_inside,
+                              bool is_dir = true) const {
+    cratebridge::Node n;
+    n.source = m.profile.kind;
+    n.id = rel_inside;
+    auto slash = rel_inside.rfind('/');
+    n.name = (slash == std::string::npos) ? rel_inside : rel_inside.substr(slash + 1);
+    n.kind = is_dir ? cratebridge::NodeKind::Directory : cratebridge::NodeKind::File;
+    return n;
+  }
+
+  std::string join_subpath(const cratebridge::SourceProfile& p,
+                           const std::string& rel_inside) const {
+    if (p.subpath.empty()) return rel_inside;
+    if (rel_inside.empty()) return p.subpath;
+    return p.subpath + "/" + rel_inside;
+  }
+};
+
+void handle_client(int client_fd, DaemonContext& ctx) {
   apply_socket_timeouts(client_fd, cratebridge::vfs::kVfsSocketTimeoutMs);
   cratebridge::vfs::VfsFrame req;
   if (!recv_frame(client_fd, req)) return;
@@ -112,15 +269,16 @@ void handle_client(int client_fd,
   std::string op = j.value("op", std::string{});
   std::string path = j.value("path", std::string{});
 
-  // Explicitly refuse destructive remote operations (D14).
   if (cratebridge::vfs::is_disallowed_remote_op(op)) {
     send_json(client_fd, {{"ok", false}, {"errno", EROFS},
-                          {"error", "rename/move/delete disabled on remote mounts"}});
+                          {"error", "read-only remote mount: operation disabled"}});
     return;
   }
 
   if (op == "ping") {
-    send_json(client_fd, {{"ok", true}, {"profiles", state.settings.profiles.size()}});
+    send_json(client_fd, {{"ok", true},
+                          {"profiles", ctx.mounts.size()},
+                          {"vault_unlocked", ctx.vault.is_unlocked()}});
     return;
   }
 
@@ -130,39 +288,119 @@ void handle_client(int client_fd,
     return;
   }
 
+  if (op == "list") {
+    auto arr = nlohmann::json::array();
+    if (norm.value.empty()) {
+      for (const auto& m : ctx.mounts) {
+        arr.push_back({{"name", m.folder_name},
+                       {"is_dir", true},
+                       {"label", m.profile.label},
+                       {"profile_id", m.profile.id}});
+      }
+      send_json(client_fd, {{"ok", true}, {"entries", arr}});
+      return;
+    }
+    std::string rel_inside;
+    DaemonMount* m = ctx.resolve_mount(norm.value, rel_inside);
+    if (!m) {
+      send_json(client_fd, {{"ok", false}, {"errno", ENOENT}, {"error", "unknown mount"}});
+      return;
+    }
+    auto conn_err = ctx.ensure_connected(*m);
+    if (!conn_err.ok()) {
+      send_json(client_fd, {{"ok", false},
+                            {"errno", error_to_errno(conn_err)},
+                            {"error", conn_err.message}});
+      return;
+    }
+    std::string remote_rel = ctx.join_subpath(m->profile, rel_inside);
+    auto res = m->source->list(ctx.make_node(*m, remote_rel, true));
+    if (!res.ok()) {
+      send_json(client_fd, {{"ok", false},
+                            {"errno", error_to_errno(res.error)},
+                            {"error", res.error.message}});
+      return;
+    }
+    for (const auto& e : res.value.entries) {
+      arr.push_back({{"name", e.name},
+                     {"is_dir", e.kind == cratebridge::NodeKind::Directory},
+                     {"size", e.size}});
+    }
+    send_json(client_fd, {{"ok", true}, {"entries", arr}});
+    return;
+  }
+
   if (op == "stat" || op == "open") {
     if (norm.value.empty()) {
       send_json(client_fd, {{"ok", true}, {"is_dir", true}, {"size", 0}});
       return;
     }
-    auto staged = cache.lookup(norm.value);
+    auto staged = ctx.cache.lookup(norm.value);
+    if (staged.ok() && op == "open") {
+      send_json(client_fd, {{"ok", true}, {"staged_path", staged.value}, {"is_dir", false}});
+      return;
+    }
+    std::string rel_inside;
+    DaemonMount* m = ctx.resolve_mount(norm.value, rel_inside);
+    if (!m) {
+      send_json(client_fd, {{"ok", false}, {"errno", ENOENT}, {"error", "unknown mount"}});
+      return;
+    }
+    if (rel_inside.empty()) {
+      send_json(client_fd, {{"ok", true}, {"is_dir", true}, {"size", 0}});
+      return;
+    }
+    auto conn_err = ctx.ensure_connected(*m);
+    if (!conn_err.ok()) {
+      send_json(client_fd, {{"ok", false},
+                            {"errno", error_to_errno(conn_err)},
+                            {"error", conn_err.message}});
+      return;
+    }
+    std::string remote_rel = ctx.join_subpath(m->profile, rel_inside);
+    auto meta = m->source->stat(ctx.make_node(*m, remote_rel, false));
+    if (!meta.ok()) {
+      send_json(client_fd, {{"ok", false},
+                            {"errno", error_to_errno(meta.error)},
+                            {"error", meta.error.message}});
+      return;
+    }
+    if (meta.value.node.kind == cratebridge::NodeKind::Directory) {
+      send_json(client_fd, {{"ok", true}, {"is_dir", true}, {"size", 0}});
+      return;
+    }
+    if (op == "stat") {
+      send_json(client_fd, {{"ok", true},
+                            {"is_dir", false},
+                            {"size", meta.value.node.size}});
+      return;
+    }
     if (staged.ok()) {
       send_json(client_fd, {{"ok", true}, {"staged_path", staged.value}, {"is_dir", false}});
       return;
     }
-    // Option B scaffold: remote SMB2/3 + AFP fetch hook plugs in here once
-    // verified on target hardware with manual LD_PRELOAD testing.
-    send_json(client_fd, {{"ok", false}, {"errno", EIO},
-                          {"error", "remote staging backend offline (scaffold)"}});
-    return;
-  }
-
-  if (op == "list") {
-    auto arr = nlohmann::json::array();
-    if (norm.value.empty()) {
-      for (const auto& p : state.settings.profiles) {
-        arr.push_back({{"name", p.id}, {"is_dir", true}, {"label", p.label}});
-      }
-      send_json(client_fd, {{"ok", true}, {"entries", arr}});
+    auto bytes = m->source->read_range(
+        meta.value.node, 0, static_cast<std::size_t>(meta.value.node.size));
+    if (!bytes.ok()) {
+      send_json(client_fd, {{"ok", false},
+                            {"errno", error_to_errno(bytes.error)},
+                            {"error", bytes.error.message}});
       return;
     }
-    send_json(client_fd, {{"ok", false}, {"errno", EIO},
-                          {"error", "remote list backend offline (scaffold)"}});
+    auto put_res = ctx.cache.put(norm.value, bytes.value);
+    if (!put_res.ok()) {
+      send_json(client_fd, {{"ok", false}, {"errno", EIO}, {"error", put_res.error.message}});
+      return;
+    }
+    send_json(client_fd, {{"ok", true},
+                          {"staged_path", put_res.value},
+                          {"is_dir", false},
+                          {"size", bytes.value.size()}});
     return;
   }
 
   if (op == "write_stage") {
-    auto put_res = cache.put(norm.value, req.binary_data);
+    auto put_res = ctx.cache.put(norm.value, req.binary_data);
     if (!put_res.ok()) {
       send_json(client_fd, {{"ok", false}, {"errno", EIO}, {"error", put_res.error.message}});
       return;
@@ -180,15 +418,27 @@ int main(int argc, char** argv) {
   std::string sock_path = cratebridge::vfs::kDefaultSocketPath;
   std::string settings_path = "/tmp/cratebridge-settings.json";
   std::string cache_dir = "/tmp/cratebridge-vfs-cache";
+  std::string vault_path;
+  std::string autounlock_path;
 
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     if (a == "--socket" && i + 1 < argc) sock_path = argv[++i];
     else if (a == "--settings" && i + 1 < argc) settings_path = argv[++i];
     else if (a == "--cache-dir" && i + 1 < argc) cache_dir = argv[++i];
+    else if (a == "--vault" && i + 1 < argc) vault_path = argv[++i];
+    else if (a == "--autounlock" && i + 1 < argc) autounlock_path = argv[++i];
   }
 
-  // Always run below MPC audio priority (nice 10) and mask non-essential signals.
+  const fs::path settings_dir = fs::path(settings_path).parent_path();
+  if (vault_path.empty()) {
+    vault_path = (settings_dir.empty() ? fs::path(".") : settings_dir / "cratebridge.vault").string();
+  }
+  if (autounlock_path.empty()) {
+    autounlock_path =
+        (settings_dir.empty() ? fs::path(".") : settings_dir / "cratebridge.autounlock").string();
+  }
+
   if (::nice(10) == -1 && errno != 0) {
     cratebridge::Logger::instance().log(cratebridge::LogLevel::Warn, "vfs-daemon",
                                         "nice(10) did not adjust priority");
@@ -203,7 +453,7 @@ int main(int argc, char** argv) {
   if (loaded.ok()) {
     state.settings = std::move(loaded.value);
   }
-  cratebridge::vfs::StagingCache cache(cache_dir);
+  DaemonContext ctx(std::move(state), vault_path, autounlock_path, cache_dir);
 
   ::unlink(sock_path.c_str());
   int srv_fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
@@ -234,10 +484,10 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  // Short accept timeout so SIGTERM exits promptly.
   apply_socket_timeouts(srv_fd, 500);
   std::cout << "cratebridge-daemon listening on " << sock_path
-            << " profiles=" << state.settings.profiles.size() << "\n";
+            << " mounts=" << ctx.mounts.size()
+            << " vault_unlocked=" << (ctx.vault.is_unlocked() ? "yes" : "no") << "\n";
 
   while (!g_stop) {
     int cfd = ::accept(srv_fd, nullptr, nullptr);
@@ -245,7 +495,7 @@ int main(int argc, char** argv) {
       if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
       break;
     }
-    handle_client(cfd, state, cache);
+    handle_client(cfd, ctx);
     ::close(cfd);
   }
 

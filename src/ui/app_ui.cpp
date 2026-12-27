@@ -941,22 +941,37 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_t* da_lbl = make_lbl(vcard, "Don't ask again", kColText);
   lv_obj_align(da_lbl, LV_ALIGN_TOP_LEFT, 0, 118);
 
+  const bool da_enabled =
+      state_.settings.vault_dont_ask_again &&
+      (svc_.vault && svc_.vault->is_dont_ask_again_enabled());
   lv_obj_t* da_sw = lv_switch_create(vcard);
   style_switch_crimson(da_sw);
-  lv_obj_remove_state(da_sw, LV_STATE_CHECKED);
+  if (da_enabled) lv_obj_add_state(da_sw, LV_STATE_CHECKED);
+  else lv_obj_remove_state(da_sw, LV_STATE_CHECKED);
   lv_obj_align(da_sw, LV_ALIGN_TOP_LEFT, 150, 114);
   lv_obj_add_event_cb(da_sw, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     if (!self->svc_.vault) return;
     bool on = lv_obj_has_state(static_cast<lv_obj_t*>(self->vault_auto_sw_), LV_STATE_CHECKED);
-    self->svc_.vault->set_dont_ask_again(on, ta_text(self->vault_pin_ta_));
+    Error err = self->svc_.vault->set_dont_ask_again(on, ta_text(self->vault_pin_ta_));
+    if (!err.ok()) {
+      if (on) lv_obj_remove_state(static_cast<lv_obj_t*>(self->vault_auto_sw_), LV_STATE_CHECKED);
+      else lv_obj_add_state(static_cast<lv_obj_t*>(self->vault_auto_sw_), LV_STATE_CHECKED);
+      self->set_status_text("Auto-unlock error: " + err.message);
+      self->set_mount_inline_msg("Auto-unlock failed: " + err.message, true);
+      self->update_top_bar();
+      return;
+    }
     self->state_.settings.vault_dont_ask_again = on;
     self->persist_settings();
+    self->set_mount_inline_msg(on ? "Auto-unlock enabled." : "Auto-unlock disabled.", false);
     self->update_top_bar();
   }, LV_EVENT_VALUE_CHANGED, this);
   vault_auto_sw_ = da_sw;
 
-  lv_obj_t* vs_lbl = make_lbl(vcard, "Vault: LOCKED", kColMuted);
+  const bool v_unlocked = svc_.vault && svc_.vault->is_unlocked();
+  lv_obj_t* vs_lbl = make_lbl(vcard, v_unlocked ? "Vault: UNLOCKED" : "Vault: LOCKED",
+                              v_unlocked ? kColText : kColMuted);
   lv_obj_align(vs_lbl, LV_ALIGN_TOP_LEFT, 0, 174);
   vault_status_label_ = vs_lbl;
 
@@ -1097,6 +1112,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
                   self->state_.settings.warp.pitch_warp_enabled);
     self->state_.settings.warp.bpm_warp_enabled = next;
     self->state_.settings.warp.pitch_warp_enabled = next;
+    self->set_encoder_focus(EncoderFocus::Warp);
     self->update_transport_labels();
   }, this);
   lv_obj_align(wb, LV_ALIGN_TOP_LEFT, 148, 0);
@@ -1106,16 +1122,24 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_t* bl = make_lbl(bot, "BPM: 120", kColText);
   lv_obj_set_width(bl, 88);
   lv_obj_align(bl, LV_ALIGN_TOP_LEFT, 292, 15);
+  lv_obj_set_clickable(bl, true);
+  lv_obj_add_event_cb(bl, [](lv_event_t* e) {
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    self->set_encoder_focus(EncoderFocus::Bpm);
+  }, LV_EVENT_CLICKED, this);
   bpm_label_ = bl;
+  bpm_focus_obj_ = bl;
   lv_obj_t* bpm_m = make_btn(bot, "-", 42, 42, kColBtn, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     self->state_.settings.warp.target_bpm = std::max(40.0, self->state_.settings.warp.target_bpm - 1.0);
+    self->set_encoder_focus(EncoderFocus::Bpm);
     self->update_transport_labels();
   }, this);
   lv_obj_align(bpm_m, LV_ALIGN_TOP_LEFT, 384, 3);
   lv_obj_t* bpm_p = make_btn(bot, "+", 42, 42, kColBtn, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     self->state_.settings.warp.target_bpm = std::min(220.0, self->state_.settings.warp.target_bpm + 1.0);
+    self->set_encoder_focus(EncoderFocus::Bpm);
     self->update_transport_labels();
   }, this);
   lv_obj_align(bpm_p, LV_ALIGN_TOP_LEFT, 430, 3);
@@ -1123,16 +1147,24 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_t* pl = make_lbl(bot, "Pitch: +0 st", kColText);
   lv_obj_set_width(pl, 114);
   lv_obj_align(pl, LV_ALIGN_TOP_LEFT, 492, 15);
+  lv_obj_set_clickable(pl, true);
+  lv_obj_add_event_cb(pl, [](lv_event_t* e) {
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    self->set_encoder_focus(EncoderFocus::Pitch);
+  }, LV_EVENT_CLICKED, this);
   pitch_label_ = pl;
+  pitch_focus_obj_ = pl;
   lv_obj_t* pit_m = make_btn(bot, "-", 42, 42, kColBtn, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     self->pitch_override_semitones_ = std::max(-12, self->pitch_override_semitones_ - 1);
+    self->set_encoder_focus(EncoderFocus::Pitch);
     self->update_transport_labels();
   }, this);
   lv_obj_align(pit_m, LV_ALIGN_TOP_LEFT, 610, 3);
   lv_obj_t* pit_p = make_btn(bot, "+", 42, 42, kColBtn, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     self->pitch_override_semitones_ = std::min(12, self->pitch_override_semitones_ + 1);
+    self->set_encoder_focus(EncoderFocus::Pitch);
     self->update_transport_labels();
   }, this);
   lv_obj_align(pit_p, LV_ALIGN_TOP_LEFT, 656, 3);
@@ -1140,6 +1172,12 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_t* vl = make_lbl(bot, "Vol", kColText);
   lv_obj_set_width(vl, 38);
   lv_obj_align(vl, LV_ALIGN_TOP_LEFT, 720, 15);
+  lv_obj_set_clickable(vl, true);
+  lv_obj_add_event_cb(vl, [](lv_event_t* e) {
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    self->set_encoder_focus(EncoderFocus::Vol);
+  }, LV_EVENT_CLICKED, this);
+  vol_focus_obj_ = vl;
   lv_obj_t* vs = lv_slider_create(bot);
   style_slider_crimson(vs);
   lv_obj_set_size(vs, 196, 18);
@@ -1149,6 +1187,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_add_event_cb(vs, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     self->preview_volume_ = static_cast<float>(lv_slider_get_value(static_cast<lv_obj_t*>(self->vol_slider_))) / 100.0f;
+    self->set_encoder_focus(EncoderFocus::Vol);
     if (self->svc_.player) self->svc_.player->set_volume(self->preview_volume_);
   }, LV_EVENT_VALUE_CHANGED, this);
   vol_slider_ = vs;
@@ -1156,6 +1195,12 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_t* sl = make_lbl(bot, "Seek", kColText);
   lv_obj_set_width(sl, 48);
   lv_obj_align(sl, LV_ALIGN_TOP_LEFT, 990, 15);
+  lv_obj_set_clickable(sl, true);
+  lv_obj_add_event_cb(sl, [](lv_event_t* e) {
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    self->set_encoder_focus(EncoderFocus::Seek);
+  }, LV_EVENT_CLICKED, this);
+  seek_focus_obj_ = sl;
   lv_obj_t* ss = lv_slider_create(bot);
   style_slider_crimson(ss);
   lv_obj_set_size(ss, 196, 18);
@@ -1165,11 +1210,13 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_add_event_cb(ss, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     self->seek_ratio_ = static_cast<float>(lv_slider_get_value(static_cast<lv_obj_t*>(self->seek_slider_))) / 100.0f;
+    self->set_encoder_focus(EncoderFocus::Seek);
     if (self->svc_.player) {
       self->svc_.player->seek(self->seek_ratio_ * self->svc_.player->metadata().duration_sec);
     }
   }, LV_EVENT_VALUE_CHANGED, this);
   seek_slider_ = ss;
+  update_encoder_focus_styles();
 
   lv_obj_t* warp_bot_lbl = make_lbl(bot, warp_indicator_.c_str(), kColWarn);
   lv_obj_set_size(warp_bot_lbl, W - 32, 20);
@@ -1485,12 +1532,38 @@ void AppUi::update_top_bar() {
 #endif
 }
 
+void AppUi::set_encoder_focus(EncoderFocus focus) {
+  encoder_focus_ = focus;
+  update_encoder_focus_styles();
+}
+
+void AppUi::update_encoder_focus_styles() {
+#if CRATEBRIDGE_HAVE_LVGL
+  auto apply_outline = [](void* ptr, bool focused) {
+    if (!ptr) return;
+    lv_obj_t* obj = static_cast<lv_obj_t*>(ptr);
+    lv_obj_set_style_outline_width(obj, focused ? 2 : 0, 0);
+    lv_obj_set_style_outline_color(obj, lv_color_hex(0xE11D48), 0);
+    lv_obj_set_style_outline_pad(obj, 2, 0);
+  };
+  apply_outline(warp_btn_, encoder_focus_ == EncoderFocus::Warp);
+  apply_outline(bpm_focus_obj_, encoder_focus_ == EncoderFocus::Bpm);
+  apply_outline(pitch_focus_obj_, encoder_focus_ == EncoderFocus::Pitch);
+  apply_outline(vol_focus_obj_, encoder_focus_ == EncoderFocus::Vol);
+  apply_outline(seek_focus_obj_, encoder_focus_ == EncoderFocus::Seek);
+#endif
+}
+
 void AppUi::update_transport_labels() {
 #if CRATEBRIDGE_HAVE_LVGL
   if (warp_btn_label_) {
     bool on = state_.settings.warp.bpm_warp_enabled ||
               state_.settings.warp.pitch_warp_enabled;
-    lv_label_set_text(static_cast<lv_obj_t*>(warp_btn_label_), on ? "Warp: ON" : "Warp: OFF");
+    const char* txt = "Warp: OFF";
+    if (on) {
+      txt = (state_.settings.warp.engine == "signalsmith") ? "Warp: Sig" : "Warp: R3";
+    }
+    lv_label_set_text(static_cast<lv_obj_t*>(warp_btn_label_), txt);
     if (warp_btn_) {
       lv_obj_set_style_bg_color(static_cast<lv_obj_t*>(warp_btn_),
                                 lv_color_hex(on ? kColAccent : kColBtn), 0);
@@ -2580,7 +2653,68 @@ void AppUi::apply_manual_switch_to_signalsmith() {
 
 void AppUi::handle_control_event(const MappedEvent& ev) {
   switch (ev.action) {
-    case ControlAction::ScrollList:
+    case ControlAction::ScrollList: {
+      const int step = (ev.value >= 0) ? 1 : -1;
+      if (encoder_focus_ == EncoderFocus::Warp) {
+        int mode = 0;
+        const bool on = state_.settings.warp.bpm_warp_enabled ||
+                        state_.settings.warp.pitch_warp_enabled;
+        if (on) mode = (state_.settings.warp.engine == "signalsmith") ? 2 : 1;
+        mode = (mode + step + 3) % 3;
+        if (mode == 0) {
+          state_.settings.warp.bpm_warp_enabled = false;
+          state_.settings.warp.pitch_warp_enabled = false;
+        } else if (mode == 1) {
+          state_.settings.warp.bpm_warp_enabled = true;
+          state_.settings.warp.pitch_warp_enabled = true;
+          state_.settings.warp.engine = "rubberband_r3";
+        } else {
+          state_.settings.warp.bpm_warp_enabled = true;
+          state_.settings.warp.pitch_warp_enabled = true;
+          state_.settings.warp.engine = "signalsmith";
+        }
+        update_transport_labels();
+        break;
+      }
+      if (encoder_focus_ == EncoderFocus::Bpm) {
+        state_.settings.warp.target_bpm =
+            std::clamp(state_.settings.warp.target_bpm + static_cast<double>(step), 40.0, 220.0);
+        update_transport_labels();
+        break;
+      }
+      if (encoder_focus_ == EncoderFocus::Pitch) {
+        pitch_override_semitones_ = std::clamp(pitch_override_semitones_ + step, -12, 12);
+        update_transport_labels();
+        break;
+      }
+      if (encoder_focus_ == EncoderFocus::Vol) {
+        preview_volume_ = std::clamp(preview_volume_ + static_cast<float>(step) * 0.05f, 0.0f, 1.0f);
+        if (svc_.player) svc_.player->set_volume(preview_volume_);
+#if CRATEBRIDGE_HAVE_LVGL
+        if (vol_slider_) {
+          lv_slider_set_value(static_cast<lv_obj_t*>(vol_slider_),
+                              static_cast<int>(preview_volume_ * 100.0f), LV_ANIM_OFF);
+        }
+#endif
+        break;
+      }
+      if (encoder_focus_ == EncoderFocus::Seek) {
+        seek_ratio_ = std::clamp(seek_ratio_ + static_cast<float>(step) * 0.05f, 0.0f, 1.0f);
+        if (svc_.player) svc_.player->seek(seek_ratio_ * svc_.player->metadata().duration_sec);
+#if CRATEBRIDGE_HAVE_LVGL
+        if (seek_slider_) {
+          lv_slider_set_value(static_cast<lv_obj_t*>(seek_slider_),
+                              static_cast<int>(seek_ratio_ * 100.0f), LV_ANIM_OFF);
+        }
+#endif
+        break;
+      }
+      if (entries_.empty()) break;
+      int next = selected_index_ + step;
+      selected_index_ = std::clamp(next, 0, static_cast<int>(entries_.size()) - 1);
+      rebuild_file_list();
+      break;
+    }
     case ControlAction::MoveSelection: {
       if (entries_.empty()) break;
       int next = selected_index_ + (ev.value >= 0 ? 1 : -1);
@@ -2589,6 +2723,10 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
       break;
     }
     case ControlAction::OpenOrSelect:
+      if (encoder_focus_ != EncoderFocus::BrowseList) {
+        set_encoder_focus(EncoderFocus::BrowseList);
+        break;
+      }
       open_selected();
       break;
     case ControlAction::StepFolder:

@@ -296,6 +296,11 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
     if (msg_type == 0x90u && d2 > 0u && d1 >= 36u && d1 <= 51u) {
       events.push_back(ControlMap::map(HardwareControlId::Pad,
                                        static_cast<int>(d1 - 36u), shift_held_));
+    } else if (msg_type == 0xB0u && d1 == 100u && (d2 == 1u || d2 == 127u)) {
+      int delta = (d2 == 1u) ? 1 : -1;
+      events.push_back(ControlMap::map(HardwareControlId::DataEncoderTurn, delta, shift_held_));
+    } else if (msg_type == 0x90u && d1 == 111u && d2 == 127u) {
+      events.push_back(ControlMap::map(HardwareControlId::DataEncoderPush, 1, shift_held_));
     } else if (msg_type == 0xB0u && d1 >= 16u && d1 <= 19u) {
       int delta = (d2 >= 64u) ? (static_cast<int>(d2) - 128) : static_cast<int>(d2);
       HardwareControlId cid = static_cast<HardwareControlId>(
