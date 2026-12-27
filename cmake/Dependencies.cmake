@@ -31,8 +31,9 @@ if(CRATEBRIDGE_ENABLE_SODIUM)
   set(SODIUM_STATIC ON CACHE BOOL "" FORCE)
   FetchContent_Declare(
     libsodium_cmake
-    URL https://github.com/robinlinden/libsodium-cmake/archive/9b2848dfc1b917a9410f0de9d81059b26cbfaa8d.tar.gz
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    GIT_REPOSITORY https://github.com/robinlinden/libsodium-cmake.git
+    GIT_TAG 9b2848dfc1b917a9410f0de9d81059b26cbfaa8d
+    GIT_SHALLOW FALSE
   )
   FetchContent_MakeAvailable(libsodium_cmake)
 endif()
