@@ -38,6 +38,8 @@ class SmbSource : public RemoteSource {
       const Node& node, std::uint64_t offset, std::size_t length) override;
   Error download(const Node& node, const std::string& local_dest_path,
                  ProgressCallback progress = nullptr) override;
+  Error read_to_file(const Node& node, const std::string& local_dest_path,
+                     std::uint64_t known_size = 0) override;
   Error upload_save(const Node& target_dir, const std::string& file_name,
                     const std::vector<std::uint8_t>& data, bool overwrite,
                     ProgressCallback progress = nullptr) override;

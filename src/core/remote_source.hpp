@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -49,6 +51,37 @@ class RemoteSource {
       const Node& node, std::uint64_t offset, std::size_t length) = 0;
   virtual Error download(const Node& node, const std::string& local_dest_path,
                          ProgressCallback progress = nullptr) = 0;
+
+  // Stream a file directly to a local destination path (e.g. a staging temp file).
+  // Default implementation uses bounded chunked read_range() so non-SMB sources
+  // keep compiling and working unchanged.
+  virtual Error read_to_file(const Node& node, const std::string& local_dest_path,
+                             std::uint64_t known_size = 0) {
+    const std::uint64_t total = (known_size > 0) ? known_size : node.size;
+    if (total == 0) {
+      return download(node, local_dest_path, nullptr);
+    }
+    std::ofstream ofs(local_dest_path, std::ios::binary | std::ios::trunc);
+    if (!ofs) {
+      return Error::make(ErrorCode::IoError, "Cannot open destination file");
+    }
+    std::uint64_t offset = 0;
+    constexpr std::size_t kChunk = 65536;
+    while (offset < total) {
+      std::size_t want = static_cast<std::size_t>(
+          std::min<std::uint64_t>(total - offset, kChunk));
+      auto r = read_range(node, offset, want);
+      if (!r.ok()) return r.error;
+      if (r.value.empty()) break;
+      ofs.write(reinterpret_cast<const char*>(r.value.data()),
+                static_cast<std::streamsize>(r.value.size()));
+      if (!ofs) {
+        return Error::make(ErrorCode::IoError, "Failed writing destination");
+      }
+      offset += r.value.size();
+    }
+    return Error::success();
+  }
 
   // Network Save (with overwrite). Explicitly NO rename, move, or delete (D14).
   virtual Error upload_save(const Node& target_dir,
