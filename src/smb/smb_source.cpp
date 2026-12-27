@@ -2,11 +2,17 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <fstream>
 #include <sys/stat.h>
+#include <vector>
+#if !defined(_WIN32)
+#include <poll.h>
+#include <unistd.h>
+#endif
 
 #include <smb2/smb2.h>
 #include <smb2/libsmb2.h>
@@ -279,6 +285,226 @@ Error SmbSource::download(const Node& node, const std::string& local_dest_path,
     }
   }
   return Error::success();
+}
+
+Error SmbSource::read_to_file(const Node& node, const std::string& local_dest_path,
+                              std::uint64_t known_size) {
+#if defined(_WIN32)
+  (void)known_size;
+  return download(node, local_dest_path, nullptr);
+#else
+  if (!ctx_ || auth_ != AuthState::Ready) {
+    return Error::make(ErrorCode::AuthFailed, "SMB source not connected");
+  }
+  auto norm = normalize_relative_path(node.id);
+  if (!norm.ok()) return norm.error;
+
+  smb2fh* fh = smb2_open(ctx_, to_smb_path(norm.value).c_str(), O_RDONLY);
+  if (!fh) {
+    std::string err = format_errno_message(0, smb2_get_error(ctx_));
+    return Error::make(ErrorCode::NotFound, err, true, label_, "read_to_file");
+  }
+
+  std::uint64_t total_size = (known_size > 0) ? known_size : node.size;
+  if (total_size == 0) {
+    struct smb2_stat_64 st{};
+    if (smb2_fstat(ctx_, fh, &st) == 0 && st.smb2_size > 0) {
+      total_size = static_cast<std::uint64_t>(st.smb2_size);
+    }
+  }
+
+  int local_fd = ::open(local_dest_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (local_fd < 0) {
+    int e = errno;
+    smb2_close(ctx_, fh);
+    return Error::make(ErrorCode::IoError,
+                       std::string("Cannot open staging temp file: ") + std::strerror(e),
+                       false, label_, "read_to_file");
+  }
+
+  if (total_size == 0) {
+    ::close(local_fd);
+    smb2_close(ctx_, fh);
+    return Error::success();
+  }
+
+  const std::uint32_t max_read = smb2_get_max_read_size(ctx_);
+  constexpr std::uint32_t kMinChunk = 64u * 1024u;
+  constexpr std::uint32_t kMaxChunk = 1024u * 1024u;
+  const std::uint32_t chunk_size =
+      std::clamp((max_read == 0) ? kMinChunk : max_read, kMinChunk, kMaxChunk);
+  constexpr std::size_t kMaxInFlight = 6;
+
+  struct ReadSlot {
+    bool active = false;
+    std::uint64_t offset = 0;
+    std::uint32_t requested = 0;
+    std::uint32_t got = 0;
+    bool completed = false;
+    bool failed = false;
+    bool eof = false;
+    std::string err_msg;
+    std::vector<std::uint8_t> buf;
+    int local_fd = -1;
+    std::size_t* in_flight = nullptr;
+  };
+
+  auto on_read_cb = [](struct smb2_context* smb2, int status,
+                       void* /*command_data*/, void* cb_data) {
+    auto* slot = static_cast<ReadSlot*>(cb_data);
+    slot->completed = true;
+    if (slot->in_flight && *slot->in_flight > 0) {
+      --(*slot->in_flight);
+    }
+    if (status < 0) {
+      slot->failed = true;
+      slot->err_msg = format_errno_message(status, smb2 ? smb2_get_error(smb2) : nullptr);
+      return;
+    }
+    if (status == 0) {
+      slot->eof = true;
+      slot->got = 0;
+      return;
+    }
+    if (slot->local_fd < 0) {
+      return;
+    }
+    const std::size_t to_write = static_cast<std::size_t>(status);
+    std::size_t written = 0;
+    while (written < to_write) {
+      ssize_t w = ::pwrite(slot->local_fd,
+                           slot->buf.data() + written,
+                           to_write - written,
+                           static_cast<off_t>(slot->offset + written));
+      if (w < 0) {
+        if (errno == EINTR) continue;
+        slot->failed = true;
+        slot->err_msg = std::string("pwrite failed: ") + std::strerror(errno);
+        return;
+      }
+      written += static_cast<std::size_t>(w);
+    }
+    slot->got = static_cast<std::uint32_t>(status);
+  };
+
+  std::vector<ReadSlot> slots(kMaxInFlight);
+  std::size_t in_flight = 0;
+  for (auto& s : slots) {
+    s.buf.resize(chunk_size);
+    s.local_fd = local_fd;
+    s.in_flight = &in_flight;
+  }
+
+  std::uint64_t next_offset = 0;
+  bool any_error = false;
+  bool saw_eof = false;
+  std::string first_error;
+
+  auto submit_slot = [&](ReadSlot& s, std::uint64_t off, std::uint32_t len) -> bool {
+    s.active = true;
+    s.completed = false;
+    s.failed = false;
+    s.eof = false;
+    s.err_msg.clear();
+    s.offset = off;
+    s.requested = len;
+    s.got = 0;
+    ++in_flight;
+    int rc = smb2_pread_async(ctx_, fh, s.buf.data(), len, off, on_read_cb, &s);
+    if (rc < 0) {
+      --in_flight;
+      s.active = false;
+      any_error = true;
+      first_error = format_errno_message(rc, smb2_get_error(ctx_));
+      return false;
+    }
+    return true;
+  };
+
+  while (!any_error) {
+    // Reap completed slots; re-submit remainder on short reads.
+    for (auto& s : slots) {
+      if (!s.active || !s.completed) continue;
+      if (s.failed) {
+        any_error = true;
+        first_error = s.err_msg.empty() ? "SMB async pread failed" : s.err_msg;
+        s.active = false;
+        break;
+      }
+      if (s.eof) {
+        saw_eof = true;
+        s.active = false;
+        continue;
+      }
+      if (s.got < s.requested) {
+        const std::uint64_t rem_off = s.offset + s.got;
+        const std::uint32_t rem_len = s.requested - s.got;
+        if (!submit_slot(s, rem_off, rem_len)) break;
+        continue;
+      }
+      s.active = false;
+    }
+    if (any_error) break;
+
+    // Refill pipeline up to kMaxInFlight.
+    if (!saw_eof) {
+      for (auto& s : slots) {
+        if (s.active) continue;
+        if (next_offset >= total_size) break;
+        std::uint32_t len = static_cast<std::uint32_t>(
+            std::min<std::uint64_t>(total_size - next_offset, chunk_size));
+        if (!submit_slot(s, next_offset, len)) break;
+        next_offset += len;
+      }
+    }
+    if (any_error) break;
+    if (in_flight == 0) {
+      if (next_offset >= total_size || saw_eof) break;
+    }
+
+    int smb_fd = static_cast<int>(smb2_get_fd(ctx_));
+    if (smb_fd < 0) {
+      any_error = true;
+      first_error = "Invalid libsmb2 socket descriptor";
+      break;
+    }
+    struct pollfd pfd{};
+    pfd.fd = smb_fd;
+    pfd.events = static_cast<short>(smb2_which_events(ctx_));
+    int prc = ::poll(&pfd, 1, 15000);
+    if (prc < 0) {
+      if (errno == EINTR) continue;
+      any_error = true;
+      first_error = std::string("poll failed: ") + std::strerror(errno);
+      break;
+    }
+    if (prc == 0) {
+      any_error = true;
+      first_error = "Timed out waiting for SMB read response";
+      break;
+    }
+    if (smb2_service(ctx_, pfd.revents) < 0) {
+      any_error = true;
+      first_error = format_errno_message(0, smb2_get_error(ctx_));
+      break;
+    }
+  }
+
+  if (any_error) {
+    for (auto& s : slots) {
+      s.local_fd = -1;
+    }
+  }
+  smb2_close(ctx_, fh);
+  ::close(local_fd);
+
+  if (any_error) {
+    return Error::make(ErrorCode::IoError,
+                       first_error.empty() ? "SMB async read failed" : first_error,
+                       true, label_, "read_to_file");
+  }
+  return Error::success();
+#endif
 }
 
 Error SmbSource::upload_save(const Node& target_dir,
