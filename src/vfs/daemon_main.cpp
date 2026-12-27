@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
@@ -11,6 +12,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -98,13 +100,16 @@ bool send_json(int fd, const nlohmann::json& j) {
 }
 
 void log_rpc(const std::string& op, const std::string& path, bool ok, int err_no,
-             const std::string& detail = {}) {
+             const std::string& detail = {}, bool flush_now = true) {
   std::cerr << "rpc op=" << op << " path=" << path << " ok=" << (ok ? 1 : 0)
             << " errno=" << err_no;
   if (!detail.empty()) {
     std::cerr << " " << detail;
   }
-  std::cerr << "\n" << std::flush;
+  std::cerr << "\n";
+  if (flush_now) {
+    std::cerr << std::flush;
+  }
 }
 
 void block_nonessential_signals() {
@@ -166,6 +171,18 @@ struct DaemonContext {
   std::vector<DaemonMount> mounts;
   std::map<std::string, std::size_t> by_folder;
 
+  struct MetaCacheEntry {
+    bool exists = false;
+    bool is_dir = false;
+    std::uint64_t size = 0;
+    std::int64_t mtime = 0;
+    std::chrono::steady_clock::time_point expires_at{};
+  };
+  static constexpr auto kMetaCacheTtl = std::chrono::seconds(20);
+  static constexpr auto kMetaNegativeTtl = std::chrono::seconds(4);
+  static constexpr std::size_t kMetaCacheMaxEntries = 4096;
+  std::unordered_map<std::string, MetaCacheEntry> meta_cache;
+
   DaemonContext(cratebridge::AppState s,
                 const std::string& vault_path,
                 const std::string& autounlock_path,
@@ -184,7 +201,59 @@ struct DaemonContext {
     build_mount_table();
   }
 
+  void meta_clear() { meta_cache.clear(); }
+
+  void meta_sweep_if_full(std::chrono::steady_clock::time_point now) {
+    if (meta_cache.size() < kMetaCacheMaxEntries) return;
+    for (auto it = meta_cache.begin(); it != meta_cache.end();) {
+      if (now >= it->second.expires_at) {
+        it = meta_cache.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    while (meta_cache.size() >= kMetaCacheMaxEntries) {
+      meta_cache.erase(meta_cache.begin());
+    }
+  }
+
+  void meta_put(const std::string& norm_path, bool is_dir,
+                std::uint64_t size, std::int64_t mtime) {
+    auto now = std::chrono::steady_clock::now();
+    auto it = meta_cache.find(norm_path);
+    if (it == meta_cache.end()) {
+      meta_sweep_if_full(now);
+    }
+    meta_cache[norm_path] = MetaCacheEntry{
+        true, is_dir, size, mtime, now + kMetaCacheTtl};
+  }
+
+  void meta_put_missing(const std::string& norm_path) {
+    auto now = std::chrono::steady_clock::now();
+    auto it = meta_cache.find(norm_path);
+    if (it == meta_cache.end()) {
+      meta_sweep_if_full(now);
+    }
+    meta_cache[norm_path] = MetaCacheEntry{
+        false, false, 0, 0, now + kMetaNegativeTtl};
+  }
+
+  bool meta_get(const std::string& norm_path, bool& out_exists,
+                MetaCacheEntry& out_entry) {
+    auto it = meta_cache.find(norm_path);
+    if (it == meta_cache.end()) return false;
+    auto now = std::chrono::steady_clock::now();
+    if (now >= it->second.expires_at) {
+      meta_cache.erase(it);
+      return false;
+    }
+    out_exists = it->second.exists;
+    out_entry = it->second;
+    return true;
+  }
+
   void build_mount_table() {
+    meta_clear();
     std::map<std::string, int> counts;
     std::vector<std::string> sanitized;
     sanitized.reserve(state.settings.profiles.size());
@@ -309,6 +378,7 @@ void handle_client(int client_fd, DaemonContext& ctx) {
     auto arr = nlohmann::json::array();
     if (norm.value.empty()) {
       for (const auto& m : ctx.mounts) {
+        ctx.meta_put(m.folder_name, true, 0, 0);
         arr.push_back({{"name", m.folder_name},
                        {"is_dir", true},
                        {"label", m.profile.label},
@@ -345,8 +415,11 @@ void handle_client(int client_fd, DaemonContext& ctx) {
       return;
     }
     for (const auto& e : res.value.entries) {
+      const bool is_d = (e.kind == cratebridge::NodeKind::Directory);
+      const std::string child_rel = norm.value.empty() ? e.name : (norm.value + "/" + e.name);
+      ctx.meta_put(child_rel, is_d, is_d ? 0 : e.size, e.modified_unix);
       arr.push_back({{"name", e.name},
-                     {"is_dir", e.kind == cratebridge::NodeKind::Directory},
+                     {"is_dir", is_d},
                      {"size", e.size},
                      {"mtime", e.modified_unix}});
     }
@@ -361,24 +434,54 @@ void handle_client(int client_fd, DaemonContext& ctx) {
       send_json(client_fd, {{"ok", true}, {"is_dir", true}, {"size", 0}, {"mtime", 0}});
       return;
     }
+    DaemonContext::MetaCacheEntry cached_meta;
+    bool cached_exists = false;
+    bool have_cached_meta = ctx.meta_get(norm.value, cached_exists, cached_meta);
+
     auto staged = ctx.cache.lookup(norm.value);
     if (staged.ok() && op == "open") {
+      nlohmann::json resp = {{"ok", true}, {"staged_path", staged.value}, {"is_dir", false}};
+      if (have_cached_meta && cached_exists && !cached_meta.is_dir) {
+        resp["size"] = cached_meta.size;
+        resp["mtime"] = cached_meta.mtime;
+      }
       log_rpc(op, norm.value, true, 0, "cached=1 staged=" + staged.value);
-      send_json(client_fd, {{"ok", true}, {"staged_path", staged.value}, {"is_dir", false}});
+      send_json(client_fd, resp);
       return;
     }
     std::string rel_inside;
     DaemonMount* m = ctx.resolve_mount(norm.value, rel_inside);
     if (!m) {
+      ctx.meta_put_missing(norm.value);
       log_rpc(op, norm.value, false, ENOENT, "err=unknown_mount");
       send_json(client_fd, {{"ok", false}, {"errno", ENOENT}, {"error", "unknown mount"}});
       return;
     }
     if (rel_inside.empty()) {
-      log_rpc(op, norm.value, true, 0, "is_dir=1 bytes=0");
+      ctx.meta_put(norm.value, true, 0, 0);
+      log_rpc(op, norm.value, true, 0, "is_dir=1 bytes=0", op != "stat");
       send_json(client_fd, {{"ok", true}, {"is_dir", true}, {"size", 0}, {"mtime", 0}});
       return;
     }
+
+    if (have_cached_meta && !cached_exists) {
+      log_rpc(op, norm.value, false, ENOENT, "mcache=hit", op != "stat");
+      send_json(client_fd, {{"ok", false}, {"errno", ENOENT}, {"error", "Not found"}});
+      return;
+    }
+
+    if (op == "stat" && have_cached_meta && cached_exists) {
+      log_rpc(op, norm.value, true, 0,
+              std::string("mcache=1 is_dir=") + (cached_meta.is_dir ? "1" : "0") +
+                  " bytes=" + std::to_string(cached_meta.size),
+              false);
+      send_json(client_fd, {{"ok", true},
+                            {"is_dir", cached_meta.is_dir},
+                            {"size", cached_meta.is_dir ? 0 : cached_meta.size},
+                            {"mtime", cached_meta.mtime}});
+      return;
+    }
+
     auto conn_err = ctx.ensure_connected(*m);
     if (!conn_err.ok()) {
       int e = error_to_errno(conn_err);
@@ -389,59 +492,88 @@ void handle_client(int client_fd, DaemonContext& ctx) {
       return;
     }
     std::string remote_rel = ctx.join_subpath(m->profile, rel_inside);
-    auto meta = m->source->stat(ctx.make_node(*m, remote_rel, false));
-    if (!meta.ok()) {
-      int e = error_to_errno(meta.error);
-      log_rpc(op, norm.value, false, e, "err=" + meta.error.message);
-      send_json(client_fd, {{"ok", false},
-                            {"errno", e},
-                            {"error", meta.error.message}});
-      return;
+
+    cratebridge::Node target_node;
+    bool is_dir = false;
+    std::uint64_t file_size = 0;
+    std::int64_t file_mtime = 0;
+
+    if (op == "open" && have_cached_meta && cached_exists) {
+      is_dir = cached_meta.is_dir;
+      file_size = cached_meta.size;
+      file_mtime = cached_meta.mtime;
+      target_node = ctx.make_node(*m, remote_rel, is_dir);
+      target_node.size = file_size;
+      target_node.modified_unix = file_mtime;
+    } else {
+      auto meta = m->source->stat(ctx.make_node(*m, remote_rel, false));
+      if (!meta.ok()) {
+        int e = error_to_errno(meta.error);
+        if (e == ENOENT) ctx.meta_put_missing(norm.value);
+        log_rpc(op, norm.value, false, e, "err=" + meta.error.message);
+        send_json(client_fd, {{"ok", false},
+                              {"errno", e},
+                              {"error", meta.error.message}});
+        return;
+      }
+      target_node = meta.value.node;
+      is_dir = (target_node.kind == cratebridge::NodeKind::Directory);
+      file_size = is_dir ? 0 : target_node.size;
+      file_mtime = target_node.modified_unix;
+      ctx.meta_put(norm.value, is_dir, file_size, file_mtime);
     }
-    if (meta.value.node.kind == cratebridge::NodeKind::Directory) {
-      log_rpc(op, norm.value, true, 0, "is_dir=1 bytes=0");
+
+    if (is_dir) {
+      log_rpc(op, norm.value, true, 0, "is_dir=1 bytes=0", op != "stat");
       send_json(client_fd, {{"ok", true},
                             {"is_dir", true},
                             {"size", 0},
-                            {"mtime", meta.value.node.modified_unix}});
+                            {"mtime", file_mtime}});
       return;
     }
     if (op == "stat") {
       log_rpc(op, norm.value, true, 0,
-              "is_dir=0 bytes=" + std::to_string(meta.value.node.size));
+              "is_dir=0 bytes=" + std::to_string(file_size), false);
       send_json(client_fd, {{"ok", true},
                             {"is_dir", false},
-                            {"size", meta.value.node.size},
-                            {"mtime", meta.value.node.modified_unix}});
+                            {"size", file_size},
+                            {"mtime", file_mtime}});
       return;
     }
     if (staged.ok()) {
       log_rpc(op, norm.value, true, 0, "cached=1 staged=" + staged.value);
-      send_json(client_fd, {{"ok", true}, {"staged_path", staged.value}, {"is_dir", false}});
+      send_json(client_fd, {{"ok", true},
+                            {"staged_path", staged.value},
+                            {"is_dir", false},
+                            {"size", file_size},
+                            {"mtime", file_mtime}});
       return;
     }
-    auto bytes = m->source->read_range(
-        meta.value.node, 0, static_cast<std::size_t>(meta.value.node.size));
-    if (!bytes.ok()) {
-      int e = error_to_errno(bytes.error);
-      log_rpc(op, norm.value, false, e, "err=" + bytes.error.message);
+    auto put_res = ctx.cache.put_stream(
+        norm.value, file_size,
+        [&](const std::string& temp_path) {
+          return m->source->read_to_file(target_node, temp_path, file_size);
+        });
+    if (!put_res.ok()) {
+      int e = error_to_errno(put_res.error);
+      log_rpc(op, norm.value, false, e, "err=" + put_res.error.message);
       send_json(client_fd, {{"ok", false},
                             {"errno", e},
-                            {"error", bytes.error.message}});
+                            {"error", put_res.error.message}});
       return;
     }
-    auto put_res = ctx.cache.put(norm.value, bytes.value);
-    if (!put_res.ok()) {
-      log_rpc(op, norm.value, false, EIO, "err=" + put_res.error.message);
-      send_json(client_fd, {{"ok", false}, {"errno", EIO}, {"error", put_res.error.message}});
-      return;
-    }
+    std::error_code sz_ec;
+    const std::uint64_t staged_bytes =
+        static_cast<std::uint64_t>(fs::file_size(put_res.value, sz_ec));
+    const std::uint64_t reported_size = sz_ec ? file_size : staged_bytes;
+    ctx.meta_put(norm.value, false, reported_size, file_mtime);
     log_rpc(op, norm.value, true, 0,
-            "bytes=" + std::to_string(bytes.value.size()) + " staged=" + put_res.value);
+            "stream=1 bytes=" + std::to_string(reported_size) + " staged=" + put_res.value);
     send_json(client_fd, {{"ok", true},
                           {"staged_path", put_res.value},
                           {"is_dir", false},
-                          {"size", bytes.value.size()}});
+                          {"size", reported_size},
+                          {"mtime", file_mtime}});
     return;
   }
 
