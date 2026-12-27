@@ -3,6 +3,7 @@
 #endif
 
 #include <cerrno>
+#include <chrono>
 #include <climits>
 #include <cstdarg>
 #include <cstdint>
@@ -23,6 +24,7 @@
 #include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <unordered_map>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -173,30 +175,30 @@ bool hooks_enabled_for_process() {
 }
 
 std::mutex g_log_mutex;
+int g_log_fd = -1;
 
 void vfs_log(const std::string& line) {
   const char* path = env_log_path();
-  if (!path) {
-    path = "/tmp/cratebridge-vfs-hooks.log";
+  if (!path || path[0] == '\0') {
+    return;
   }
-  OpenFn ro = real_open();
-  if (!ro) return;
-  CloseFn rc = real_close();
-
+  HookGuard guard;
   int saved_errno = errno;
   std::lock_guard<std::mutex> lock(g_log_mutex);
-  int fd = ro(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
-  if (fd >= 0) {
+  if (g_log_fd < 0) {
+    OpenFn ro = real_open();
+    if (!ro) { errno = saved_errno; return; }
+    g_log_fd = ro(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+  }
+  if (g_log_fd >= 0) {
     std::string msg = "[pid=" + std::to_string(static_cast<long>(::getpid())) + "] " + line + "\n";
     ssize_t written = 0;
     const std::size_t total = msg.size();
     while (static_cast<std::size_t>(written) < total) {
-      ssize_t w = ::write(fd, msg.data() + written, total - static_cast<std::size_t>(written));
+      ssize_t w = ::write(g_log_fd, msg.data() + written, total - static_cast<std::size_t>(written));
       if (w <= 0) break;
       written += w;
     }
-    if (rc) rc(fd);
-    else ::close(fd);
   }
   errno = saved_errno;
 }
@@ -434,20 +436,95 @@ struct StatInfo {
   std::int64_t mtime = 0;
 };
 
+struct MetaCacheEntry {
+  bool exists = false;
+  bool is_dir = false;
+  std::uint64_t size = 0;
+  std::int64_t mtime = 0;
+  std::chrono::steady_clock::time_point expires_at{};
+};
+
+constexpr auto kMetaCacheTtl = std::chrono::seconds(20);
+constexpr auto kMetaNegativeTtl = std::chrono::seconds(4);
+constexpr std::size_t kMetaCacheMaxEntries = 4096;
+
+std::mutex g_meta_cache_mutex;
+std::unordered_map<std::string, MetaCacheEntry> g_meta_cache;
+
+void meta_cache_sweep_locked(std::chrono::steady_clock::time_point now) {
+  if (g_meta_cache.size() < kMetaCacheMaxEntries) return;
+  for (auto it = g_meta_cache.begin(); it != g_meta_cache.end();) {
+    if (now >= it->second.expires_at) {
+      it = g_meta_cache.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  while (g_meta_cache.size() >= kMetaCacheMaxEntries) {
+    g_meta_cache.erase(g_meta_cache.begin());
+  }
+}
+
+void meta_cache_put(const std::string& norm_rel, const StatInfo& info) {
+  auto now = std::chrono::steady_clock::now();
+  std::lock_guard<std::mutex> lock(g_meta_cache_mutex);
+  if (g_meta_cache.find(norm_rel) == g_meta_cache.end()) {
+    meta_cache_sweep_locked(now);
+  }
+  g_meta_cache[norm_rel] = MetaCacheEntry{
+      true, info.is_dir, info.size, info.mtime, now + kMetaCacheTtl};
+}
+
+void meta_cache_put_missing(const std::string& norm_rel) {
+  auto now = std::chrono::steady_clock::now();
+  std::lock_guard<std::mutex> lock(g_meta_cache_mutex);
+  if (g_meta_cache.find(norm_rel) == g_meta_cache.end()) {
+    meta_cache_sweep_locked(now);
+  }
+  g_meta_cache[norm_rel] = MetaCacheEntry{
+      false, false, 0, 0, now + kMetaNegativeTtl};
+}
+
+bool meta_cache_get(const std::string& norm_rel, bool& out_exists, StatInfo& out_info) {
+  auto now = std::chrono::steady_clock::now();
+  std::lock_guard<std::mutex> lock(g_meta_cache_mutex);
+  auto it = g_meta_cache.find(norm_rel);
+  if (it == g_meta_cache.end()) return false;
+  if (now >= it->second.expires_at) {
+    g_meta_cache.erase(it);
+    return false;
+  }
+  out_exists = it->second.exists;
+  if (out_exists) {
+    out_info.is_dir = it->second.is_dir;
+    out_info.size = it->second.size;
+    out_info.mtime = it->second.mtime;
+  }
+  return true;
+}
+
 bool daemon_open_staged(const std::string& rel_path, std::string& out_staged,
                         bool& out_is_dir, int& out_errno) {
   nlohmann::json resp;
   if (!daemon_rpc({{"op", "open"}, {"path", rel_path}}, resp, out_errno,
                   cratebridge::vfs::kVfsOpenTimeoutMs)) {
+    if (out_errno == ENOENT) meta_cache_put_missing(rel_path);
     return false;
   }
   out_is_dir = resp.value("is_dir", false);
   if (out_is_dir) {
+    meta_cache_put(rel_path, StatInfo{true, 0, resp.value("mtime", static_cast<std::int64_t>(0))});
     out_staged.clear();
     return true;
   }
   out_staged = resp.value("staged_path", std::string{});
   if (out_staged.empty()) { out_errno = EIO; return false; }
+  if (resp.contains("size")) {
+    meta_cache_put(rel_path,
+                   StatInfo{false,
+                            resp.value("size", static_cast<std::uint64_t>(0)),
+                            resp.value("mtime", static_cast<std::int64_t>(0))});
+  }
   return true;
 }
 
@@ -457,6 +534,21 @@ bool daemon_stat(const std::string& rel_path, StatInfo& out_info, int& out_errno
   out_info.is_dir = resp.value("is_dir", false);
   out_info.size = resp.value("size", static_cast<std::uint64_t>(0));
   out_info.mtime = resp.value("mtime", static_cast<std::int64_t>(0));
+  return true;
+}
+
+bool cached_stat(const std::string& rel_path, StatInfo& out_info, int& out_errno) {
+  bool exists = false;
+  if (meta_cache_get(rel_path, exists, out_info)) {
+    if (exists) return true;
+    out_errno = ENOENT;
+    return false;
+  }
+  if (!daemon_stat(rel_path, out_info, out_errno)) {
+    if (out_errno == ENOENT) meta_cache_put_missing(rel_path);
+    return false;
+  }
+  meta_cache_put(rel_path, out_info);
   return true;
 }
 
@@ -534,7 +626,7 @@ int check_access_virtual(const std::string& full_path, int mode, const char* hoo
   }
   StatInfo info;
   int err = EIO;
-  if (!daemon_stat(rel.value, info, err)) {
+  if (!cached_stat(rel.value, info, err)) {
     vfs_log(std::string("hook=") + hook_name + " path=" + full_path + " rc=-1 errno=" + std::to_string(err));
     errno = err;
     return -1;
@@ -867,7 +959,7 @@ int stat(const char* pathname, struct stat* statbuf) noexcept {
   if (!rel.ok()) { errno = EINVAL; return -1; }
   StatInfo info;
   int err = EIO;
-  if (!daemon_stat(rel.value, info, err)) {
+  if (!cached_stat(rel.value, info, err)) {
     vfs_log(std::string("hook=stat path=") + pathname + " rc=-1 errno=" + std::to_string(err));
     errno = err;
     return -1;
@@ -889,7 +981,7 @@ int lstat(const char* pathname, struct stat* statbuf) noexcept {
   if (!rel.ok()) { errno = EINVAL; return -1; }
   StatInfo info;
   int err = EIO;
-  if (!daemon_stat(rel.value, info, err)) {
+  if (!cached_stat(rel.value, info, err)) {
     vfs_log(std::string("hook=lstat path=") + pathname + " rc=-1 errno=" + std::to_string(err));
     errno = err;
     return -1;
@@ -911,7 +1003,7 @@ int stat64(const char* pathname, struct stat64* statbuf) noexcept {
   if (!rel.ok()) { errno = EINVAL; return -1; }
   StatInfo info;
   int err = EIO;
-  if (!daemon_stat(rel.value, info, err)) {
+  if (!cached_stat(rel.value, info, err)) {
     vfs_log(std::string("hook=stat64 path=") + pathname + " rc=-1 errno=" + std::to_string(err));
     errno = err;
     return -1;
@@ -933,7 +1025,7 @@ int lstat64(const char* pathname, struct stat64* statbuf) noexcept {
   if (!rel.ok()) { errno = EINVAL; return -1; }
   StatInfo info;
   int err = EIO;
-  if (!daemon_stat(rel.value, info, err)) {
+  if (!cached_stat(rel.value, info, err)) {
     vfs_log(std::string("hook=lstat64 path=") + pathname + " rc=-1 errno=" + std::to_string(err));
     errno = err;
     return -1;
@@ -956,7 +1048,7 @@ int fstatat(int dirfd, const char* pathname, struct stat* statbuf, int flags) no
   if (!rel.ok()) { errno = EINVAL; return -1; }
   StatInfo info;
   int err = EIO;
-  if (!daemon_stat(rel.value, info, err)) {
+  if (!cached_stat(rel.value, info, err)) {
     vfs_log("hook=fstatat path=" + full_path + " rc=-1 errno=" + std::to_string(err));
     errno = err;
     return -1;
@@ -979,7 +1071,7 @@ int fstatat64(int dirfd, const char* pathname, struct stat64* statbuf, int flags
   if (!rel.ok()) { errno = EINVAL; return -1; }
   StatInfo info;
   int err = EIO;
-  if (!daemon_stat(rel.value, info, err)) {
+  if (!cached_stat(rel.value, info, err)) {
     vfs_log("hook=fstatat64 path=" + full_path + " rc=-1 errno=" + std::to_string(err));
     errno = err;
     return -1;
@@ -1004,7 +1096,7 @@ int statx(int dirfd, const char* pathname, int flags, unsigned int mask,
   if (!rel.ok()) { errno = EINVAL; return -1; }
   StatInfo info;
   int err = EIO;
-  if (!daemon_stat(rel.value, info, err)) {
+  if (!cached_stat(rel.value, info, err)) {
     vfs_log("hook=statx path=" + full_path + " rc=-1 errno=" + std::to_string(err));
     errno = err;
     return -1;
@@ -1027,7 +1119,7 @@ int __xstat(int ver, const char* pathname, struct stat* statbuf) noexcept {
   if (!rel.ok()) { errno = EINVAL; return -1; }
   StatInfo info;
   int err = EIO;
-  if (!daemon_stat(rel.value, info, err)) {
+  if (!cached_stat(rel.value, info, err)) {
     vfs_log(std::string("hook=__xstat path=") + pathname + " rc=-1 errno=" + std::to_string(err));
     errno = err;
     return -1;
@@ -1048,7 +1140,7 @@ int __xstat64(int ver, const char* pathname, struct stat64* statbuf) noexcept {
   if (!rel.ok()) { errno = EINVAL; return -1; }
   StatInfo info;
   int err = EIO;
-  if (!daemon_stat(rel.value, info, err)) {
+  if (!cached_stat(rel.value, info, err)) {
     vfs_log(std::string("hook=__xstat64 path=") + pathname + " rc=-1 errno=" + std::to_string(err));
     errno = err;
     return -1;
@@ -1069,7 +1161,7 @@ int __lxstat(int ver, const char* pathname, struct stat* statbuf) noexcept {
   if (!rel.ok()) { errno = EINVAL; return -1; }
   StatInfo info;
   int err = EIO;
-  if (!daemon_stat(rel.value, info, err)) {
+  if (!cached_stat(rel.value, info, err)) {
     vfs_log(std::string("hook=__lxstat path=") + pathname + " rc=-1 errno=" + std::to_string(err));
     errno = err;
     return -1;
@@ -1090,7 +1182,7 @@ int __lxstat64(int ver, const char* pathname, struct stat64* statbuf) noexcept {
   if (!rel.ok()) { errno = EINVAL; return -1; }
   StatInfo info;
   int err = EIO;
-  if (!daemon_stat(rel.value, info, err)) {
+  if (!cached_stat(rel.value, info, err)) {
     vfs_log(std::string("hook=__lxstat64 path=") + pathname + " rc=-1 errno=" + std::to_string(err));
     errno = err;
     return -1;
@@ -1112,7 +1204,7 @@ int __fxstatat(int ver, int dirfd, const char* pathname, struct stat* statbuf, i
   if (!rel.ok()) { errno = EINVAL; return -1; }
   StatInfo info;
   int err = EIO;
-  if (!daemon_stat(rel.value, info, err)) {
+  if (!cached_stat(rel.value, info, err)) {
     vfs_log("hook=__fxstatat path=" + full_path + " rc=-1 errno=" + std::to_string(err));
     errno = err;
     return -1;
@@ -1134,7 +1226,7 @@ int __fxstatat64(int ver, int dirfd, const char* pathname, struct stat64* statbu
   if (!rel.ok()) { errno = EINVAL; return -1; }
   StatInfo info;
   int err = EIO;
-  if (!daemon_stat(rel.value, info, err)) {
+  if (!cached_stat(rel.value, info, err)) {
     vfs_log("hook=__fxstatat64 path=" + full_path + " rc=-1 errno=" + std::to_string(err));
     errno = err;
     return -1;
@@ -1155,7 +1247,7 @@ char* realpath(const char* path, char* resolved_path) noexcept {
   if (!rel.ok()) { errno = EINVAL; return nullptr; }
   StatInfo info;
   int err = EIO;
-  if (!daemon_stat(rel.value, info, err)) {
+  if (!cached_stat(rel.value, info, err)) {
     vfs_log(std::string("hook=realpath path=") + path + " rc=null errno=" + std::to_string(err));
     errno = err;
     return nullptr;
@@ -1186,10 +1278,10 @@ ssize_t readlink(const char* pathname, char* buf, size_t bufsiz) noexcept {
   auto rel = cratebridge::vfs::strip_vfs_prefix(pathname, vfs_root());
   if (!rel.ok()) { errno = EINVAL; return -1; }
   StatInfo info;
-  int err = EIO;
-  if (!daemon_stat(rel.value, info, err)) {
-    vfs_log(std::string("hook=readlink path=") + pathname + " rc=-1 errno=" + std::to_string(err));
-    errno = err;
+  bool exists = false;
+  if (meta_cache_get(rel.value, exists, info) && !exists) {
+    vfs_log(std::string("hook=readlink path=") + pathname + " rc=-1 errno=2(ENOENT)");
+    errno = ENOENT;
     return -1;
   }
   vfs_log(std::string("hook=readlink path=") + pathname + " rc=-1 errno=22(EINVAL)");
@@ -1209,10 +1301,10 @@ ssize_t readlinkat(int dirfd, const char* pathname, char* buf, size_t bufsiz) no
   auto rel = cratebridge::vfs::strip_vfs_prefix(full_path, vfs_root());
   if (!rel.ok()) { errno = EINVAL; return -1; }
   StatInfo info;
-  int err = EIO;
-  if (!daemon_stat(rel.value, info, err)) {
-    vfs_log("hook=readlinkat path=" + full_path + " rc=-1 errno=" + std::to_string(err));
-    errno = err;
+  bool exists = false;
+  if (meta_cache_get(rel.value, exists, info) && !exists) {
+    vfs_log("hook=readlinkat path=" + full_path + " rc=-1 errno=2(ENOENT)");
+    errno = ENOENT;
     return -1;
   }
   vfs_log("hook=readlinkat path=" + full_path + " rc=-1 errno=22(EINVAL)");
@@ -1251,7 +1343,11 @@ DIR* opendir(const char* name) {
       std::string ename = item.value("name", std::string{});
       if (ename.empty()) continue;
       bool is_d = item.value("is_dir", false);
-      sd->entries.push_back({ename, is_d, compute_virtual_ino(join_rel(sd->norm_rel, ename))});
+      std::uint64_t esize = is_d ? 0 : item.value("size", static_cast<std::uint64_t>(0));
+      std::int64_t emtime = item.value("mtime", static_cast<std::int64_t>(0));
+      std::string child_rel = join_rel(sd->norm_rel, ename);
+      meta_cache_put(child_rel, StatInfo{is_d, esize, emtime});
+      sd->entries.push_back({ename, is_d, compute_virtual_ino(child_rel)});
     }
   }
   DIR* handle = reinterpret_cast<DIR*>(sd);
