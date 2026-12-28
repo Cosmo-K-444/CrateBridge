@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -26,9 +27,19 @@ class PreviewPlayer {
                          const WarpSettings& warp_settings,
                          double manual_orig_bpm = 0.0,
                          const std::string& manual_orig_key = {},
-                         WarpStatusCallback status_cb = nullptr);
+                         WarpStatusCallback status_cb = nullptr,
+                         double manual_pitch_semitones = 0.0);
+
+  // Re-renders Rubber Band R3 from the already-decoded raw buffer without re-fetching.
+  Error rerender_from_loaded(const WarpSettings& warp_settings,
+                             double manual_pitch_semitones,
+                             WarpStatusCallback status_cb = nullptr);
+
+  // Updates live warp parameters atomically (applied immediately in Signalsmith stream).
+  void set_live_warp(const WarpSettings& warp_settings, double manual_pitch_semitones);
 
   void play();
+  void play_from_ratio(double ratio);
   void stop();
   void clear_stop_request() { stop_requested_.store(false); }
   bool stop_requested() const { return stop_requested_.load(); }
@@ -39,23 +50,42 @@ class PreviewPlayer {
   bool is_playing() const { return playing_.load(); }
   bool is_looping() const { return loop_.load(); }
   double position_sec() const { return position_sec_.load(); }
+  double position_ratio() const;
   float volume() const { return volume_.load(); }
+  std::string loaded_node_id() const { return loaded_node_id_; }
+  bool has_loaded_audio() const { return !raw_decoded_.empty(); }
 
   const AudioMetadata& metadata() const { return meta_; }
   const WarpReadout& warp_readout() const { return warp_readout_; }
+  const SampleMusicalInfo& sample_info() const { return sample_info_; }
   const std::vector<WaveformPeak>& waveform() const { return peaks_; }
   const StereoFloatBuffer& prepared_audio() const { return prepared_; }
 
  private:
+  void play_signalsmith_stream(const StereoFloatBuffer& raw_at_rate, std::uint32_t out_rate);
+  void play_prerendered_buffer(const StereoFloatBuffer& out_buf, std::uint32_t out_rate);
+
   PreviewCache& cache_;
   AudioOutput& output_;
   AudioMetadata meta_{};
+  SampleMusicalInfo sample_info_{};
   WarpReadout warp_readout_{};
   std::vector<WaveformPeak> peaks_;
+  std::string loaded_node_id_;
+  std::string loaded_cache_key_;
+  StereoFloatBuffer raw_decoded_{};
   StereoFloatBuffer prepared_{};
+
+  std::mutex live_mutex_;
+  WarpSettings live_warp_{};
+  double live_manual_pitch_semitones_ = 0.0;
+  std::atomic<std::uint64_t> live_warp_gen_{0};
+
   std::atomic<bool> playing_{false};
   std::atomic<bool> stop_requested_{false};
   std::atomic<bool> loop_{false};
+  std::atomic<bool> seek_pending_{false};
+  std::atomic<double> seek_target_sec_{0.0};
   std::atomic<double> position_sec_{0.0};
   std::atomic<float> volume_{kDefaultVolume};
 };

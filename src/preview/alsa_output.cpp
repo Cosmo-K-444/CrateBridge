@@ -89,6 +89,11 @@ class AlsaAudioOutput : public AudioOutput {
     snd_pcm_hw_params_set_rate_near(handle_, hw, &rate, nullptr);
     unsigned int ch = 2;
     snd_pcm_hw_params_set_channels_near(handle_, hw, &ch);
+    // Explicit low-latency real-time streaming buffer tuning (512-frame period, 4 periods).
+    snd_pcm_uframes_t period_frames = 512;
+    snd_pcm_hw_params_set_period_size_near(handle_, hw, &period_frames, nullptr);
+    snd_pcm_uframes_t buffer_frames = period_frames * 4;
+    snd_pcm_hw_params_set_buffer_size_near(handle_, hw, &buffer_frames);
     rc = snd_pcm_hw_params(handle_, hw);
     if (rc < 0) {
       close();

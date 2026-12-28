@@ -25,8 +25,25 @@ struct WarpRequest {
   SampleMusicalInfo sample_info;
   double target_bpm = 120.0;
   std::string target_key = "C";
+  double manual_pitch_semitones = 0.0;
   bool simulate_r3_underrun = false;  // Used by unit tests for underrun path
 };
+
+struct LiveWarpParams {
+  double time_ratio = 1.0;
+  double semitone_shift = 0.0;
+  bool do_bpm = false;
+  bool do_pitch = false;
+  bool skipped_low_confidence_bpm = false;
+  bool skipped_low_confidence_key = false;
+};
+
+LiveWarpParams compute_live_warp_params(const SampleMusicalInfo& sample_info,
+                                        bool bpm_warp_enabled,
+                                        bool pitch_warp_enabled,
+                                        double target_bpm,
+                                        const std::string& target_key,
+                                        double manual_pitch_semitones);
 
 struct WarpReadout {
   bool warp_applied = false;

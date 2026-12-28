@@ -1,18 +1,23 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "core/app_state.hpp"
 #include "core/remote_source.hpp"
 #include "platform/control_map.hpp"
+#include "preview/audio_buffer.hpp"
+#include "preview/waveform.hpp"
 
 namespace cratebridge {
 
@@ -122,10 +127,20 @@ class AppUi {
   void delete_profile_by_id(const std::string& profile_id);
   void cancel_profile_edit();
 
+  // Thread-safe peak + metadata cache entry (~1.1 KB per audio file).
+  struct PeakCacheEntry {
+    AudioMetadata meta{};
+    std::vector<WaveformPeak> peaks;
+    bool loaded = false;
+    bool failed = false;
+    float progress = 0.0f;
+  };
+
   // Pure helpers for tests (sorting, breadcrumb deduplication, password preservation).
   static void sort_browser_entries(std::vector<Node>& entries);
   static std::string format_breadcrumb_text(const std::string& source_label,
                                             const std::string& dir_id);
+  static std::string make_peak_cache_key(const std::string& source_key, const Node& n);
   void remember_session_password(const std::string& profile_id, const std::string& pass);
   std::string resolve_profile_password(const SourceProfile& profile,
                                        const std::string& typed_pass) const;
@@ -147,21 +162,32 @@ class AppUi {
 
  private:
   RemoteSource* current_browse_source() const;
+  std::string current_source_cache_key() const;
   std::string boot_launcher_dir() const;
   void probe_boot_persistence_state();
   void apply_boot_persistence(bool enable_boot, bool allow_save);
   void persist_settings();
+  void start_worker_thread();
+  void stop_worker();
   void enqueue_worker_task(std::function<void()> fn);
+  void enqueue_background_peaks_for_visible(int first_idx, int last_idx);
+  void worker_loop();
+  void start_audio_playback(double start_ratio = 0.0);
+  void stop_audio_playback();
+  void on_live_warp_param_changed(bool pitch_touched);
   void drain_ui_updates();
   void post_ui_update(std::function<void()> fn);
-  void stop_worker();
 
   void build_layout(std::uint32_t width, std::uint32_t height);
+  void init_virtual_row_pool();
+  void compute_row_layout();
+  void update_virtual_rows();
+  void invalidate_waveform_for_node(const std::string& node_id);
+  void handle_waveform_seek_ratio(int entry_index, float ratio);
   void rebuild_sidebar_mounts();
   void rebuild_file_list();
   void update_file_selection_visuals();
   void rebuild_breadcrumb_bar();
-  void rebuild_waveform();
   void rebuild_mount_list();
   void update_sidebar_highlight();
   void update_transport_labels();
@@ -221,6 +247,9 @@ class AppUi {
   bool vault_pin_visible_ = false;
   bool copy_overwrite_modal_visible_ = false;
   bool preview_loading_ = false;
+  bool r3_rerender_pending_ = false;
+  std::uint32_t r3_rerender_due_ms_ = 0;
+  int last_playhead_px_ = -1;
   std::string editing_profile_id_;
   std::map<std::string, std::string> session_passwords_;
   Node pending_copy_node_{};
@@ -231,11 +260,51 @@ class AppUi {
   std::string inspect_summary_line_;
   std::string inspect_full_text_;
 
-  // Single worker thread keeps SMB/AFP/Warp R3 off the 60 Hz LVGL/heartbeat loop.
+  // Lightweight inline waveform peak + metadata cache (~1.1 KB/file, capped).
+  mutable std::mutex peak_mutex_;
+  std::unordered_map<std::string, PeakCacheEntry> peak_cache_;
+  std::deque<std::string> peak_lru_;
+  static constexpr std::size_t kMaxPeakCacheEntries = 1024;
+
+  // Serialized priority worker (single thread -> zero concurrent smb2_context* calls).
+  // Separate audio_thread_ streams decoded RAM buffers to ALSA without blocking I/O.
+  struct PeakJob {
+    RemoteSource* source = nullptr;
+    std::string source_key;
+    Node node;
+    std::uint64_t generation = 0;
+  };
   std::mutex ui_queue_mutex_;
   std::vector<std::function<void()>> ui_updates_;
+  std::mutex worker_mutex_;
+  std::condition_variable worker_cv_;
+  std::deque<std::function<void()>> high_prio_jobs_;
+  std::vector<PeakJob> peak_jobs_;
+  bool worker_stop_ = false;
   std::atomic<bool> worker_busy_{false};
+  std::atomic<std::uint64_t> nav_generation_{0};
   std::thread worker_thread_;
+  std::thread audio_thread_;
+
+  // Virtualized list row pool (constant ~16 rows for 500+ audio files).
+  struct RowSlot {
+    void* btn = nullptr;
+    void* icon = nullptr;
+    void* name = nullptr;
+    void* meta = nullptr;
+    void* sub_lbl = nullptr;
+    void* details_btn = nullptr;
+    void* wave_strip = nullptr;
+    int bound_index = -1;
+    std::string bound_node_id;
+  };
+  std::vector<RowSlot> row_pool_;
+  std::vector<int> row_offsets_;
+  std::vector<int> row_heights_;
+  int total_list_height_ = 0;
+  int last_first_visible_ = 0;
+  int last_last_visible_ = 0;
+  void* file_list_spacer_ = nullptr;
 
   // LVGL widget pointers (opaque in header so tests build without LVGL headers).
   std::vector<std::uint8_t> framebuffer_;
@@ -258,8 +327,6 @@ class AppUi {
   void* panel_web_ = nullptr;
   void* panel_diag_ = nullptr;
   void* file_list_ = nullptr;
-  void* waveform_box_ = nullptr;
-  std::vector<void*> waveform_bars_;
   void* mount_list_ = nullptr;
   void* mount_form_title_ = nullptr;
   void* mount_host_ta_ = nullptr;
@@ -293,11 +360,9 @@ class AppUi {
   void* bpm_label_ = nullptr;
   void* pitch_label_ = nullptr;
   void* vol_slider_ = nullptr;
-  void* seek_slider_ = nullptr;
   void* bpm_focus_obj_ = nullptr;
   void* pitch_focus_obj_ = nullptr;
   void* vol_focus_obj_ = nullptr;
-  void* seek_focus_obj_ = nullptr;
   void* keyboard_ = nullptr;
   void* kb_toolbar_ = nullptr;
   void* active_kb_panel_ = nullptr;

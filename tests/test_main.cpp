@@ -266,6 +266,31 @@ void test_warp_and_setting_sources() {
   auto low_res = WarpEngine::process(wav.value, low_req);
   CHECK(low_res.ok() && !low_res.value.readout.warp_applied && low_res.value.readout.skipped_low_confidence);
 
+  // Wired manual pitch override applies even when Warp/key is absent or low-confidence.
+  LiveWarpParams lp_pitch = compute_live_warp_params(low, true, false, 132.0, "C", 5.0);
+  CHECK(lp_pitch.skipped_low_confidence_bpm);
+  CHECK(!lp_pitch.do_bpm && lp_pitch.do_pitch);
+  CHECK(std::fabs(lp_pitch.time_ratio - 1.0) < 0.001);
+  CHECK(std::fabs(lp_pitch.semitone_shift - 5.0) < 0.001);
+
+  // Peak cache key includes source, id, size, and mtime.
+  Node pk_node{"drums/kick.wav", "kick.wav", "drums", NodeKind::File, 44100, 123456};
+  std::string pk1 = AppUi::make_peak_cache_key("smb:1", pk_node);
+  CHECK(pk1 == "smb:1|drums/kick.wav|44100|123456");
+
+  // Manual pitch override works end-to-end inside WarpEngine::process (R3 & Signalsmith).
+#if CRATEBRIDGE_HAVE_SIGNALSMITH
+  WarpRequest mp_req;
+  mp_req.bpm_warp_enabled = false;
+  mp_req.pitch_warp_enabled = false;
+  mp_req.engine = WarpEngineKind::Signalsmith;
+  mp_req.sample_info = low;
+  mp_req.manual_pitch_semitones = 3.0;
+  auto mp_res = WarpEngine::process(wav.value, mp_req);
+  CHECK(mp_res.ok() && mp_res.value.readout.warp_applied);
+  CHECK(std::fabs(mp_res.value.readout.semitone_shift - 3.0) < 0.001);
+#endif
+
   // Rubber Band R3 single-pass BPM+Pitch + R3 underrun pre-render indicator + manual switch offer.
 #if CRATEBRIDGE_HAVE_RUBBERBAND
   PreviewCache cache(16 * 1024 * 1024);

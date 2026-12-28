@@ -133,6 +133,49 @@ Result<StereoFloatBuffer> run_signalsmith(const StereoFloatBuffer& input,
 
 }  // namespace
 
+LiveWarpParams compute_live_warp_params(const SampleMusicalInfo& sample_info,
+                                        bool bpm_warp_enabled,
+                                        bool pitch_warp_enabled,
+                                        double target_bpm,
+                                        const std::string& target_key,
+                                        double manual_pitch_semitones) {
+  LiveWarpParams p;
+  bool do_bpm = bpm_warp_enabled;
+  bool do_key_pitch = pitch_warp_enabled;
+  const bool has_manual_pitch = (std::abs(manual_pitch_semitones) > 0.001);
+
+  bool bpm_low = do_bpm &&
+                 sample_info.bpm_source != ValueSource::ManualOverride &&
+                 (sample_info.bpm <= 0.0 ||
+                  sample_info.bpm_confidence < kLowConfidenceThreshold);
+  bool key_low = do_key_pitch &&
+                 sample_info.key_source != ValueSource::ManualOverride &&
+                 (sample_info.key.empty() ||
+                  sample_info.key_confidence < kLowConfidenceThreshold);
+  if (bpm_low) {
+    do_bpm = false;
+    p.skipped_low_confidence_bpm = true;
+  }
+  if (key_low) {
+    do_key_pitch = false;
+    p.skipped_low_confidence_key = true;
+  }
+
+  if (do_bpm && sample_info.bpm > 0.0 && target_bpm > 0.0) {
+    p.time_ratio = std::clamp(sample_info.bpm / target_bpm, 0.25, 4.0);
+  }
+  if (do_key_pitch && !sample_info.key.empty() && !target_key.empty()) {
+    p.semitone_shift += BpmKeyAnalyzer::semitone_shift_between(sample_info.key, target_key);
+  }
+  if (has_manual_pitch) {
+    p.semitone_shift += manual_pitch_semitones;
+  }
+  p.semitone_shift = std::clamp(p.semitone_shift, -24.0, 24.0);
+  p.do_bpm = do_bpm;
+  p.do_pitch = do_key_pitch || has_manual_pitch;
+  return p;
+}
+
 Result<WarpResult> WarpEngine::process(const StereoFloatBuffer& input,
                                        const WarpRequest& req,
                                        PreviewCache* prerender_cache,
@@ -150,40 +193,20 @@ Result<WarpResult> WarpEngine::process(const StereoFloatBuffer& input,
   r.key_source = req.sample_info.key_source;
   r.key_confidence = req.sample_info.key_confidence;
 
-  bool do_bpm = req.bpm_warp_enabled;
-  bool do_pitch = req.pitch_warp_enabled;
+  LiveWarpParams lp = compute_live_warp_params(
+      req.sample_info, req.bpm_warp_enabled, req.pitch_warp_enabled,
+      req.target_bpm, req.target_key, req.manual_pitch_semitones);
+  r.skipped_low_confidence = lp.skipped_low_confidence_bpm || lp.skipped_low_confidence_key;
 
-  // Low-confidence sample guard (D15): keep unwarped until user overrides manually.
-  bool bpm_low = do_bpm &&
-                 req.sample_info.bpm_source != ValueSource::ManualOverride &&
-                 (req.sample_info.bpm <= 0.0 ||
-                  req.sample_info.bpm_confidence < kLowConfidenceThreshold);
-  bool pitch_low = do_pitch &&
-                   req.sample_info.key_source != ValueSource::ManualOverride &&
-                   (req.sample_info.key.empty() ||
-                    req.sample_info.key_confidence < kLowConfidenceThreshold);
-  if (bpm_low) {
-    do_bpm = false;
-    r.skipped_low_confidence = true;
-  }
-  if (pitch_low) {
-    do_pitch = false;
-    r.skipped_low_confidence = true;
-  }
-
+  bool do_bpm = lp.do_bpm;
+  bool do_pitch = lp.do_pitch;
   if (!do_bpm && !do_pitch) {
     res.audio = input;
     return Result<WarpResult>::success(std::move(res));
   }
 
-  double time_ratio = 1.0;
-  double semitones = 0.0;
-  if (do_bpm && req.sample_info.bpm > 0.0 && req.target_bpm > 0.0) {
-    time_ratio = std::clamp(req.sample_info.bpm / req.target_bpm, 0.25, 4.0);
-  }
-  if (do_pitch && !req.sample_info.key.empty() && !req.target_key.empty()) {
-    semitones = BpmKeyAnalyzer::semitone_shift_between(req.sample_info.key, req.target_key);
-  }
+  double time_ratio = lp.time_ratio;
+  double semitones = lp.semitone_shift;
 
   r.time_ratio = time_ratio;
   r.semitone_shift = semitones;
