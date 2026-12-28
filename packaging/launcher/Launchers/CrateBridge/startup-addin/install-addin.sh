@@ -290,6 +290,16 @@ if [ "${INSTALL_DEVICE_SCRIPT}" -eq 1 ] && [ -d "${DEVICE_SRC}" ] && [ -d /stora
   echo "  Device:  ${DEVICE_DST}"
 fi
 
+# 4. Install into OpenMPC Addin Restore directory when present (auto-preloaded on cold boot).
+ADDIN_DST="/data/mpc-addins/cratebridge"
+if [ "${INSTALL_DEVICE_SCRIPT}" -eq 1 ] && [ -f "${DEVICE_SRC}/cb_restore.so" ] && [ -d /data/mpc-addins ] && [ -w /data/mpc-addins ]; then
+  mkdir -p "${ADDIN_DST}"
+  rm -f "${ADDIN_DST}/boot.sh"
+  cp -f "${DEVICE_SRC}/cb_restore.so" "${ADDIN_DST}/cb_restore.so"
+  chmod 755 "${ADDIN_DST}/cb_restore.so"
+  echo "  Addin:   ${ADDIN_DST}/cb_restore.so"
+fi
+
 echo "Installed Cratebridge Places (via /run/systemd/system/ and cold-boot Device Script)."
 echo "  Autorun: ${AUTORUN_PATH}"
 echo "  Unit:    ${DAEMON_UNIT_PATH}"

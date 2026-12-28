@@ -88,10 +88,11 @@ if [ -f /tmp/cratebridge-daemon.pid ]; then
 fi
 
 rm -rf "${VFS_RUNTIME_DIR}"
+rm -rf "/data/mpc-addins/cratebridge"
 rm -rf "/storage/MPC Documents/Devices/CrateBridge Restore"
 rm -f /data/cratebridge-launcher.path /data/cratebridge-places.readonly
 rm -f /tmp/cratebridge-addin.active /tmp/cratebridge-addin.boundary-checked \
       /tmp/cratebridge-daemon.sock /tmp/cratebridge-boot-restarted
 
-echo "Cratebridge Places removed (runtime units, Device Script, and ${VFS_RUNTIME_DIR})."
+echo "Cratebridge Places removed (runtime units, add-in, Device Script, and ${VFS_RUNTIME_DIR})."
 exit 0

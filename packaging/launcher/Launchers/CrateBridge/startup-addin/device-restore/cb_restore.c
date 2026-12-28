@@ -60,6 +60,7 @@ static int run_argv_rc(char *const argv[]) {
   pid_t pid = fork();
   if (pid < 0) return -errno;
   if (pid == 0) {
+    unsetenv("LD_PRELOAD");
     int devnull = open("/dev/null", O_RDWR);
     if (devnull >= 0) {
       dup2(devnull, STDIN_FILENO);
@@ -77,6 +78,35 @@ static int run_argv_rc(char *const argv[]) {
   if (WIFEXITED(status)) return WEXITSTATUS(status);
   if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
   return -1;
+}
+
+static int is_mpc_process(char *exe_out, size_t cap) {
+  if (cap > 0) exe_out[0] = '\0';
+  ssize_t n = readlink("/proc/self/exe", exe_out, cap - 1);
+  if (n > 0) {
+    exe_out[n] = '\0';
+    size_t len = (size_t)n;
+    if (len == 3 && strcmp(exe_out, "MPC") == 0) return 1;
+    if (len >= 4 && strcmp(exe_out + len - 4, "/MPC") == 0) return 1;
+    return 0;
+  }
+  /* Fallback to /proc/self/comm if readlink failed. */
+  FILE *f = fopen("/proc/self/comm", "r");
+  if (!f) return 0;
+  char comm[64];
+  int match = 0;
+  if (fgets(comm, (int)sizeof(comm), f) != NULL) {
+    size_t len = strlen(comm);
+    while (len > 0 && (comm[len - 1] == '\n' || comm[len - 1] == '\r')) {
+      comm[--len] = '\0';
+    }
+    if (strcmp(comm, "MPC") == 0) {
+      match = 1;
+      snprintf(exe_out, cap, "comm:%s", comm);
+    }
+  }
+  fclose(f);
+  return match;
 }
 
 static int environ_has_vfs_flag(void) {
@@ -139,9 +169,17 @@ int cb_restore_check(void *lua_state) {
   int env_vfs = environ_has_vfs_flag();
   int unit_exists = daemon_unit_present();
   int marker_exists = file_exists(kBootMarker);
+
+  /* Fast non-blocking path if this boot already attempted restore. */
+  if (marker_exists) {
+    log_trace("enter cb_restore_check: marker_exists=1 env_vfs=%d unit_exists=%d (fast return)",
+              env_vfs, unit_exists);
+    return 0;
+  }
+
   int active_rc = unit_exists ? daemon_is_active_rc() : -1;
-  log_trace("enter cb_restore_check: marker_exists=%d env_vfs=%d unit_exists=%d daemon_active_rc=%d",
-            marker_exists, env_vfs, unit_exists, active_rc);
+  log_trace("enter cb_restore_check: marker_exists=0 env_vfs=%d unit_exists=%d daemon_active_rc=%d",
+            env_vfs, unit_exists, active_rc);
 
   if (env_vfs && unit_exists && active_rc == 0) {
     log_trace("early return: already attached and daemon active");
@@ -185,6 +223,7 @@ int cb_restore_check(void *lua_state) {
     return 0;
   }
   if (pid == 0) {
+    unsetenv("LD_PRELOAD");
     setsid();
     int devnull = open("/dev/null", O_RDWR);
     if (devnull >= 0) {
@@ -234,4 +273,14 @@ int cb_restore_check(void *lua_state) {
   }
   log_trace("spawned restore child pid=%ld", (long)pid);
   return 0;
+}
+
+__attribute__((constructor))
+static void cb_restore_ctor(void) {
+  char exe[256];
+  if (!is_mpc_process(exe, sizeof(exe))) {
+    return;
+  }
+  log_trace("cb_restore_ctor: matched exe=%s, calling cb_restore_check", exe);
+  cb_restore_check(NULL);
 }
