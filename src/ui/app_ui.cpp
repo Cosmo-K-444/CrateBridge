@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -297,20 +298,6 @@ void style_textarea(lv_obj_t* ta) {
   lv_obj_set_style_anim_duration(ta, 500, LV_PART_CURSOR | LV_STATE_FOCUSED);
 }
 
-void style_slider_crimson(lv_obj_t* s) {
-  lv_obj_set_style_bg_color(s, lv_color_hex(kColCard), LV_PART_MAIN);
-  lv_obj_set_style_border_width(s, 1, LV_PART_MAIN);
-  lv_obj_set_style_border_color(s, lv_color_hex(kColBorder), LV_PART_MAIN);
-  lv_obj_set_style_radius(s, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-  lv_obj_set_style_bg_color(s, lv_color_hex(kColAccent), LV_PART_INDICATOR);
-  lv_obj_set_style_radius(s, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
-  lv_obj_set_style_bg_color(s, lv_color_hex(kColText), LV_PART_KNOB);
-  lv_obj_set_style_border_width(s, 2, LV_PART_KNOB);
-  lv_obj_set_style_border_color(s, lv_color_hex(kColAccent), LV_PART_KNOB);
-  lv_obj_set_style_radius(s, LV_RADIUS_CIRCLE, LV_PART_KNOB);
-  lv_obj_set_style_pad_all(s, 4, LV_PART_KNOB);
-}
-
 void style_switch_crimson(lv_obj_t* sw) {
   lv_obj_set_style_bg_color(sw, lv_color_hex(kColCard), LV_PART_MAIN);
   lv_obj_set_style_border_width(sw, 1, LV_PART_MAIN);
@@ -320,6 +307,86 @@ void style_switch_crimson(lv_obj_t* sw) {
   lv_obj_set_style_radius(sw, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
   lv_obj_set_style_bg_color(sw, lv_color_hex(kColText), LV_PART_KNOB);
   lv_obj_set_style_radius(sw, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+}
+
+void draw_vector_star(lv_layer_t* layer, const lv_area_t& area,
+                      bool filled, std::uint32_t color) {
+  if (!layer) return;
+  const float cx = 0.5f * static_cast<float>(area.x1 + area.x2);
+  const float cy = 0.5f * static_cast<float>(area.y1 + area.y2);
+  const float r_out = std::max(4.0f, 0.36f * static_cast<float>(
+      std::min(area.x2 - area.x1, area.y2 - area.y1)));
+  const float r_in = r_out * 0.42f;
+  constexpr float kPi = 3.14159265358979323846f;
+  lv_point_precise_t pts[10];
+  for (int i = 0; i < 10; ++i) {
+    float ang = -0.5f * kPi + static_cast<float>(i) * (kPi / 5.0f);
+    float r = (i % 2 == 0) ? r_out : r_in;
+    pts[i].x = cx + std::cos(ang) * r;
+    pts[i].y = cy + std::sin(ang) * r;
+  }
+  if (filled) {
+    lv_draw_triangle_dsc_t td;
+    lv_draw_triangle_dsc_init(&td);
+    td.color = lv_color_hex(color);
+    td.opa = LV_OPA_COVER;
+    td.p[0].x = cx;
+    td.p[0].y = cy;
+    for (int i = 0; i < 10; ++i) {
+      td.p[1] = pts[i];
+      td.p[2] = pts[(i + 1) % 10];
+      lv_draw_triangle(layer, &td);
+    }
+  } else {
+    lv_draw_line_dsc_t ld;
+    lv_draw_line_dsc_init(&ld);
+    ld.color = lv_color_hex(color);
+    ld.width = 2;
+    ld.opa = LV_OPA_COVER;
+    ld.round_start = 1;
+    ld.round_end = 1;
+    for (int i = 0; i < 10; ++i) {
+      ld.p1 = pts[i];
+      ld.p2 = pts[(i + 1) % 10];
+      lv_draw_line(layer, &ld);
+    }
+  }
+}
+
+lv_obj_t* make_side_icon_btn(lv_obj_t* parent, const char* symbol, const char* text,
+                             int w, int h, std::uint32_t icon_color,
+                             lv_event_cb_t cb, void* user_data) {
+  lv_obj_t* b = lv_button_create(parent);
+  lv_obj_set_size(b, w, h);
+  lv_obj_set_style_bg_color(b, lv_color_hex(kColBtnHi), 0);
+  lv_obj_set_style_bg_grad_color(b, lv_color_hex(kColBtn), 0);
+  lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_VER, 0);
+  lv_obj_set_style_bg_color(b, lv_color_hex(kColPressed), LV_STATE_PRESSED);
+  lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_NONE, LV_STATE_PRESSED);
+  lv_obj_set_style_border_width(b, 1, 0);
+  lv_obj_set_style_border_color(b, lv_color_hex(kColBorder), 0);
+  lv_obj_set_style_border_color(b, lv_color_hex(kColAccent), LV_STATE_PRESSED);
+  lv_obj_set_style_radius(b, 5, 0);
+  lv_obj_set_style_shadow_width(b, 0, 0);
+  lv_obj_set_style_pad_hor(b, 10, 0);
+  lv_obj_set_style_pad_ver(b, 4, 0);
+  if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, user_data);
+
+  lv_obj_t* ic = lv_label_create(b);
+  lv_label_set_text(ic, symbol ? symbol : "");
+  lv_obj_set_style_text_font(ic, &lv_font_montserrat_16, 0);
+  lv_obj_set_style_text_color(ic, lv_color_hex(icon_color), 0);
+  lv_obj_align(ic, LV_ALIGN_LEFT_MID, 0, 0);
+
+  lv_obj_t* lbl = lv_label_create(b);
+  lv_label_set_text(lbl, text ? text : "");
+  lv_obj_set_style_text_font(lbl, &lv_font_montserrat_18, 0);
+  lv_obj_set_style_text_color(lbl, lv_color_hex(kColText), 0);
+  lv_obj_set_width(lbl, w - 46);
+  lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_LEFT, 0);
+  lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_DOTS);
+  lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 24, 0);
+  return b;
 }
 
 void style_knob_arc(lv_obj_t* arc) {
@@ -591,7 +658,7 @@ void AppUi::stop_audio_playback() {
 
 void AppUi::on_live_warp_param_changed(bool pitch_touched) {
   (void)pitch_touched;
-  // Locked rule: BPM & Pitch are tied to Warp — no auto-pitch-warp when Warp is OFF.
+  // Locked rule: BPM & Pitch are tied to Warp - no auto-pitch-warp when Warp is OFF.
   if (svc_.player) {
     svc_.player->set_live_warp(state_.settings.warp,
                                static_cast<double>(pitch_override_semitones_));
@@ -864,7 +931,9 @@ bool AppUi::initialize(std::uint32_t width, std::uint32_t height) {
 
   build_layout(width, height);
   probe_boot_persistence_state();
+  rebuild_sidebar_drives();
   rebuild_sidebar_mounts();
+  update_favorites_sidebar_visibility();
   update_top_bar();
   update_sidebar_highlight();
   update_transport_labels();
@@ -994,9 +1063,38 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     }
     return b;
   };
-  side_btn_local_ = add_side("Local Storage", [](lv_event_t* e) {
-    static_cast<AppUi*>(lv_event_get_user_data(e))->select_source(SourceKind::Local);
-  });
+  // Favorites button (hidden until user stars at least one file or folder).
+  lv_obj_t* fav_btn = make_side_icon_btn(
+      side, "", "Favorites", kSideW2 - 24, 52, kColAccent,
+      [](lv_event_t* e) {
+        static_cast<AppUi*>(lv_event_get_user_data(e))->select_favorites_view();
+      },
+      this);
+  lv_obj_t* fav_icon = lv_obj_get_child(fav_btn, 0);
+  if (fav_icon) {
+    lv_obj_set_size(fav_icon, 20, 20);
+    lv_obj_align(fav_icon, LV_ALIGN_LEFT_MID, -2, 0);
+    lv_obj_add_event_cb(fav_icon, [](lv_event_t* e) {
+      lv_obj_t* o = static_cast<lv_obj_t*>(lv_event_get_target(e));
+      lv_layer_t* layer = lv_event_get_layer(e);
+      if (!o || !layer) return;
+      lv_area_t a;
+      lv_obj_get_coords(o, &a);
+      draw_vector_star(layer, a, true, kColAccent);
+    }, LV_EVENT_DRAW_MAIN, nullptr);
+  }
+  side_btn_favorites_ = fav_btn;
+
+  // Dynamic container for discovered local drives (replaces single "Local Storage").
+  lv_obj_t* dbox = lv_obj_create(side);
+  lv_obj_set_size(dbox, kSideW2 - 24, LV_SIZE_CONTENT);
+  lv_obj_set_style_bg_opa(dbox, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(dbox, 0, 0);
+  lv_obj_set_style_pad_all(dbox, 0, 0);
+  lv_obj_set_style_pad_row(dbox, 8, 0);
+  lv_obj_set_flex_flow(dbox, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_scrollable(dbox, false);
+  side_drives_box_ = dbox;
 
   // Dynamic container for per-mount IP-free sidebar buttons.
   lv_obj_t* mbox = lv_obj_create(side);
@@ -1720,9 +1818,9 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   }, this);
   lv_obj_align(bm_ok, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
 
-  // ---------------- COPY DESTINATION PICKER MODAL ----------------
+  // ---------------- COPY DESTINATION PICKER MODAL (2-step mini browser) ----------------
   lv_obj_t* cd = lv_obj_create(scr);
-  lv_obj_set_size(cd, 540, 380);
+  lv_obj_set_size(cd, 580, 420);
   lv_obj_center(cd);
   lv_obj_set_style_bg_color(cd, lv_color_hex(kColCard), 0);
   lv_obj_set_style_border_width(cd, 2, 0);
@@ -1735,11 +1833,36 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
 
   lv_obj_t* cd_hdr = make_lbl(cd, "Copy to ...", kColText);
   lv_obj_set_style_text_font(cd_hdr, &lv_font_montserrat_20, 0);
-  lv_obj_align(cd_hdr, LV_ALIGN_TOP_LEFT, 0, 0);
+  lv_obj_align(cd_hdr, LV_ALIGN_TOP_LEFT, 0, 2);
+  modal_copy_title_ = cd_hdr;
+
+  lv_obj_t* cd_back = make_btn(cd, LV_SYMBOL_LEFT " Back", 104, 34, kColPanel, [](lv_event_t* e) {
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    if (!self || !self->copy_step_folders_) return;
+    if (self->copy_dest_cur_dir_.empty()) {
+      self->copy_step_folders_ = false;
+      self->copy_list_gen_++;
+      self->rebuild_copy_dest_modal_contents();
+    } else {
+      auto slash = self->copy_dest_cur_dir_.find_last_of('/');
+      self->copy_dest_cur_dir_ =
+          (slash == std::string::npos) ? std::string{} : self->copy_dest_cur_dir_.substr(0, slash);
+      self->refresh_copy_dest_folders();
+    }
+  }, this);
+  lv_obj_align(cd_back, LV_ALIGN_TOP_RIGHT, 0, 0);
+  lv_obj_set_hidden(cd_back, true);
+  modal_copy_back_btn_ = cd_back;
+
+  lv_obj_t* cd_path = make_lbl(cd, "Select destination", kColMuted);
+  lv_obj_set_size(cd_path, 548, 20);
+  lv_label_set_long_mode(cd_path, LV_LABEL_LONG_MODE_DOTS);
+  lv_obj_align(cd_path, LV_ALIGN_TOP_LEFT, 0, 38);
+  modal_copy_path_ = cd_path;
 
   lv_obj_t* cd_list = lv_obj_create(cd);
-  lv_obj_set_size(cd_list, 508, 250);
-  lv_obj_align(cd_list, LV_ALIGN_TOP_LEFT, 0, 36);
+  lv_obj_set_size(cd_list, 548, 268);
+  lv_obj_align(cd_list, LV_ALIGN_TOP_LEFT, 0, 62);
   lv_obj_set_style_bg_color(cd_list, lv_color_hex(kColPanel), 0);
   lv_obj_set_style_border_width(cd_list, 1, 0);
   lv_obj_set_style_border_color(cd_list, lv_color_hex(kColBorder), 0);
@@ -1747,12 +1870,20 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_style_pad_all(cd_list, 8, 0);
   lv_obj_set_style_pad_row(cd_list, 6, 0);
   lv_obj_set_flex_flow(cd_list, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_scrollbar_mode(cd_list, LV_SCROLLBAR_MODE_AUTO);
   modal_copy_dest_list_ = cd_list;
 
   lv_obj_t* cd_cancel = make_btn(cd, "Cancel", 140, 44, kColPanel, [](lv_event_t* e) {
     static_cast<AppUi*>(lv_event_get_user_data(e))->hide_copy_dest_modal();
   }, this);
-  lv_obj_align(cd_cancel, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+  lv_obj_align(cd_cancel, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+
+  lv_obj_t* cd_here = make_btn(cd, "Copy here", 160, 44, kColAccent, [](lv_event_t* e) {
+    static_cast<AppUi*>(lv_event_get_user_data(e))->commit_copy_here();
+  }, this);
+  lv_obj_align(cd_here, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+  lv_obj_set_hidden(cd_here, true);
+  modal_copy_here_btn_ = cd_here;
 
   // ---------------- COPY OVERWRITE / CANCEL MODAL ----------------
   lv_obj_t* mod = lv_obj_create(scr);
@@ -1781,7 +1912,8 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     self->hide_copy_overwrite_modal();
     self->start_copy_to_destination(self->pending_copy_dest_is_local_,
                                     self->pending_copy_dest_id_,
-                                    self->pending_copy_dest_label_, true);
+                                    self->pending_copy_dest_label_, true,
+                                    self->pending_copy_dest_subpath_);
   }, this);
   lv_obj_align_to(movw_btn, mod, LV_ALIGN_BOTTOM_RIGHT, -16, -12);
 
@@ -2004,70 +2136,380 @@ void AppUi::update_mount_form_mode() {
 #endif
 }
 
+void AppUi::save_current_browse_spot() {
+  if (viewing_favorites_ || !current_browse_source()) return;
+  std::string key = current_source_cache_key();
+  if (key.empty()) return;
+  BrowseSpot spot;
+  spot.dir_id = current_dir_id_;
+  spot.selected_index = selected_index_;
+#if CRATEBRIDGE_HAVE_LVGL
+  if (file_list_) {
+    spot.scroll_y = std::max(0, static_cast<int>(lv_obj_get_scroll_y(static_cast<lv_obj_t*>(file_list_))));
+  }
+#endif
+  browse_spots_[key] = std::move(spot);
+}
+
+bool AppUi::is_entry_favorited(const Node& n) const {
+  if (viewing_favorites_) return true;
+  const std::string skey = current_source_cache_key();
+  for (const auto& f : state_.settings.favorites) {
+    if (f.source_key == skey && f.node_id == n.id) return true;
+  }
+  return false;
+}
+
+void AppUi::update_favorites_sidebar_visibility() {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (!side_btn_favorites_) return;
+  lv_obj_set_hidden(static_cast<lv_obj_t*>(side_btn_favorites_),
+                    state_.settings.favorites.empty());
+#endif
+}
+
+void AppUi::toggle_favorite_for_entry(int entry_index) {
+  if (entry_index < 0 || static_cast<std::size_t>(entry_index) >= entries_.size()) return;
+  const Node& n = entries_[static_cast<std::size_t>(entry_index)];
+
+  if (viewing_favorites_) {
+    if (static_cast<std::size_t>(entry_index) < state_.settings.favorites.size()) {
+      state_.settings.favorites.erase(state_.settings.favorites.begin() + entry_index);
+      persist_settings();
+      update_favorites_sidebar_visibility();
+      if (state_.settings.favorites.empty()) {
+        viewing_favorites_ = false;
+        select_source(SourceKind::Local);
+      } else {
+        rebuild_favorites_entries();
+      }
+    }
+    return;
+  }
+
+  const std::string skey = current_source_cache_key();
+  auto it = std::find_if(state_.settings.favorites.begin(), state_.settings.favorites.end(),
+                         [&](const FavoriteEntry& f) {
+                           return f.source_key == skey && f.node_id == n.id;
+                         });
+  if (it != state_.settings.favorites.end()) {
+    state_.settings.favorites.erase(it);
+  } else {
+    FavoriteEntry f;
+    f.is_local = (active_kind_ == SourceKind::Local);
+    f.source_key = skey;
+    f.profile_id = f.is_local ? std::string{} : active_profile_id_;
+    f.local_root = f.is_local ? local_root_path_ : std::string{};
+    f.node_id = n.id;
+    f.name = n.name;
+    f.is_dir = (n.kind == NodeKind::Directory || n.kind == NodeKind::Root);
+    state_.settings.favorites.push_back(std::move(f));
+  }
+  persist_settings();
+  update_favorites_sidebar_visibility();
+#if CRATEBRIDGE_HAVE_LVGL
+  for (auto& slot : row_pool_) {
+    if (slot.bound_index == entry_index && slot.star_btn) {
+      lv_obj_invalidate(static_cast<lv_obj_t*>(slot.star_btn));
+      break;
+    }
+  }
+#endif
+}
+
+void AppUi::rebuild_favorites_entries() {
+  entries_.clear();
+  entries_.reserve(state_.settings.favorites.size());
+  for (const auto& f : state_.settings.favorites) {
+    Node n;
+    n.id = f.node_id;
+    n.name = f.name;
+    n.kind = f.is_dir ? NodeKind::Directory : NodeKind::File;
+    entries_.push_back(std::move(n));
+  }
+  selected_index_ = -1;
+  inspected_node_id_.clear();
+  inspect_summary_line_.clear();
+  inspect_full_text_.clear();
+  rebuild_file_list();
+  update_back_button_state();
+}
+
+void AppUi::select_favorites_view() {
+  save_current_browse_spot();
+  nav_generation_.fetch_add(1);
+  stop_audio_playback();
+  preview_loading_ = false;
+  loaded_waveform_node_id_.clear();
+  viewing_favorites_ = true;
+  current_source_label_ = "Favorites";
+  current_dir_id_.clear();
+  set_screen(UiScreen::Browse);
+  rebuild_favorites_entries();
+  update_top_bar();
+  rebuild_breadcrumb_bar();
+  update_sidebar_highlight();
+}
+
+void AppUi::open_favorite_entry(int idx) {
+  if (idx < 0 || static_cast<std::size_t>(idx) >= state_.settings.favorites.size()) return;
+  const FavoriteEntry fav = state_.settings.favorites[static_cast<std::size_t>(idx)];
+  std::string target_dir;
+  if (fav.is_dir) {
+    target_dir = clean_subpath(fav.node_id);
+    pending_fav_jump_node_id_.clear();
+    pending_fav_autoplay_ = false;
+  } else {
+    std::string norm = clean_subpath(fav.node_id);
+    auto slash = norm.find_last_of('/');
+    target_dir = (slash == std::string::npos) ? std::string{} : norm.substr(0, slash);
+    pending_fav_jump_node_id_ = fav.node_id;
+    Node tmp;
+    tmp.name = fav.name;
+    tmp.kind = NodeKind::File;
+    pending_fav_autoplay_ = is_audio_node(tmp);
+  }
+  pending_fav_dir_override_ = target_dir;
+  has_pending_fav_dir_ = true;
+  viewing_favorites_ = false;
+  if (fav.is_local) {
+    std::string lbl = "Local";
+    auto drives = LocalSource::discover_drives();
+    for (const auto& d : drives) {
+      if (d.mount_path == fav.local_root) {
+        lbl = "Local: " + d.label;
+        break;
+      }
+    }
+    set_screen(UiScreen::Browse);
+    open_local_drive(fav.local_root, lbl);
+  } else {
+    connect_profile_by_id(fav.profile_id);
+  }
+}
+
 void AppUi::show_copy_dest_modal() {
 #if CRATEBRIDGE_HAVE_LVGL
-  if (!modal_copy_dest_ || !modal_copy_dest_list_) return;
-  lv_obj_t* list = static_cast<lv_obj_t*>(modal_copy_dest_list_);
-  lv_obj_clean(list);
-
-  auto add_dest = [&](const std::string& label, bool is_local, const std::string& id) {
-    struct DestChoice {
-      bool is_local;
-      std::string id;
-      std::string label;
-    };
-    lv_obj_t* b = make_btn(list, label.c_str(), 488, 44, kColCard, [](lv_event_t* e) {
-      auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-      auto* target = static_cast<lv_obj_t*>(lv_event_get_target(e));
-      auto* d = static_cast<DestChoice*>(lv_obj_get_user_data(target));
-      if (!self || !d) return;
-      bool loc = d->is_local;
-      std::string did = d->id;
-      std::string dlbl = d->label;
-      self->hide_copy_dest_modal();
-      self->start_copy_to_destination(loc, did, dlbl, false);
-    }, this);
-    lv_obj_t* lbl = lv_obj_get_child(b, 0);
-    if (lbl) {
-      lv_obj_set_width(lbl, 464);
-      lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_LEFT, 0);
-      lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_DOTS);
-      lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 4, 0);
-    }
-    lv_obj_set_user_data(b, new DestChoice{is_local, id, label});
-    lv_obj_add_event_cb(b, [](lv_event_t* e) {
-      delete static_cast<DestChoice*>(
-          lv_obj_get_user_data(static_cast<lv_obj_t*>(lv_event_get_target(e))));
-    }, LV_EVENT_DELETE, nullptr);
-  };
-
-  auto drives = LocalSource::discover_drives();
-  for (const auto& d : drives) {
-    if (d.present && !d.read_only) {
-      add_dest(std::string(LV_SYMBOL_DRIVE) + " " + d.label + " (" + d.mount_path + ")",
-               true, d.mount_path + "/CrateBridgeImports");
-    }
-  }
-  for (const auto& kv : mounted_sources_) {
-    if (!kv.second || kv.second->auth_state() != AuthState::Ready) continue;
-    std::string disp = kv.first;
-    auto pit = std::find_if(state_.settings.profiles.begin(), state_.settings.profiles.end(),
-                            [&](const SourceProfile& sp) { return sp.id == kv.first; });
-    if (pit != state_.settings.profiles.end()) {
-      disp = format_profile_display(*pit);
-    }
-    add_dest(std::string(LV_SYMBOL_HOME) + " " + disp, false, kv.first);
-  }
-  if (lv_obj_get_child_count(list) == 0) {
-    make_lbl(list, "No writable destinations available.", kColMuted);
-  }
-
+  if (!modal_copy_dest_) return;
+  copy_step_folders_ = false;
+  copy_dest_cur_dir_.clear();
+  copy_dest_subdirs_.clear();
+  copy_list_gen_++;
+  rebuild_copy_dest_modal_contents();
   lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_dest_), false);
   lv_obj_move_foreground(static_cast<lv_obj_t*>(modal_copy_dest_));
 #endif
 }
 
+void AppUi::rebuild_copy_dest_modal_contents() {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (!modal_copy_dest_list_) return;
+  lv_obj_t* list = static_cast<lv_obj_t*>(modal_copy_dest_list_);
+  lv_obj_clean(list);
+
+  if (modal_copy_back_btn_) {
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_back_btn_), !copy_step_folders_);
+  }
+  if (modal_copy_here_btn_) {
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_here_btn_), !copy_step_folders_);
+    if (copy_step_folders_) {
+      bool same_file = false;
+      if (copy_dest_is_local_ && active_kind_ == SourceKind::Local &&
+          copy_dest_root_id_ == local_root_path_) {
+        std::string src_parent = clean_subpath(pending_copy_node_.parent_id);
+        same_file = (src_parent == clean_subpath(copy_dest_cur_dir_));
+      } else if (!copy_dest_is_local_ && active_kind_ == SourceKind::Smb &&
+                 copy_dest_root_id_ == active_profile_id_) {
+        std::string src_parent = clean_subpath(pending_copy_node_.parent_id);
+        same_file = (src_parent == clean_subpath(copy_dest_cur_dir_));
+      }
+      bool can_copy = !copy_dest_read_only_ && !same_file;
+      lv_obj_set_disabled(static_cast<lv_obj_t*>(modal_copy_here_btn_), !can_copy);
+      lv_obj_set_style_opa(static_cast<lv_obj_t*>(modal_copy_here_btn_),
+                           can_copy ? LV_OPA_COVER : LV_OPA_40, 0);
+    }
+  }
+  if (modal_copy_path_) {
+    std::string ptxt = "Select destination";
+    if (copy_step_folders_) {
+      ptxt = copy_dest_label_ + (copy_dest_cur_dir_.empty() ? " /" : (" / " + copy_dest_cur_dir_));
+    }
+    lv_label_set_text(static_cast<lv_obj_t*>(modal_copy_path_), ptxt.c_str());
+  }
+
+  if (!copy_step_folders_) {
+    struct DestChoice {
+      bool is_local;
+      bool read_only;
+      std::string root_id;
+      std::string label;
+      std::string start_dir;
+    };
+    auto add_dest = [&](const std::string& display, bool is_local, bool read_only,
+                        const std::string& root_id, const std::string& label,
+                        const std::string& start_dir) {
+      lv_obj_t* b = make_btn(list, display.c_str(), 524, 44, kColCard, [](lv_event_t* e) {
+        auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+        auto* target = static_cast<lv_obj_t*>(lv_event_get_target(e));
+        auto* d = static_cast<DestChoice*>(lv_obj_get_user_data(target));
+        if (!self || !d) return;
+        self->copy_step_folders_ = true;
+        self->copy_dest_is_local_ = d->is_local;
+        self->copy_dest_read_only_ = d->read_only;
+        self->copy_dest_root_id_ = d->root_id;
+        self->copy_dest_label_ = d->label;
+        self->copy_dest_cur_dir_ = d->start_dir;
+        self->refresh_copy_dest_folders();
+      }, this);
+      lv_obj_t* lbl = lv_obj_get_child(b, 0);
+      if (lbl) {
+        lv_obj_set_width(lbl, 500);
+        lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_LEFT, 0);
+        lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 4, 0);
+      }
+      lv_obj_set_user_data(b, new DestChoice{is_local, read_only, root_id, label, start_dir});
+      lv_obj_add_event_cb(b, [](lv_event_t* e) {
+        delete static_cast<DestChoice*>(
+            lv_obj_get_user_data(static_cast<lv_obj_t*>(lv_event_get_target(e))));
+      }, LV_EVENT_DELETE, nullptr);
+    };
+
+    auto drives = LocalSource::discover_drives();
+    for (const auto& d : drives) {
+      if (d.present && !d.read_only) {
+        add_dest(std::string(LV_SYMBOL_DRIVE) + " " + d.label,
+                 true, d.read_only, d.mount_path, d.label, "");
+      }
+    }
+    for (const auto& kv : mounted_sources_) {
+      if (!kv.second || kv.second->auth_state() != AuthState::Ready) continue;
+      std::string disp = kv.first;
+      std::string start_dir;
+      auto pit = std::find_if(state_.settings.profiles.begin(), state_.settings.profiles.end(),
+                              [&](const SourceProfile& sp) { return sp.id == kv.first; });
+      if (pit != state_.settings.profiles.end()) {
+        disp = format_profile_display(*pit);
+        start_dir = clean_subpath(pit->subpath);
+      }
+      add_dest(std::string(LV_SYMBOL_HOME) + " " + disp, false, false, kv.first, disp, start_dir);
+    }
+    if (lv_obj_get_child_count(list) == 0) {
+      make_lbl(list, "No writable destinations available.", kColMuted);
+    }
+    return;
+  }
+
+  // Step 2: show subdirectories inside selected destination.
+  if (copy_dest_subdirs_.empty()) {
+    make_lbl(list, "(no subfolders)", kColMuted);
+    return;
+  }
+  for (const auto& dir : copy_dest_subdirs_) {
+    lv_obj_t* b = make_btn(list, (std::string(LV_SYMBOL_DIRECTORY) + " " + dir.name).c_str(),
+                           524, 42, kColCard, [](lv_event_t* e) {
+      auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+      auto* target = static_cast<lv_obj_t*>(lv_event_get_target(e));
+      auto* dir_id = static_cast<std::string*>(lv_obj_get_user_data(target));
+      if (!self || !dir_id) return;
+      self->copy_dest_cur_dir_ = clean_subpath(*dir_id);
+      self->refresh_copy_dest_folders();
+    }, this);
+    lv_obj_t* lbl = lv_obj_get_child(b, 0);
+    if (lbl) {
+      lv_obj_set_width(lbl, 500);
+      lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_LEFT, 0);
+      lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_DOTS);
+      lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 4, 0);
+    }
+    lv_obj_set_user_data(b, new std::string(dir.id));
+    lv_obj_add_event_cb(b, [](lv_event_t* e) {
+      delete static_cast<std::string*>(
+          lv_obj_get_user_data(static_cast<lv_obj_t*>(lv_event_get_target(e))));
+    }, LV_EVENT_DELETE, nullptr);
+  }
+#endif
+}
+
+void AppUi::refresh_copy_dest_folders() {
+  const std::uint64_t gen = ++copy_list_gen_;
+  copy_dest_subdirs_.clear();
+  if (copy_dest_is_local_) {
+    LocalSource ls(copy_dest_root_id_, copy_dest_label_);
+    SourceProfile prof;
+    prof.kind = SourceKind::Local;
+    prof.share = copy_dest_root_id_;
+    if (ls.connect(prof, {}).ok()) {
+      auto lr = ls.list(Node{copy_dest_cur_dir_, copy_dest_cur_dir_, "", NodeKind::Directory},
+                        ListOptions{false, 0, 500});
+      if (lr.ok()) {
+        for (auto& e : lr.value.entries) {
+          if (e.kind == NodeKind::Directory || e.kind == NodeKind::Root) {
+            copy_dest_subdirs_.push_back(std::move(e));
+          }
+        }
+        sort_browser_entries(copy_dest_subdirs_);
+      }
+    }
+    rebuild_copy_dest_modal_contents();
+    return;
+  }
+
+  auto it = mounted_sources_.find(copy_dest_root_id_);
+  if (it == mounted_sources_.end() || !it->second) {
+    rebuild_copy_dest_modal_contents();
+    return;
+  }
+  RemoteSource* dst_src = it->second.get();
+  std::string cur = copy_dest_cur_dir_;
+#if CRATEBRIDGE_HAVE_LVGL
+  if (modal_copy_dest_list_) {
+    lv_obj_clean(static_cast<lv_obj_t*>(modal_copy_dest_list_));
+    make_lbl(static_cast<lv_obj_t*>(modal_copy_dest_list_), "Loading folders...", kColMuted);
+  }
+  if (modal_copy_path_) {
+    std::string ptxt = copy_dest_label_ + (cur.empty() ? " /" : (" / " + cur));
+    lv_label_set_text(static_cast<lv_obj_t*>(modal_copy_path_), ptxt.c_str());
+  }
+#endif
+  enqueue_worker_task([this, dst_src, cur, gen]() {
+    auto lr = dst_src->list(Node{cur, cur, "", NodeKind::Directory},
+                            ListOptions{false, 0, 500});
+    std::vector<Node> subdirs;
+    if (lr.ok()) {
+      for (auto& e : lr.value.entries) {
+        if (e.kind == NodeKind::Directory || e.kind == NodeKind::Root) {
+          subdirs.push_back(std::move(e));
+        }
+      }
+      sort_browser_entries(subdirs);
+    }
+    post_ui_update([this, gen, subdirs = std::move(subdirs)]() mutable {
+      if (gen != copy_list_gen_ || !copy_step_folders_) return;
+      copy_dest_subdirs_ = std::move(subdirs);
+      rebuild_copy_dest_modal_contents();
+    });
+  });
+}
+
+void AppUi::commit_copy_here() {
+  if (!copy_step_folders_ || copy_dest_read_only_) return;
+  bool is_local = copy_dest_is_local_;
+  std::string dest_id = is_local
+                            ? (copy_dest_cur_dir_.empty()
+                                   ? copy_dest_root_id_
+                                   : (fs::path(copy_dest_root_id_) / copy_dest_cur_dir_).string())
+                            : copy_dest_root_id_;
+  std::string dest_label = copy_dest_label_ +
+                           (copy_dest_cur_dir_.empty() ? "" : (" / " + copy_dest_cur_dir_));
+  std::string dest_sub = is_local ? std::string{} : copy_dest_cur_dir_;
+  hide_copy_dest_modal();
+  start_copy_to_destination(is_local, dest_id, dest_label, false, dest_sub);
+}
+
 void AppUi::hide_copy_dest_modal() {
+  copy_list_gen_++;
+  copy_step_folders_ = false;
 #if CRATEBRIDGE_HAVE_LVGL
   if (modal_copy_dest_) {
     lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_dest_), true);
@@ -2124,10 +2566,46 @@ void AppUi::hide_inspect_details_modal() {
 void AppUi::update_back_button_state() {
 #if CRATEBRIDGE_HAVE_LVGL
   if (!back_btn_) return;
-  bool can_go_back = (current_browse_source() != nullptr) && !current_dir_id_.empty();
+  bool can_go_back = !viewing_favorites_ && (current_browse_source() != nullptr) &&
+                     !current_dir_id_.empty();
   lv_obj_t* b = static_cast<lv_obj_t*>(back_btn_);
   lv_obj_set_disabled(b, !can_go_back);
   lv_obj_set_style_opa(b, can_go_back ? LV_OPA_COVER : LV_OPA_40, 0);
+#endif
+}
+
+void AppUi::rebuild_sidebar_drives() {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (!side_drives_box_) return;
+  lv_obj_t* box = static_cast<lv_obj_t*>(side_drives_box_);
+  lv_obj_clean(box);
+
+  using DriveBtnPair = std::pair<std::string, std::string>;
+  auto drives = LocalSource::discover_drives();
+  for (const auto& d : drives) {
+    if (!d.present) continue;
+    const bool active = (active_screen_ == UiScreen::Browse && !viewing_favorites_ &&
+                         active_kind_ == SourceKind::Local && local_root_path_ == d.mount_path);
+    lv_obj_t* b = make_side_icon_btn(
+        box, LV_SYMBOL_DRIVE, d.label.c_str(), 190, 52,
+        active ? kColAccent : kColMuted,
+        [](lv_event_t* e) {
+          auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+          auto* target = static_cast<lv_obj_t*>(lv_event_get_target(e));
+          auto* info = static_cast<DriveBtnPair*>(lv_obj_get_user_data(target));
+          if (self && info) {
+            self->set_screen(UiScreen::Browse);
+            self->open_local_drive(info->first, info->second);
+          }
+        },
+        this);
+    lv_obj_set_user_data(b, new DriveBtnPair{d.mount_path, "Local: " + d.label});
+    lv_obj_add_event_cb(b, [](lv_event_t* e) {
+      delete static_cast<DriveBtnPair*>(
+          lv_obj_get_user_data(static_cast<lv_obj_t*>(lv_event_get_target(e))));
+    }, LV_EVENT_DELETE, nullptr);
+  }
+  update_sidebar_highlight();
 #endif
 }
 
@@ -2141,21 +2619,16 @@ void AppUi::rebuild_sidebar_mounts() {
     if (p.kind != SourceKind::Smb) continue;
     std::string btn_txt = format_profile_sidebar(p);
     const bool is_conn = state_.health.is_profile_connected(p.id);
-    if (is_conn) btn_txt = LV_SYMBOL_HOME " " + btn_txt;
-    lv_obj_t* b = make_btn(box, btn_txt.c_str(), 190, 52, kColBtn, [](lv_event_t* e) {
-      auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-      auto* target = static_cast<lv_obj_t*>(lv_event_get_target(e));
-      auto* id = static_cast<std::string*>(lv_obj_get_user_data(target));
-      if (self && id) self->select_mount_profile(*id);
-    }, this);
-    lv_obj_t* lbl = lv_obj_get_child(b, 0);
-    if (lbl) {
-      lv_obj_set_style_text_font(lbl, &lv_font_montserrat_18, 0);
-      lv_obj_set_width(lbl, 166);
-      lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_LEFT, 0);
-      lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_DOTS);
-      lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 4, 0);
-    }
+    lv_obj_t* b = make_side_icon_btn(
+        box, LV_SYMBOL_HOME, btn_txt.c_str(), 190, 52,
+        is_conn ? kColAccent : kColMuted,
+        [](lv_event_t* e) {
+          auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+          auto* target = static_cast<lv_obj_t*>(lv_event_get_target(e));
+          auto* id = static_cast<std::string*>(lv_obj_get_user_data(target));
+          if (self && id) self->select_mount_profile(*id);
+        },
+        this);
     lv_obj_set_user_data(b, new std::string(p.id));
     lv_obj_add_event_cb(b, [](lv_event_t* e) {
       delete static_cast<std::string*>(
@@ -2178,16 +2651,38 @@ void AppUi::update_sidebar_highlight() {
     lv_obj_set_style_border_color(b, lv_color_hex(active ? kColAccent : kColBorder), 0);
   };
   const bool in_browse = (active_screen_ == UiScreen::Browse);
-  style_btn(side_btn_local_, in_browse && active_kind_ == SourceKind::Local);
+  style_btn(side_btn_favorites_, in_browse && viewing_favorites_);
+  if (side_drives_box_) {
+    lv_obj_t* box = static_cast<lv_obj_t*>(side_drives_box_);
+    const std::uint32_t cnt = lv_obj_get_child_count(box);
+    for (std::uint32_t i = 0; i < cnt; ++i) {
+      lv_obj_t* b = lv_obj_get_child(box, static_cast<std::int32_t>(i));
+      auto* data = static_cast<std::pair<std::string, std::string>*>(lv_obj_get_user_data(b));
+      const bool active = in_browse && !viewing_favorites_ &&
+                          active_kind_ == SourceKind::Local &&
+                          data && data->first == local_root_path_;
+      style_btn(b, active);
+      lv_obj_t* ic = lv_obj_get_child(b, 0);
+      if (ic) {
+        lv_obj_set_style_text_color(ic, lv_color_hex(active ? kColAccent : kColMuted), 0);
+      }
+    }
+  }
   if (side_mounts_box_) {
     lv_obj_t* box = static_cast<lv_obj_t*>(side_mounts_box_);
     const std::uint32_t cnt = lv_obj_get_child_count(box);
     for (std::uint32_t i = 0; i < cnt; ++i) {
       lv_obj_t* b = lv_obj_get_child(box, static_cast<std::int32_t>(i));
       auto* id = static_cast<std::string*>(lv_obj_get_user_data(b));
-      const bool active = in_browse && active_kind_ == SourceKind::Smb &&
+      const bool is_conn = (id && state_.health.is_profile_connected(*id));
+      const bool active = in_browse && !viewing_favorites_ &&
+                          active_kind_ == SourceKind::Smb &&
                           id && *id == active_profile_id_;
       style_btn(b, active);
+      lv_obj_t* ic = lv_obj_get_child(b, 0);
+      if (ic) {
+        lv_obj_set_style_text_color(ic, lv_color_hex(is_conn ? kColAccent : kColMuted), 0);
+      }
     }
   }
   style_btn(side_btn_mounts_, active_screen_ == UiScreen::MountsVault);
@@ -2413,6 +2908,10 @@ void AppUi::init_virtual_row_pool() {
       self->set_encoder_focus(EncoderFocus::BrowseList);
 
       const Node& n = self->entries_[static_cast<std::size_t>(idx)];
+      if (self->viewing_favorites_) {
+        self->open_favorite_entry(idx);
+        return;
+      }
       if (is_audio_node(n)) {
         // Unified rule: tapping any unselected audio row selects, dims old row, and auto-plays.
         const bool was_sel = (self->selected_index_ == idx);
@@ -2442,13 +2941,45 @@ void AppUi::init_virtual_row_pool() {
 
     lv_obj_t* nl = make_lbl(btn, "", kColText);
     lv_obj_set_style_text_font(nl, &lv_font_montserrat_18, 0);
-    lv_obj_set_size(nl, 640, 24);
+    lv_obj_set_size(nl, 596, 24);
     lv_label_set_long_mode(nl, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_align(nl, LV_ALIGN_TOP_LEFT, 34, 6);
 
     lv_obj_t* ml = make_lbl(btn, "", kColMuted);
     lv_obj_set_style_text_font(ml, &lv_font_montserrat_16, 0);
-    lv_obj_align(ml, LV_ALIGN_TOP_RIGHT, -2, 6);
+    lv_obj_align(ml, LV_ALIGN_TOP_RIGHT, -40, 6);
+
+    // Compact vector 5-point favorite star button (zero font glyphs).
+    lv_obj_t* star_b = lv_button_create(btn);
+    lv_obj_set_size(star_b, 34, 34);
+    lv_obj_set_style_bg_opa(star_b, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(star_b, 0, 0);
+    lv_obj_set_style_shadow_width(star_b, 0, 0);
+    lv_obj_set_style_pad_all(star_b, 2, 0);
+    lv_obj_align(star_b, LV_ALIGN_TOP_RIGHT, 4, 0);
+    lv_obj_set_user_data(star_b, reinterpret_cast<void*>(static_cast<std::uintptr_t>(slot_i)));
+    lv_obj_add_event_cb(star_b, [](lv_event_t* e) {
+      auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+      auto* sb = static_cast<lv_obj_t*>(lv_event_get_target(e));
+      int si = static_cast<int>(reinterpret_cast<std::uintptr_t>(lv_obj_get_user_data(sb)));
+      if (!self || si < 0 || static_cast<std::size_t>(si) >= self->row_pool_.size()) return;
+      int idx = self->row_pool_[static_cast<std::size_t>(si)].bound_index;
+      if (idx < 0 || static_cast<std::size_t>(idx) >= self->entries_.size()) return;
+      lv_layer_t* layer = lv_event_get_layer(e);
+      if (!layer) return;
+      lv_area_t area;
+      lv_obj_get_coords(sb, &area);
+      const bool fav = self->is_entry_favorited(self->entries_[static_cast<std::size_t>(idx)]);
+      draw_vector_star(layer, area, fav, fav ? kColAccent : kColMuted);
+    }, LV_EVENT_DRAW_MAIN, this);
+    lv_obj_add_event_cb(star_b, [](lv_event_t* e) {
+      auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+      auto* sb = static_cast<lv_obj_t*>(lv_event_get_target(e));
+      int si = static_cast<int>(reinterpret_cast<std::uintptr_t>(lv_obj_get_user_data(sb)));
+      if (!self || si < 0 || static_cast<std::size_t>(si) >= self->row_pool_.size()) return;
+      int idx = self->row_pool_[static_cast<std::size_t>(si)].bound_index;
+      if (idx >= 0) self->toggle_favorite_for_entry(idx);
+    }, LV_EVENT_CLICKED, this);
 
     lv_obj_t* sl = make_lbl(btn, "", kColAccent);
     lv_obj_set_style_text_font(sl, &lv_font_montserrat_14, 0);
@@ -2643,6 +3174,7 @@ void AppUi::init_virtual_row_pool() {
     s.icon = ic;
     s.name = nl;
     s.meta = ml;
+    s.star_btn = star_b;
     s.sub_lbl = sl;
     s.details_btn = det;
     s.wave_strip = wf;
@@ -2660,10 +3192,11 @@ void AppUi::compute_row_layout() {
   for (std::size_t i = 0; i < entries_.size(); ++i) {
     const Node& n = entries_[i];
     int h = kRowHCompact;
-    if (is_audio_node(n)) {
+    if (!viewing_favorites_ && is_audio_node(n)) {
       h = kRowHAudio;
-    } else if (static_cast<int>(i) == selected_index_ && is_mpc_node(n) &&
-               inspected_node_id_ == n.id && !inspect_summary_line_.empty()) {
+    } else if (!viewing_favorites_ && static_cast<int>(i) == selected_index_ &&
+               is_mpc_node(n) && inspected_node_id_ == n.id &&
+               !inspect_summary_line_.empty()) {
       h = kRowHMpc;
     }
     row_offsets_.push_back(y);
@@ -2713,10 +3246,10 @@ void AppUi::update_virtual_rows() {
     const Node& n = entries_[static_cast<std::size_t>(idx)];
     const bool is_sel = (idx == selected_index_);
     const bool is_dir = (n.kind == NodeKind::Directory || n.kind == NodeKind::Root);
-    const bool is_aud = is_audio_node(n);
+    const bool is_aud = !viewing_favorites_ && is_audio_node(n);
     const bool is_playing_here = is_playing_any && svc_.player &&
                                  svc_.player->loaded_node_id() == n.id;
-    const bool show_mpc_inline = (is_sel && is_mpc_node(n) &&
+    const bool show_mpc_inline = (!viewing_favorites_ && is_sel && is_mpc_node(n) &&
                                   inspected_node_id_ == n.id &&
                                   !inspect_summary_line_.empty());
     const int rh = row_heights_[static_cast<std::size_t>(idx)];
@@ -2760,11 +3293,14 @@ void AppUi::update_virtual_rows() {
     if (is_aud) {
       lv_obj_invalidate(static_cast<lv_obj_t*>(slot.wave_strip));
     }
+    if (slot.star_btn) {
+      lv_obj_invalidate(static_cast<lv_obj_t*>(slot.star_btn));
+    }
     slot.bound_index = idx;
     slot.bound_node_id = n.id;
   }
 
-  if (first != last_first_visible_ || last_vis != last_last_visible_) {
+  if (!viewing_favorites_ && (first != last_first_visible_ || last_vis != last_last_visible_)) {
     last_first_visible_ = first;
     last_last_visible_ = last_vis;
     enqueue_background_peaks_for_visible(first, last_vis);
@@ -2920,43 +3456,6 @@ void AppUi::rebuild_breadcrumb_bar() {
   lv_obj_t* bar = static_cast<lv_obj_t*>(browse_breadcrumb_bar_);
   lv_obj_clean(bar);
 
-  // When browsing Local Storage, show tappable drive-selector chips so every
-  // discovered mount (/media/*, /mnt/*, /storage, legacy) is reachable.
-  if (active_kind_ == SourceKind::Local) {
-    auto drives = LocalSource::discover_drives();
-    if (!drives.empty()) {
-      for (const auto& d : drives) {
-        if (!d.present) continue;
-        const bool is_cur = (d.mount_path == local_root_path_);
-        lv_obj_t* db = lv_button_create(bar);
-        lv_obj_set_size(db, LV_SIZE_CONTENT, 28);
-        lv_obj_set_style_bg_color(db, lv_color_hex(is_cur ? kColSelBg : kColCard), 0);
-        lv_obj_set_style_border_width(db, 1, 0);
-        lv_obj_set_style_border_color(db, lv_color_hex(is_cur ? kColAccent : kColBorder), 0);
-        lv_obj_set_style_radius(db, 3, 0);
-        lv_obj_set_style_pad_hor(db, 8, 0);
-        lv_obj_t* dl = make_lbl(db, (LV_SYMBOL_DRIVE " " + d.label).c_str(),
-                                is_cur ? kColAccent : kColText);
-        lv_obj_center(dl);
-        auto* info = new std::pair<std::string, std::string>(d.mount_path, "Local: " + d.label);
-        lv_obj_set_user_data(db, info);
-        lv_obj_add_event_cb(db, [](lv_event_t* e) {
-          auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-          auto* target = static_cast<lv_obj_t*>(lv_event_get_target(e));
-          auto* p = static_cast<std::pair<std::string, std::string>*>(lv_obj_get_user_data(target));
-          if (self && p) self->open_local_drive(p->first, p->second);
-        }, LV_EVENT_CLICKED, this);
-        lv_obj_add_event_cb(db, [](lv_event_t* e) {
-          delete static_cast<std::pair<std::string, std::string>*>(
-              lv_obj_get_user_data(static_cast<lv_obj_t*>(lv_event_get_target(e))));
-        }, LV_EVENT_DELETE, nullptr);
-      }
-      if (!current_dir_id_.empty()) {
-        make_lbl(bar, "|", kColBorder);
-      }
-    }
-  }
-
   lv_obj_t* root_btn = lv_button_create(bar);
   lv_obj_set_size(root_btn, LV_SIZE_CONTENT, 28);
   lv_obj_set_style_bg_color(root_btn, lv_color_hex(kColCard), 0);
@@ -2966,10 +3465,15 @@ void AppUi::rebuild_breadcrumb_bar() {
   lv_obj_t* rlbl = make_lbl(root_btn, (LV_SYMBOL_HOME " " + current_source_label_).c_str(), kColAccent);
   lv_obj_center(rlbl);
   lv_obj_add_event_cb(root_btn, [](lv_event_t* e) {
-    static_cast<AppUi*>(lv_event_get_user_data(e))->navigate_to_dir("");
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    if (!self->viewing_favorites_) self->navigate_to_dir("");
   }, LV_EVENT_CLICKED, this);
 
-  if (current_dir_id_.empty()) return;
+  if (viewing_favorites_ || current_dir_id_.empty()) {
+    lv_obj_update_layout(bar);
+    lv_obj_scroll_to_x(bar, LV_COORD_MAX, LV_ANIM_OFF);
+    return;
+  }
 
   std::string accum;
   std::size_t start = 0;
@@ -3005,6 +3509,8 @@ void AppUi::rebuild_breadcrumb_bar() {
     if (slash == std::string::npos) break;
     start = slash + 1;
   }
+  lv_obj_update_layout(bar);
+  lv_obj_scroll_to_x(bar, LV_COORD_MAX, LV_ANIM_OFF);
 #endif
 }
 
@@ -3248,10 +3754,25 @@ void AppUi::connect_profile_by_id(const std::string& profile_id) {
   // If already connected, simply switch to browsing it without reconnecting.
   auto existing = mounted_sources_.find(profile_id);
   if (existing != mounted_sources_.end() && existing->second) {
+    save_current_browse_spot();
+    viewing_favorites_ = false;
     active_kind_ = it->kind;
     active_profile_id_ = it->id;
     current_source_label_ = it->share.empty() ? format_profile_display(*it) : it->share;
-    current_dir_id_ = clean_subpath(it->subpath);
+    std::string key = "smb:" + it->id;
+    if (has_pending_fav_dir_) {
+      current_dir_id_ = clean_subpath(pending_fav_dir_override_);
+      has_pending_fav_dir_ = false;
+      pending_restore_spot_ = false;
+    } else if (auto sit = browse_spots_.find(key); sit != browse_spots_.end()) {
+      current_dir_id_ = sit->second.dir_id;
+      pending_restore_spot_ = true;
+      pending_restore_sel_ = sit->second.selected_index;
+      pending_restore_scroll_y_ = sit->second.scroll_y;
+    } else {
+      current_dir_id_ = clean_subpath(it->subpath);
+      pending_restore_spot_ = false;
+    }
     update_top_bar();
     rebuild_breadcrumb_bar();
     update_sidebar_highlight();
@@ -3296,12 +3817,27 @@ void AppUi::connect_profile_by_id(const std::string& profile_id) {
         return;
       }
       // Keep all previously connected mounts alive simultaneously.
+      save_current_browse_spot();
+      viewing_favorites_ = false;
       mounted_sources_[p.id].reset(raw_src);
       state_.health.mark_profile_connected(p.id);
       active_kind_ = p.kind;
       active_profile_id_ = p.id;
       current_source_label_ = p.share.empty() ? disp_label : p.share;
-      current_dir_id_ = start_subpath;
+      std::string key = "smb:" + p.id;
+      if (has_pending_fav_dir_) {
+        current_dir_id_ = clean_subpath(pending_fav_dir_override_);
+        has_pending_fav_dir_ = false;
+        pending_restore_spot_ = false;
+      } else if (auto sit = browse_spots_.find(key); sit != browse_spots_.end()) {
+        current_dir_id_ = sit->second.dir_id;
+        pending_restore_spot_ = true;
+        pending_restore_sel_ = sit->second.selected_index;
+        pending_restore_scroll_y_ = sit->second.scroll_y;
+      } else {
+        current_dir_id_ = start_subpath;
+        pending_restore_spot_ = false;
+      }
       clear_mount_inline_msg();
       record_conn_history(to_string(p.kind) + " " + disp_label + " -> Connected");
       rebuild_sidebar_mounts();
@@ -3474,6 +4010,8 @@ void AppUi::select_mount_profile(const std::string& profile_id) {
 }
 
 void AppUi::select_source(SourceKind kind) {
+  save_current_browse_spot();
+  viewing_favorites_ = false;
   active_kind_ = kind;
   set_screen(UiScreen::Browse);
   selected_index_ = -1;
@@ -3513,9 +4051,26 @@ void AppUi::select_source(SourceKind kind) {
 }
 
 void AppUi::open_local_drive(const std::string& mount_path, const std::string& label) {
+  if (!viewing_favorites_ && !(active_kind_ == SourceKind::Local && local_root_path_ == mount_path)) {
+    save_current_browse_spot();
+  }
+  viewing_favorites_ = false;
   local_root_path_ = mount_path;
   current_source_label_ = label;
-  current_dir_id_.clear();
+  std::string key = "local:" + mount_path;
+  if (has_pending_fav_dir_) {
+    current_dir_id_ = clean_subpath(pending_fav_dir_override_);
+    has_pending_fav_dir_ = false;
+    pending_restore_spot_ = false;
+  } else if (auto sit = browse_spots_.find(key); sit != browse_spots_.end()) {
+    current_dir_id_ = sit->second.dir_id;
+    pending_restore_spot_ = true;
+    pending_restore_sel_ = sit->second.selected_index;
+    pending_restore_scroll_y_ = sit->second.scroll_y;
+  } else {
+    current_dir_id_.clear();
+    pending_restore_spot_ = false;
+  }
   auto local = std::make_unique<LocalSource>(mount_path, label);
   SourceProfile prof;
   prof.kind = SourceKind::Local;
@@ -3537,6 +4092,10 @@ void AppUi::open_local_drive(const std::string& mount_path, const std::string& l
 }
 
 void AppUi::refresh_listing() {
+  if (viewing_favorites_) {
+    rebuild_favorites_entries();
+    return;
+  }
   RemoteSource* src = current_browse_source();
   if (!src) return;
   nav_generation_.fetch_add(1);
@@ -3554,12 +4113,56 @@ void AppUi::refresh_listing() {
       }
       entries_ = std::move(lr.value.entries);
       sort_browser_entries(entries_);
-      selected_index_ = -1;
       inspected_node_id_.clear();
       inspect_summary_line_.clear();
       inspect_full_text_.clear();
+
+      int target_sel = -1;
+      bool scroll_to_saved = false;
+      int saved_scroll_y = 0;
+      std::string fav_node = pending_fav_jump_node_id_;
+      bool fav_play = pending_fav_autoplay_;
+      pending_fav_jump_node_id_.clear();
+      pending_fav_autoplay_ = false;
+
+      if (!fav_node.empty()) {
+        for (std::size_t i = 0; i < entries_.size(); ++i) {
+          if (entries_[i].id == fav_node) {
+            target_sel = static_cast<int>(i);
+            break;
+          }
+        }
+        pending_restore_spot_ = false;
+      } else if (pending_restore_spot_) {
+        pending_restore_spot_ = false;
+        target_sel = entries_.empty()
+                         ? -1
+                         : std::clamp(pending_restore_sel_, -1,
+                                      static_cast<int>(entries_.size()) - 1);
+        scroll_to_saved = true;
+        saved_scroll_y = std::max(0, pending_restore_scroll_y_);
+      }
+
+      selected_index_ = target_sel;
       rebuild_file_list();
       update_back_button_state();
+#if CRATEBRIDGE_HAVE_LVGL
+      if (file_list_) {
+        lv_obj_t* list = static_cast<lv_obj_t*>(file_list_);
+        if (scroll_to_saved) {
+          lv_obj_scroll_to_y(list, saved_scroll_y, LV_ANIM_OFF);
+          update_virtual_rows();
+        } else if (!fav_node.empty() && target_sel >= 0) {
+          update_file_selection_visuals();
+        } else {
+          lv_obj_scroll_to_y(list, 0, LV_ANIM_OFF);
+        }
+      }
+#endif
+      if (!fav_node.empty() && target_sel >= 0 && fav_play &&
+          is_audio_node(entries_[static_cast<std::size_t>(target_sel)])) {
+        select_and_autoplay_row(target_sel, true, true);
+      }
       set_status_text(current_source_label_ + " (" + std::to_string(entries_.size()) + " items)");
     });
   });
@@ -3680,6 +4283,10 @@ void AppUi::trigger_preview_play_stop() {
 }
 
 void AppUi::open_copy_destination_picker() {
+  if (viewing_favorites_) {
+    set_status_text("Open the item first to copy.");
+    return;
+  }
   RemoteSource* src = current_browse_source();
   if (!src || selected_index_ < 0 ||
       static_cast<std::size_t>(selected_index_) >= entries_.size()) {
@@ -3697,7 +4304,8 @@ void AppUi::open_copy_destination_picker() {
 
 void AppUi::start_copy_to_destination(bool is_local, const std::string& dest_id,
                                       const std::string& dest_label,
-                                      bool confirmed_overwrite) {
+                                      bool confirmed_overwrite,
+                                      const std::string& dest_subpath) {
   RemoteSource* src = current_browse_source();
   if (!src || pending_copy_node_.name.empty()) {
     set_status_text("No source file selected.");
@@ -3707,6 +4315,7 @@ void AppUi::start_copy_to_destination(bool is_local, const std::string& dest_id,
   pending_copy_dest_is_local_ = is_local;
   pending_copy_dest_id_ = dest_id;
   pending_copy_dest_label_ = dest_label;
+  pending_copy_dest_subpath_ = dest_subpath;
 
   if (is_local) {
     std::error_code ec;
@@ -3743,24 +4352,19 @@ void AppUi::start_copy_to_destination(bool is_local, const std::string& dest_id,
     return;
   }
   RemoteSource* dst_src = it->second.get();
-  std::string dst_subpath;
-  auto pit = std::find_if(state_.settings.profiles.begin(), state_.settings.profiles.end(),
-                          [&](const SourceProfile& sp) { return sp.id == dest_id; });
-  if (pit != state_.settings.profiles.end()) {
-    dst_subpath = clean_subpath(pit->subpath);
-  }
+  std::string dst_subpath = clean_subpath(dest_subpath);
   Node dst_dir{dst_subpath, dst_subpath, "", NodeKind::Directory};
   std::string dst_file_id = dst_subpath.empty() ? n.name : (dst_subpath + "/" + n.name);
 
   if (!confirmed_overwrite) {
-    enqueue_worker_task([this, dst_src, dst_file_id, n, dest_label]() {
+    enqueue_worker_task([this, dst_src, dst_file_id, n, dest_label, dst_subpath]() {
       auto st = dst_src->stat(Node{dst_file_id, n.name, "", NodeKind::File});
       bool exists = st.ok();
-      post_ui_update([this, exists, n, dest_label]() {
+      post_ui_update([this, exists, n, dest_label, dst_subpath]() {
         if (exists) {
           show_copy_overwrite_modal(n.name, dest_label);
         } else {
-          start_copy_to_destination(false, pending_copy_dest_id_, dest_label, true);
+          start_copy_to_destination(false, pending_copy_dest_id_, dest_label, true, dst_subpath);
         }
       });
     });
@@ -3837,7 +4441,8 @@ void AppUi::trigger_inspect_selected() {
     bool updated_target = false;
     if (insp.value.kind == MpcFileKind::Project) {
       auto raw = src->read_range(n, 0, static_cast<std::size_t>(
-          std::min<std::uint64_t>(n.size > 0 ? n.size : 65536, 262144)));
+          std::min<std::uint64_t>(n.size > 0 ? n.size : (8ull * 1024ull * 1024ull),
+                                  8ull * 1024ull * 1024ull)));
       if (raw.ok()) {
         std::string txt(raw.value.begin(), raw.value.end());
         auto t = read_target_from_xpj_text(txt, state_.settings.warp);
@@ -4058,8 +4663,9 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
 
 void AppUi::shutdown() {
   stop_worker();
-  side_btn_local_ = nullptr;
+  side_drives_box_ = nullptr;
   side_mounts_box_ = nullptr;
+  side_btn_favorites_ = nullptr;
   side_btn_mounts_ = nullptr;
   side_btn_web_ = nullptr;
   side_btn_diag_ = nullptr;
@@ -4119,6 +4725,10 @@ void AppUi::shutdown() {
   kb_toolbar_ = nullptr;
   active_kb_panel_ = nullptr;
   modal_copy_dest_ = nullptr;
+  modal_copy_title_ = nullptr;
+  modal_copy_path_ = nullptr;
+  modal_copy_back_btn_ = nullptr;
+  modal_copy_here_btn_ = nullptr;
   modal_copy_dest_list_ = nullptr;
   modal_copy_overwrite_ = nullptr;
   modal_copy_overwrite_label_ = nullptr;

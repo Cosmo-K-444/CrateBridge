@@ -21,6 +21,16 @@ DependencyReport DependencyResolver::resolve(RemoteSource& source,
   DependencyReport report;
   const std::string base_dir = mpc_file_node.parent_id;
 
+  // Also check <ProjectName>_[ProjectData]/ for .xpj project sample folders.
+  std::string proj_data_dir;
+  if (inspection.kind == MpcFileKind::Project && !mpc_file_node.name.empty()) {
+    std::string stem = mpc_file_node.name;
+    auto dot = stem.find_last_of('.');
+    if (dot != std::string::npos) stem = stem.substr(0, dot);
+    std::string cand = stem + "_[ProjectData]";
+    proj_data_dir = base_dir.empty() ? cand : (base_dir + "/" + cand);
+  }
+
   for (const auto& ref : inspection.referenced_samples) {
     ResolvedDependency item;
     item.reference = ref;
@@ -54,6 +64,23 @@ DependencyReport DependencyResolver::resolve(RemoteSource& source,
       ++report.found_count;
       report.items.push_back(std::move(item));
       continue;
+    }
+
+    // Fallback check inside <ProjectName>_[ProjectData]/ if present.
+    if (!proj_data_dir.empty()) {
+      auto pd_joined = join_safe_path(proj_data_dir, ref);
+      if (pd_joined.ok()) {
+        Node pd_probe;
+        pd_probe.id = pd_joined.value;
+        auto pd_st = source.stat(pd_probe);
+        if (pd_st.ok() && pd_st.value.node.kind == NodeKind::File) {
+          item.status = DependencyStatus::Found;
+          item.resolved_node = pd_st.value.node;
+          ++report.found_count;
+          report.items.push_back(std::move(item));
+          continue;
+        }
+      }
     }
 
     // Check containing directory for case-only mismatch without silently hiding it.

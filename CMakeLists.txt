@@ -44,6 +44,7 @@ add_library(cratebridge_core STATIC
   src/preview/warp_engine.cpp
   src/preview/alsa_output.cpp
   src/preview/preview_player.cpp
+  src/mpc-files/gzip_inflate.cpp
   src/mpc-files/mpc_inspector.cpp
   src/mpc-files/dependency_resolver.cpp
   src/transfer/transfer_queue.cpp

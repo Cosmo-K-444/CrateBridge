@@ -325,6 +325,60 @@ void test_mpc_inspector_and_deps() {
   auto report = DependencyResolver::resolve(src, xpm, insp.value);
   CHECK(report.found_count == 1);
   CHECK(report.missing_count == 1);
+
+  // Plain nested JSON .xpj + DependencyResolver _[ProjectData] lookup.
+  const std::string nested_xpj =
+      R"({"project":{"name":"NeonBeat","masterTempo":96.5,"key":"Fm","tracks":[{"samples":[{"path":"kick_96.wav"},{"sampleFile":"snare_96.wav"}]}]}})";
+  std::vector<std::uint8_t> plain_bytes(nested_xpj.begin(), nested_xpj.end());
+  src.add_file("songs/NeonBeat.xpj", plain_bytes);
+  src.add_file("songs/NeonBeat_[ProjectData]/kick_96.wav",
+               read_file_bytes(fix / "test_kick_120bpm_C.wav"));
+  Node xpj_node{"songs/NeonBeat.xpj", "NeonBeat.xpj", "songs", NodeKind::File};
+  auto xpj_insp = MpcInspector::inspect(src, xpj_node);
+  CHECK(xpj_insp.ok());
+  CHECK(xpj_insp.value.kind == MpcFileKind::Project);
+  CHECK(xpj_insp.value.title == "NeonBeat");
+  CHECK(std::fabs(xpj_insp.value.bpm - 96.5) < 0.01);
+  CHECK(xpj_insp.value.key == "Fm");
+  CHECK(xpj_insp.value.referenced_samples.size() == 2);
+  auto xpj_dep = DependencyResolver::resolve(src, xpj_node, xpj_insp.value);
+  CHECK(xpj_dep.found_count == 1);
+  CHECK(xpj_dep.missing_count == 1);
+  WarpSettings ws_fb;
+  ws_fb.target_bpm = 120.0;
+  ws_fb.target_key = "C";
+  auto xpj_tgt = read_target_from_xpj_text(nested_xpj, ws_fb);
+  CHECK(xpj_tgt.from_xpj && std::fabs(xpj_tgt.bpm - 96.5) < 0.01 && xpj_tgt.key == "Fm");
+
+  // Gzipped .xpj and ACVS-wrapped gzipped .xpj parsing.
+  const std::vector<std::uint8_t> gz_xpj = {
+      0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x3D, 0xCD, 0x3D, 0x0B,
+      0xC2, 0x30, 0x14, 0x85, 0xE1, 0xBF, 0x72, 0x39, 0x73, 0xE8, 0x66, 0xA1, 0x19, 0x3B,
+      0x74, 0x74, 0x72, 0x93, 0x22, 0x97, 0x70, 0xA1, 0x35, 0xCD, 0x07, 0x49, 0x50, 0x24,
+      0xE4, 0xBF, 0x4B, 0x44, 0x1D, 0x0F, 0xEF, 0x03, 0xA7, 0x22, 0xA6, 0x70, 0x17, 0x53,
+      0xA0, 0xA9, 0xC2, 0xB3, 0x13, 0x68, 0xC2, 0x59, 0x82, 0x9F, 0x85, 0x0B, 0x14, 0xC1,
+      0x71, 0x2E, 0x92, 0x2E, 0xE2, 0x62, 0x80, 0xA6, 0x69, 0x1C, 0x4E, 0x8A, 0x60, 0xE5,
+      0xD5, 0xDD, 0xE2, 0xBA, 0x28, 0x89, 0x8D, 0xCD, 0xD0, 0x74, 0xAD, 0xC8, 0xEC, 0xE2,
+      0x21, 0xDF, 0x11, 0xB9, 0x6C, 0x9D, 0xD9, 0xDD, 0xD8, 0xDB, 0x34, 0x0E, 0x4F, 0x7E,
+      0xA0, 0x29, 0xFA, 0xA9, 0x65, 0x3F, 0x3E, 0x6F, 0xD9, 0x73, 0x92, 0x7F, 0x5F, 0xDB,
+      0xDA, 0xDA, 0x1B, 0xCA, 0x2A, 0xF1, 0x06, 0x97, 0x00, 0x00, 0x00
+  };
+  auto gz_info = MpcInspector::parse_bytes("NeonBeat.xpj", gz_xpj);
+  CHECK(gz_info.kind == MpcFileKind::Project);
+  CHECK(gz_info.title == "NeonBeat");
+  CHECK(std::fabs(gz_info.bpm - 96.5) < 0.01);
+  CHECK(gz_info.key == "Fm");
+  CHECK(gz_info.referenced_samples.size() == 2);
+
+  std::vector<std::uint8_t> acvs_gz = {'A', 'C', 'V', 'S', 0x01, 0x00, 0x00, 0x00};
+  acvs_gz.insert(acvs_gz.end(), gz_xpj.begin(), gz_xpj.end());
+  auto acvs_info = MpcInspector::parse_bytes("NeonBeat.xpj", acvs_gz);
+  CHECK(acvs_info.title == "NeonBeat");
+  CHECK(std::fabs(acvs_info.bpm - 96.5) < 0.01);
+  CHECK(acvs_info.key == "Fm");
+  std::string acvs_str(acvs_gz.begin(), acvs_gz.end());
+  auto acvs_tgt = read_target_from_xpj_text(acvs_str, ws_fb);
+  CHECK(acvs_tgt.from_xpj && std::fabs(acvs_tgt.bpm - 96.5) < 0.01 && acvs_tgt.key == "Fm");
 }
 
 void test_vault_controls_ui_web_and_kit_builder() {
@@ -496,16 +550,25 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(entries[6].name == "notes.txt");
   }
 
-  // Settings persistence round-trip including optional subpath (never passwords).
+  // Settings persistence round-trip including optional subpath and favorites (never passwords).
   {
     AppSettings saved;
     saved.profiles.push_back(pw_prof);
+    saved.favorites.push_back(FavoriteEntry{
+        false, "smb:smb-pw-1", "smb-pw-1", "", "drums/kick.wav", "kick.wav", false});
+    saved.favorites.push_back(FavoriteEntry{
+        true, "local:/storage", "", "/storage", "MPC Documents/Projects", "Projects", true});
     std::string spath = (tmp / "settings.json").string();
     CHECK(saved.save_to_file(spath).ok());
     auto loaded = AppSettings::load_from_file(spath);
     CHECK(loaded.ok() && loaded.value.profiles.size() == 1);
     CHECK(loaded.value.profiles[0].share == "milhouse");
     CHECK(loaded.value.profiles[0].subpath == "mpc");
+    CHECK(loaded.value.favorites.size() == 2);
+    CHECK(!loaded.value.favorites[0].is_local && !loaded.value.favorites[0].is_dir &&
+          loaded.value.favorites[0].node_id == "drums/kick.wav");
+    CHECK(loaded.value.favorites[1].is_local && loaded.value.favorites[1].is_dir &&
+          loaded.value.favorites[1].local_root == "/storage");
   }
 
   // Perceptual gain curve, safe S32_LE clamping (no 2^31 overflow), and immediate stop flag.

@@ -54,6 +54,19 @@ Error AppSettings::save_to_file(const std::string& path) const {
     });
   }
 
+  j["favorites"] = json::array();
+  for (const auto& f : favorites) {
+    j["favorites"].push_back({
+        {"is_local", f.is_local},
+        {"source_key", f.source_key},
+        {"profile_id", f.profile_id},
+        {"local_root", f.local_root},
+        {"node_id", f.node_id},
+        {"name", f.name},
+        {"is_dir", f.is_dir},
+    });
+  }
+
   std::ofstream ofs(path);
   if (!ofs) {
     return Error::make(ErrorCode::IoError, "Cannot open settings file for writing");
@@ -116,6 +129,21 @@ Result<AppSettings> AppSettings::load_from_file(const std::string& path) {
       p.last_node_id = jp.value("last_node_id", std::string{});
       p.require_encryption = jp.value("require_encryption", false);
       s.profiles.push_back(std::move(p));
+    }
+  }
+  if (j.contains("favorites") && j["favorites"].is_array()) {
+    for (const auto& jf : j["favorites"]) {
+      FavoriteEntry f;
+      f.is_local = jf.value("is_local", false);
+      f.source_key = jf.value("source_key", std::string{});
+      f.profile_id = jf.value("profile_id", std::string{});
+      f.local_root = jf.value("local_root", std::string{});
+      f.node_id = jf.value("node_id", std::string{});
+      f.name = jf.value("name", std::string{});
+      f.is_dir = jf.value("is_dir", false);
+      if (!f.name.empty() && !f.source_key.empty()) {
+        s.favorites.push_back(std::move(f));
+      }
     }
   }
   return Result<AppSettings>::success(std::move(s));

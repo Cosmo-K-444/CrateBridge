@@ -25,6 +25,16 @@ struct WarpSettings {
   bool target_from_xpj = false;
 };
 
+struct FavoriteEntry {
+  bool is_local = false;
+  std::string source_key;
+  std::string profile_id;
+  std::string local_root;
+  std::string node_id;
+  std::string name;
+  bool is_dir = false;
+};
+
 struct AppSettings {
   bool show_hidden = false;
   bool follow_external_symlinks = false;
@@ -36,6 +46,7 @@ struct AppSettings {
   std::string screenshot_dir;
   WarpSettings warp;
   std::vector<SourceProfile> profiles;
+  std::vector<FavoriteEntry> favorites;
 
   Error save_to_file(const std::string& path) const;
   static Result<AppSettings> load_from_file(const std::string& path);

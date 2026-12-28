@@ -100,7 +100,10 @@ class AppUi {
   // Triggered by sidebar tabs, mount rows, or tests.
   void select_source(SourceKind kind);
   void select_mount_profile(const std::string& profile_id);
+  void select_favorites_view();
   void open_local_drive(const std::string& mount_path, const std::string& label);
+  void toggle_favorite_for_entry(int entry_index);
+  bool is_entry_favorited(const Node& n) const;
   void navigate_up();
   void navigate_to_dir(const std::string& dir_id);
   void refresh_listing();
@@ -109,7 +112,8 @@ class AppUi {
   void trigger_copy_selected();
   void open_copy_destination_picker();
   void start_copy_to_destination(bool is_local, const std::string& dest_id,
-                                 const std::string& dest_label, bool confirmed_overwrite);
+                                 const std::string& dest_label, bool confirmed_overwrite,
+                                 const std::string& dest_subpath = {});
   void trigger_inspect_selected();
   void show_inspect_details_modal();
   void hide_inspect_details_modal();
@@ -190,7 +194,15 @@ class AppUi {
   void apply_bpm_dialog();
   void sync_transport_from_sample(const AudioMetadata& meta, const SampleMusicalInfo& info);
   void trigger_encoder_click();
+  void save_current_browse_spot();
+  void rebuild_sidebar_drives();
   void rebuild_sidebar_mounts();
+  void update_favorites_sidebar_visibility();
+  void rebuild_favorites_entries();
+  void open_favorite_entry(int idx);
+  void rebuild_copy_dest_modal_contents();
+  void refresh_copy_dest_folders();
+  void commit_copy_here();
   void rebuild_file_list();
   void update_file_selection_visuals();
   void rebuild_breadcrumb_bar();
@@ -229,6 +241,29 @@ class AppUi {
   std::string current_dir_id_;
   std::string current_source_label_ = "Local";
   std::string local_root_path_;
+  struct BrowseSpot {
+    std::string dir_id;
+    int selected_index = -1;
+    int scroll_y = 0;
+  };
+  std::map<std::string, BrowseSpot> browse_spots_;
+  bool pending_restore_spot_ = false;
+  int pending_restore_sel_ = -1;
+  int pending_restore_scroll_y_ = 0;
+  bool viewing_favorites_ = false;
+  std::string pending_fav_jump_node_id_;
+  bool pending_fav_autoplay_ = false;
+  std::string pending_fav_dir_override_;
+  bool has_pending_fav_dir_ = false;
+  bool copy_step_folders_ = false;
+  bool copy_dest_is_local_ = true;
+  bool copy_dest_read_only_ = false;
+  std::string copy_dest_root_id_;
+  std::string copy_dest_label_;
+  std::string copy_dest_cur_dir_;
+  std::vector<Node> copy_dest_subdirs_;
+  std::uint64_t copy_list_gen_ = 0;
+  std::string pending_copy_dest_subpath_;
   std::vector<Node> entries_;
   int selected_index_ = -1;
   bool grid_view_ = false;
@@ -309,6 +344,7 @@ class AppUi {
     void* icon = nullptr;
     void* name = nullptr;
     void* meta = nullptr;
+    void* star_btn = nullptr;
     void* sub_lbl = nullptr;
     void* details_btn = nullptr;
     void* wave_strip = nullptr;
@@ -326,8 +362,9 @@ class AppUi {
   // LVGL widget pointers (opaque in header so tests build without LVGL headers).
   std::vector<std::uint8_t> framebuffer_;
   void* ind_ctx_ = nullptr;
-  void* side_btn_local_ = nullptr;
+  void* side_drives_box_ = nullptr;
   void* side_mounts_box_ = nullptr;
+  void* side_btn_favorites_ = nullptr;
   void* side_btn_mounts_ = nullptr;
   void* side_btn_web_ = nullptr;
   void* side_btn_diag_ = nullptr;
@@ -389,6 +426,10 @@ class AppUi {
   void* kb_toolbar_ = nullptr;
   void* active_kb_panel_ = nullptr;
   void* modal_copy_dest_ = nullptr;
+  void* modal_copy_title_ = nullptr;
+  void* modal_copy_path_ = nullptr;
+  void* modal_copy_back_btn_ = nullptr;
+  void* modal_copy_here_btn_ = nullptr;
   void* modal_copy_dest_list_ = nullptr;
   void* modal_copy_overwrite_ = nullptr;
   void* modal_copy_overwrite_label_ = nullptr;
