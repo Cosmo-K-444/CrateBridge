@@ -71,6 +71,8 @@ jobs:
             gcc -O2 -shared -fPIC -Wall -Wextra \
               -o "${PKG}/startup-addin/device-restore/cb_restore.so" \
               "${PKG}/startup-addin/device-restore/cb_restore.c"
+            NM_TOOL="$(command -v aarch64-linux-gnu-nm || command -v nm)"
+            "${NM_TOOL}" -D "${PKG}/startup-addin/device-restore/cb_restore.so" | grep cb_restore_check
           fi
           if [ -f build/cratebridge-daemon ]; then
             cp build/cratebridge-daemon "${PKG}/cratebridge-daemon"
