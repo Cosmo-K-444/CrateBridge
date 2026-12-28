@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -39,6 +40,29 @@ struct TouchState {
   int y = 0;
   bool pressed = false;
   bool has_device = false;
+};
+
+// Pure queue/latch for evdev touch transitions so quick DOWN -> UP taps that
+// complete between two LVGL polls are never swallowed (unit-testable).
+struct TouchSample {
+  int raw_x = 0;
+  int raw_y = 0;
+  bool pressed = false;
+};
+
+class TouchTapQueue {
+ public:
+  void push(int raw_x, int raw_y, bool pressed);
+  // Returns the next state to report to LVGL; falls back to live state when empty.
+  TouchSample pop_or(int live_x, int live_y, bool live_pressed);
+  std::size_t pending_count() const { return queue_.size(); }
+  void clear() { queue_.clear(); last_pressed_ = false; has_last_ = false; }
+
+ private:
+  std::deque<TouchSample> queue_;
+  bool last_pressed_ = false;
+  bool has_last_ = false;
+  static constexpr std::size_t kMaxQueued = 32;
 };
 
 // Pure helpers (unit-testable on any host without real DRM/evdev hardware).
@@ -118,6 +142,7 @@ class DrmEvdevBackend {
   int touch_raw_x_ = 0;
   int touch_raw_y_ = 0;
   bool touch_pressed_ = false;
+  TouchTapQueue touch_queue_;
 };
 
 }  // namespace cratebridge

@@ -291,6 +291,30 @@ std::vector<std::string> DrmEvdevBackend::enumerate_evdev_devices() {
   return devs;
 }
 
+void TouchTapQueue::push(int raw_x, int raw_y, bool pressed) {
+  if (!has_last_ || pressed != last_pressed_) {
+    if (queue_.size() >= kMaxQueued) {
+      queue_.pop_front();
+    }
+    queue_.push_back(TouchSample{raw_x, raw_y, pressed});
+    last_pressed_ = pressed;
+    has_last_ = true;
+  } else if (pressed && !queue_.empty()) {
+    // Coalesce motion updates while pressed into the latest queued pressed sample.
+    queue_.back().raw_x = raw_x;
+    queue_.back().raw_y = raw_y;
+  }
+}
+
+TouchSample TouchTapQueue::pop_or(int live_x, int live_y, bool live_pressed) {
+  if (!queue_.empty()) {
+    TouchSample s = queue_.front();
+    queue_.pop_front();
+    return s;
+  }
+  return TouchSample{live_x, live_y, live_pressed};
+}
+
 void DrmEvdevBackend::close_evdev_touch() {
 #if defined(__linux__)
   if (touch_fd_ >= 0) {
@@ -302,6 +326,7 @@ void DrmEvdevBackend::close_evdev_touch() {
 #endif
   mode_.touch_device_path.clear();
   touch_pressed_ = false;
+  touch_queue_.clear();
 }
 
 void DrmEvdevBackend::open_best_evdev_touch() {
@@ -640,29 +665,43 @@ void DrmEvdevBackend::poll_touch(TouchState& out) {
 #if defined(__linux__)
   if (touch_fd_ >= 0) {
     struct input_event ev{};
+    bool pending_sync = false;
     while (::read(touch_fd_, &ev, sizeof(ev)) == static_cast<ssize_t>(sizeof(ev))) {
       if (ev.type == EV_ABS) {
         if (touch_is_mt_) {
           if (ev.code == ABS_MT_SLOT) {
             touch_slot_ = ev.value;
           } else if (touch_slot_ == 0) {
-            if (ev.code == ABS_MT_POSITION_X) touch_raw_x_ = ev.value;
-            else if (ev.code == ABS_MT_POSITION_Y) touch_raw_y_ = ev.value;
-            else if (ev.code == ABS_MT_TRACKING_ID) touch_pressed_ = (ev.value >= 0);
+            if (ev.code == ABS_MT_POSITION_X) { touch_raw_x_ = ev.value; pending_sync = true; }
+            else if (ev.code == ABS_MT_POSITION_Y) { touch_raw_y_ = ev.value; pending_sync = true; }
+            else if (ev.code == ABS_MT_TRACKING_ID) {
+              touch_pressed_ = (ev.value >= 0);
+              pending_sync = true;
+            }
           }
         } else {
-          if (ev.code == ABS_X) touch_raw_x_ = ev.value;
-          else if (ev.code == ABS_Y) touch_raw_y_ = ev.value;
+          if (ev.code == ABS_X) { touch_raw_x_ = ev.value; pending_sync = true; }
+          else if (ev.code == ABS_Y) { touch_raw_y_ = ev.value; pending_sync = true; }
         }
       } else if (ev.type == EV_KEY && ev.code == BTN_TOUCH) {
         touch_pressed_ = (ev.value != 0);
+        pending_sync = true;
+      } else if (ev.type == EV_SYN && ev.code == SYN_REPORT && pending_sync) {
+        // Latch each EV_SYN-delimited state transition so a quick DOWN -> UP
+        // tap completing inside a single 16 ms frame is delivered across polls.
+        touch_queue_.push(touch_raw_x_, touch_raw_y_, touch_pressed_);
+        pending_sync = false;
       }
+    }
+    if (pending_sync) {
+      touch_queue_.push(touch_raw_x_, touch_raw_y_, touch_pressed_);
     }
   }
 #endif
+  TouchSample s = touch_queue_.pop_or(touch_raw_x_, touch_raw_y_, touch_pressed_);
   out.has_device = (touch_fd_ >= 0);
-  out.pressed = touch_pressed_;
-  map_touch_to_logical(touch_raw_x_, touch_raw_y_,
+  out.pressed = s.pressed;
+  map_touch_to_logical(s.raw_x, s.raw_y,
                        touch_min_x_, touch_max_x_,
                        touch_min_y_, touch_max_y_,
                        mode_.physical_width, mode_.physical_height,

@@ -29,6 +29,7 @@ jobs:
           sh -n packaging/launcher/Launchers/CrateBridge/startup-addin/install-addin.sh
           sh -n packaging/launcher/Launchers/CrateBridge/startup-addin/uninstall-addin.sh
           sh -n packaging/launcher/Launchers/CrateBridge/startup-addin/smoke-test.sh
+          sh -n packaging/launcher/Launchers/CrateBridge-Places/run.sh
 
       - name: Configure and build CrateBridge (with ALSA and DRM/evdev)
         run: |
@@ -60,12 +61,14 @@ jobs:
           cmake --build build -j"$(nproc)"
           ctest --test-dir build --output-on-failure
 
-      - name: Assemble Launchers/CrateBridge package
+      - name: Assemble Launchers/CrateBridge and CrateBridge-Places packages
         run: |
           set -euo pipefail
           PKG="dist/Launchers/CrateBridge"
-          mkdir -p "${PKG}/lib"
+          PLACES_PKG="dist/Launchers/CrateBridge-Places"
+          mkdir -p "${PKG}/lib" "${PLACES_PKG}"
           cp -r packaging/launcher/Launchers/CrateBridge/* "${PKG}/"
+          cp -r packaging/launcher/Launchers/CrateBridge-Places/* "${PLACES_PKG}/"
           cp build/cratebridge "${PKG}/cratebridge"
           if [ -f build/cratebridge-daemon ]; then
             cp build/cratebridge-daemon "${PKG}/cratebridge-daemon"
@@ -76,10 +79,10 @@ jobs:
           fi
           chmod +x "${PKG}/run.sh" "${PKG}/watchdog.sh" "${PKG}/cratebridge" \
             "${PKG}/startup-addin/install-addin.sh" "${PKG}/startup-addin/uninstall-addin.sh" \
-            "${PKG}/startup-addin/smoke-test.sh"
+            "${PKG}/startup-addin/smoke-test.sh" "${PLACES_PKG}/run.sh"
           patchelf --set-rpath '$ORIGIN/lib' "${PKG}/cratebridge" || true
           echo "=== Packaged files ==="
-          ls -la "${PKG}" "${PKG}/lib"
+          ls -la "${PKG}" "${PKG}/lib" "${PLACES_PKG}"
           echo "=== ldd cratebridge ==="
           ldd "${PKG}/cratebridge"
 
@@ -88,3 +91,9 @@ jobs:
         with:
           name: CrateBridge-mpc-arm64
           path: dist/Launchers/CrateBridge
+
+      - name: Upload MPC ARM64 Places shortcut artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CrateBridge-Places-mpc-arm64
+          path: dist/Launchers/CrateBridge-Places

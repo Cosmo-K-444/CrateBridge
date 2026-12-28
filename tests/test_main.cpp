@@ -154,7 +154,7 @@ void test_local_source_and_transfer_clash() {
   // Save-in-place rejected on LocalSource.
   CHECK(local.upload_save({}, "x.wav", {1}, true).code == ErrorCode::Unsupported);
 
-  // Copy/Import clash policy: skip, or rename-incoming (never overwrite existing).
+  // Copy/Import clash policy: skip, rename-incoming, or explicit confirmed overwrite.
   Node s = lst.value.entries[0];
   TransferQueue q;
   q.enqueue_copy(s, (tmp / "dst").string());
@@ -169,6 +169,14 @@ void test_local_source_and_transfer_clash() {
   q.run_all_copies(local, ClashPolicy::RenameIncoming);
   CHECK(q.items()[2].state == TransferState::Completed);
   CHECK(fs::exists(tmp / "dst" / "sample (1).wav"));
+
+  // Confirmed Overwrite helpers (local->local and remote->local).
+  CHECK(!TransferQueue::copy_to_local(local, s, (tmp / "dst").string(), s.name, false).ok());
+  CHECK(TransferQueue::copy_to_local(local, s, (tmp / "dst").string(), s.name, true).ok());
+  CHECK(!TransferQueue::copy_local_to_local((tmp / "src" / "sample.wav").string(),
+                                            (tmp / "dst").string(), s.name, false).ok());
+  CHECK(TransferQueue::copy_local_to_local((tmp / "src" / "sample.wav").string(),
+                                           (tmp / "dst").string(), s.name, true).ok());
 
   fs::remove_all(tmp);
 }
@@ -443,6 +451,47 @@ void test_vault_controls_ui_web_and_kit_builder() {
   ui.select_source(SourceKind::Local);
   CHECK(ui.current_source_label().find("Local") != std::string::npos);
   CHECK(ui.current_dir_id().empty());
+
+  // Touch quick-tap latch queue (DOWN -> UP inside a single poll interval).
+  {
+    TouchTapQueue tq;
+    tq.push(100, 200, true);
+    tq.push(102, 201, false);
+    CHECK(tq.pending_count() == 2);
+    TouchSample s1 = tq.pop_or(102, 201, false);
+    TouchSample s2 = tq.pop_or(102, 201, false);
+    TouchSample s3 = tq.pop_or(102, 201, false);
+    CHECK(s1.pressed && s1.raw_x == 100 && s1.raw_y == 200);
+    CHECK(!s2.pressed);
+    CHECK(!s3.pressed);
+  }
+
+  // Breadcrumb deduplication (no "milhouse/mpc / mpc").
+  CHECK(AppUi::format_breadcrumb_text("milhouse/mpc", "mpc") == "milhouse/mpc");
+  CHECK(AppUi::format_breadcrumb_text("milhouse/mpc", "mpc/Drums") == "milhouse/mpc / Drums");
+  CHECK(AppUi::format_breadcrumb_text("milhouse", "mpc") == "milhouse / mpc");
+  CHECK(AppUi::format_breadcrumb_text("Local", "") == "Local /");
+
+  // Browser sorting: folders first, then Audio -> MPC -> MIDI -> Other, case-insensitive.
+  {
+    std::vector<Node> entries = {
+        {"notes.txt", "notes.txt", "", NodeKind::File},
+        {"beat.mid", "beat.mid", "", NodeKind::File},
+        {"Song.xpj", "Song.xpj", "", NodeKind::File},
+        {"snare.wav", "snare.wav", "", NodeKind::File},
+        {"kick.WAV", "kick.WAV", "", NodeKind::File},
+        {"Drums", "Drums", "", NodeKind::Directory},
+        {"ambient", "ambient", "", NodeKind::Directory},
+    };
+    AppUi::sort_browser_entries(entries);
+    CHECK(entries[0].name == "ambient");
+    CHECK(entries[1].name == "Drums");
+    CHECK(entries[2].name == "kick.WAV");
+    CHECK(entries[3].name == "snare.wav");
+    CHECK(entries[4].name == "Song.xpj");
+    CHECK(entries[5].name == "beat.mid");
+    CHECK(entries[6].name == "notes.txt");
+  }
 
   // Settings persistence round-trip including optional subpath (never passwords).
   {

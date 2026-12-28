@@ -102,8 +102,12 @@ class AppUi {
   void open_selected();
   void trigger_preview_play_stop();
   void trigger_copy_selected();
-  void trigger_network_save_selected(bool confirmed_overwrite);
+  void open_copy_destination_picker();
+  void start_copy_to_destination(bool is_local, const std::string& dest_id,
+                                 const std::string& dest_label, bool confirmed_overwrite);
   void trigger_inspect_selected();
+  void show_inspect_details_modal();
+  void hide_inspect_details_modal();
   void trigger_add_selected_to_kit();
   void trigger_screenshot();
   void refresh_diagnostics();
@@ -118,7 +122,10 @@ class AppUi {
   void delete_profile_by_id(const std::string& profile_id);
   void cancel_profile_edit();
 
-  // Pure helper for tests & password preservation on edit.
+  // Pure helpers for tests (sorting, breadcrumb deduplication, password preservation).
+  static void sort_browser_entries(std::vector<Node>& entries);
+  static std::string format_breadcrumb_text(const std::string& source_label,
+                                            const std::string& dir_id);
   void remember_session_password(const std::string& profile_id, const std::string& pass);
   std::string resolve_profile_password(const SourceProfile& profile,
                                        const std::string& typed_pass) const;
@@ -167,11 +174,14 @@ class AppUi {
   void set_mount_inline_msg(const std::string& msg, bool is_error);
   void show_keyboard_for(void* textarea, bool prefer_numeric = false);
   void hide_keyboard();
-  void show_overwrite_modal(const std::string& filename);
-  void hide_overwrite_modal();
+  void show_copy_dest_modal();
+  void hide_copy_dest_modal();
+  void show_copy_overwrite_modal(const std::string& filename, const std::string& dest_label);
+  void hide_copy_overwrite_modal();
+  void update_back_button_state();
   void switch_center_panel(UiScreen screen);
   void record_conn_history(const std::string& line);
-  std::string format_selected_badge() const;
+  std::string format_selected_inspect_line() const;
 
   AppState& state_;
   AppServices svc_;
@@ -209,12 +219,17 @@ class AppUi {
   bool web_bind_lan_ = false;
   bool mount_pass_visible_ = false;
   bool vault_pin_visible_ = false;
-  bool overwrite_modal_visible_ = false;
+  bool copy_overwrite_modal_visible_ = false;
   bool preview_loading_ = false;
   std::string editing_profile_id_;
   std::map<std::string, std::string> session_passwords_;
-  std::string pending_save_filename_;
-  std::vector<std::uint8_t> pending_save_bytes_;
+  Node pending_copy_node_{};
+  bool pending_copy_dest_is_local_ = true;
+  std::string pending_copy_dest_id_;
+  std::string pending_copy_dest_label_;
+  std::string inspected_node_id_;
+  std::string inspect_summary_line_;
+  std::string inspect_full_text_;
 
   // Single worker thread keeps SMB/AFP/Warp R3 off the 60 Hz LVGL/heartbeat loop.
   std::mutex ui_queue_mutex_;
@@ -234,8 +249,7 @@ class AppUi {
   void* breadcrumb_label_ = nullptr;
   void* browse_breadcrumb_bar_ = nullptr;
   void* browse_view_btn_label_ = nullptr;
-  void* warp_pill_btn_ = nullptr;
-  void* warp_pill_label_ = nullptr;
+  void* back_btn_ = nullptr;
   void* vault_web_label_ = nullptr;
   void* status_label_ = nullptr;
   void* warp_label_ = nullptr;
@@ -244,7 +258,6 @@ class AppUi {
   void* panel_web_ = nullptr;
   void* panel_diag_ = nullptr;
   void* file_list_ = nullptr;
-  void* file_detail_label_ = nullptr;
   void* waveform_box_ = nullptr;
   std::vector<void*> waveform_bars_;
   void* mount_list_ = nullptr;
@@ -288,9 +301,12 @@ class AppUi {
   void* keyboard_ = nullptr;
   void* kb_toolbar_ = nullptr;
   void* active_kb_panel_ = nullptr;
-  void* modal_overwrite_ = nullptr;
-  void* modal_overwrite_label_ = nullptr;
-  void* xpj_target_btn_ = nullptr;
+  void* modal_copy_dest_ = nullptr;
+  void* modal_copy_dest_list_ = nullptr;
+  void* modal_copy_overwrite_ = nullptr;
+  void* modal_copy_overwrite_label_ = nullptr;
+  void* modal_inspect_ = nullptr;
+  void* modal_inspect_label_ = nullptr;
 };
 
 }  // namespace cratebridge
