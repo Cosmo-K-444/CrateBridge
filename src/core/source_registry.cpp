@@ -1,6 +1,5 @@
 #include "core/source_registry.hpp"
 
-#include "afp/afp_source.hpp"
 #include "core/fake_source.hpp"
 #include "local/local_source.hpp"
 #if CRATEBRIDGE_HAVE_LIBSMB2
@@ -77,20 +76,8 @@ SourceRegistry SourceRegistry::create_default() {
   });
 #endif
 
-  reg.register_source(SourceDescriptor{
-      SourceKind::Afp,
-      "AFP Network Share (Helper)",
-      CapabilityFlags::Browse | CapabilityFlags::RangeRead |
-          CapabilityFlags::SearchLocalIndex | CapabilityFlags::OfflineCache |
-          CapabilityFlags::SaveWithOverwrite,
-      true,
-      true,
-      "Requires cratebridge-afp-helper (Netatalk/netatalk-client GPL-2.0) over Unix domain socket",
-      [] { return std::make_unique<AfpSource>(); },
-  });
-
-  // Cloud OAuth sources (Google Drive, Dropbox, OneDrive) are intentionally
-  // deferred to an expansion stage per docs/DECISIONS.md (D11).
+  // AFP helper is dormant for now (docs/ and src/afp/ kept for future reference).
+  // Cloud OAuth sources (Google Drive, Dropbox, OneDrive) are deferred per docs/DECISIONS.md (D11).
   return reg;
 }
 

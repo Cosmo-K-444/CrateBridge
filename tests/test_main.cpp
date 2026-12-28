@@ -134,9 +134,8 @@ void test_source_registry_core_only() {
   auto reg = SourceRegistry::create_default();
   CHECK(reg.has(SourceKind::Local));
   CHECK(reg.has(SourceKind::Smb));
-  CHECK(reg.has(SourceKind::Afp));
-  // Only 3 core sources (cloud OAuth sources deferred).
-  CHECK(reg.list().size() == 3);
+  CHECK(!reg.has(SourceKind::Afp));  // AFP dormant for now (docs/ and src/afp/ kept)
+  CHECK(reg.list().size() == 2);
 }
 
 void test_local_source_and_transfer_clash() {
@@ -636,7 +635,7 @@ void test_vault_controls_ui_web_and_kit_builder() {
       R"({"kind":"smb","host":"192.168.1.10","share":"Samples","subpath":"Drums","username":"music","guest":false})");
   CHECK(cr_sub.status == 201);  // different subpath allowed
   auto cr_ok = web_srv.handle_create_profile(
-      R"({"kind":"afp","host":"192.168.1.250","share":"Beats","username":"admin","guest":false})");
+      R"({"kind":"smb","host":"192.168.1.251","share":"Beats","username":"admin","guest":false})");
   CHECK(cr_ok.status == 201);
   auto dup_res = web_srv.handle_duplicate_profile("nas1");
   CHECK(dup_res.status == 201);

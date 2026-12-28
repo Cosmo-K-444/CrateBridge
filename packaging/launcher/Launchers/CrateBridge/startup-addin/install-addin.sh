@@ -1,9 +1,12 @@
 #!/bin/sh
-# Opt-in installer for CrateBridge VFS boot persistence (Option 2A).
-# Leaves root autorun.sh untouched.
-# Uses /tmp/cratebridge-vfs-runtime (separate from Launcher UI /tmp/cratebridge-runtime).
+# Opt-in boot persistence installer for CrateBridge VFS (read-only / and /etc safe).
+# Writes runtime systemd units into /run/systemd/system/ (tmpfs) via a marked
+# "# BEGIN CrateBridge" / "# END CrateBridge" block appended to the attached
+# drive's Developer Mode autorun.sh (never clobbers other mods' lines and never
+# modifies the repository's root autorun.sh).
+# Isolates VFS staging in /tmp/cratebridge-vfs-runtime (separate from Launcher UI).
 
-set -u
+set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DAEMON_BIN="${SCRIPT_DIR}/cratebridge-daemon"
@@ -13,15 +16,19 @@ VFS_RUNTIME_DIR="/tmp/cratebridge-vfs-runtime"
 VFS_CACHE_DIR="/tmp/cratebridge-vfs-cache"
 DAEMON_SOCK="/tmp/cratebridge-daemon.sock"
 VFS_ROOT="/media/CrateBridge"
-DAEMON_UNIT_PATH="/etc/systemd/system/cratebridge-daemon.service"
+RUN_SYSTEMD_DIR="/run/systemd/system"
+DAEMON_UNIT_PATH="${RUN_SYSTEMD_DIR}/cratebridge-daemon.service"
 ADDIN_MARKER="/tmp/cratebridge-addin.boundary-checked"
+BEGIN_MARK="# BEGIN CrateBridge"
+END_MARK="# END CrateBridge"
+AUTORUN_PATH=""
 
 MODE=""
 ALLOW_SAVE=1
 DEBUG_LOG=0
 
 usage() {
-  echo "Usage: $0 (--install | --dry-run) [--read-only] [--debug-log] [--settings <path>]" >&2
+  echo "Usage: $0 (--install | --dry-run) [--read-only] [--debug-log] [--settings <path>] [--autorun <path>]" >&2
 }
 
 while [ "$#" -gt 0 ]; do
@@ -46,6 +53,14 @@ while [ "$#" -gt 0 ]; do
       SETTINGS_FILE="$2"
       shift
       ;;
+    --autorun)
+      if [ "$#" -lt 2 ]; then
+        usage
+        exit 2
+      fi
+      AUTORUN_PATH="$2"
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -60,9 +75,14 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -z "${MODE}" ]; then
-  echo "CrateBridge VFS boot persistence is opt-in and never modifies root autorun.sh." >&2
+  echo "CrateBridge VFS boot persistence is opt-in." >&2
   usage
   exit 2
+fi
+
+if [ -z "${AUTORUN_PATH}" ]; then
+  DRIVE_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+  AUTORUN_PATH="${DRIVE_ROOT}/autorun.sh"
 fi
 
 detect_mpc_unit() {
@@ -82,7 +102,7 @@ detect_mpc_unit() {
 }
 
 MPC_UNIT="$(detect_mpc_unit)"
-DROPIN_DIR="/etc/systemd/system/${MPC_UNIT}.service.d"
+DROPIN_DIR="${RUN_SYSTEMD_DIR}/${MPC_UNIT}.service.d"
 DROPIN_PATH="${DROPIN_DIR}/cratebridge.conf"
 
 render_daemon_unit() {
@@ -127,22 +147,90 @@ EOF
   fi
 }
 
+render_autorun_block() {
+  cat <<EOF
+${BEGIN_MARK}
+(
+  CB_DIR="${SCRIPT_DIR}"
+  CB_DAEMON="\${CB_DIR}/cratebridge-daemon"
+  CB_SO="\${CB_DIR}/lib/libcratebridge_vfs.so"
+  CB_SETTINGS="${SETTINGS_FILE}"
+  CB_RT="${VFS_RUNTIME_DIR}"
+  CB_RUN="/run/systemd/system"
+  CB_UNIT="${MPC_UNIT}"
+  CB_BOOT_MARK="/tmp/cratebridge-boot-restarted"
+  if [ -f "\${CB_DAEMON}" ] && [ -f "\${CB_SO}" ]; then
+    mkdir -p "\${CB_RUN}/\${CB_UNIT}.service.d"
+    cat > "\${CB_RUN}/cratebridge-daemon.service" <<'CB_UNIT_EOF'
+EOF
+  render_daemon_unit
+  cat <<EOF
+CB_UNIT_EOF
+    cat > "\${CB_RUN}/\${CB_UNIT}.service.d/cratebridge.conf" <<'CB_DROPIN_EOF'
+EOF
+  render_dropin
+  cat <<EOF
+CB_DROPIN_EOF
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl daemon-reload
+      systemctl start cratebridge-daemon.service || true
+      if [ ! -f "\${CB_BOOT_MARK}" ]; then
+        CB_MPC_PID="\$(pidof MPC 2>/dev/null | awk '{print \$1}' || true)"
+        if [ -n "\${CB_MPC_PID}" ] && [ -r "/proc/\${CB_MPC_PID}/environ" ]; then
+          if ! tr '\0' '\n' < "/proc/\${CB_MPC_PID}/environ" | grep -q '^CRATEBRIDGE_DBUS_DRIVE=1\$'; then
+            : > "\${CB_BOOT_MARK}"
+            systemctl restart "\${CB_UNIT}" || true
+          fi
+        fi
+      fi
+    fi
+  fi
+)
+${END_MARK}
+EOF
+}
+
+update_autorun_file() {
+  TARGET="$1"
+  TARGET_DIR="$(dirname "${TARGET}")"
+  if [ ! -d "${TARGET_DIR}" ] || [ ! -w "${TARGET_DIR}" ]; then
+    echo "ERROR: autorun directory is not writable: ${TARGET_DIR}" >&2
+    exit 1
+  fi
+  TMP_OUT="${TARGET}.cb.tmp.$$"
+  if [ -f "${TARGET}" ]; then
+    if [ ! -w "${TARGET}" ]; then
+      echo "ERROR: autorun.sh is not writable: ${TARGET}" >&2
+      exit 1
+    fi
+    awk -v b="${BEGIN_MARK}" -v e="${END_MARK}" '
+      $0 == b { skip = 1; next }
+      $0 == e { skip = 0; next }
+      !skip { print }
+    ' "${TARGET}" > "${TMP_OUT}"
+  else
+    printf '#!/bin/sh\n\n' > "${TMP_OUT}"
+  fi
+  printf '\n' >> "${TMP_OUT}"
+  render_autorun_block >> "${TMP_OUT}"
+  mv -f "${TMP_OUT}" "${TARGET}"
+  chmod +x "${TARGET}" 2>/dev/null || true
+}
+
 if [ "${MODE}" = "dry-run" ]; then
-  echo "OK (dry-run): root autorun.sh untouched."
-  echo "OK (dry-run): daemon_unit=${DAEMON_UNIT_PATH}"
-  echo "OK (dry-run): mpc_dropin=${DROPIN_PATH}"
+  echo "OK (dry-run): autorun_target=${AUTORUN_PATH}"
+  echo "OK (dry-run): runtime_unit=${DAEMON_UNIT_PATH}"
+  echo "OK (dry-run): runtime_dropin=${DROPIN_PATH}"
   echo "OK (dry-run): vfs_runtime=${VFS_RUNTIME_DIR} (isolated from /tmp/cratebridge-runtime)"
   echo "OK (dry-run): allow_save=${ALLOW_SAVE} debug_log=${DEBUG_LOG}"
-  echo "--- ${DAEMON_UNIT_PATH} ---"
-  render_daemon_unit
-  echo "--- ${DROPIN_PATH} ---"
-  render_dropin
+  echo "--- marked block for ${AUTORUN_PATH} ---"
+  render_autorun_block
   : > "${ADDIN_MARKER}" 2>/dev/null || true
   exit 0
 fi
 
 if ! command -v systemctl >/dev/null 2>&1; then
-  echo "ERROR: systemctl not found; cannot install boot persistence units." >&2
+  echo "ERROR: systemctl not found; cannot enable runtime systemd units." >&2
   exit 1
 fi
 
@@ -151,18 +239,36 @@ if [ ! -f "${DAEMON_BIN}" ] || [ ! -f "${PRELOAD_SO}" ]; then
   exit 1
 fi
 
+if [ ! -d "${RUN_SYSTEMD_DIR}" ]; then
+  mkdir -p "${RUN_SYSTEMD_DIR}"
+fi
+if [ ! -w "${RUN_SYSTEMD_DIR}" ]; then
+  echo "ERROR: ${RUN_SYSTEMD_DIR} is not writable." >&2
+  exit 1
+fi
+
+# 1. Persist marked block in the attached drive's Developer Mode autorun.sh.
+update_autorun_file "${AUTORUN_PATH}"
+
+# 2. Apply runtime systemd units immediately into writable /run/systemd/system/.
 mkdir -p "${DROPIN_DIR}"
 render_daemon_unit > "${DAEMON_UNIT_PATH}"
 render_dropin > "${DROPIN_PATH}"
 
-systemctl daemon-reload
-systemctl enable cratebridge-daemon.service
-systemctl restart cratebridge-daemon.service || true
+# Verify files were written cleanly and non-empty.
+if [ ! -s "${DAEMON_UNIT_PATH}" ] || [ ! -s "${DROPIN_PATH}" ]; then
+  echo "ERROR: failed writing runtime systemd unit or drop-in under ${RUN_SYSTEMD_DIR}" >&2
+  exit 1
+fi
 
-echo "Installed CrateBridge VFS boot persistence (root autorun.sh untouched)."
-echo "  Unit:   ${DAEMON_UNIT_PATH}"
-echo "  Dropin: ${DROPIN_PATH}"
-echo "  Save:   $( [ "${ALLOW_SAVE}" -eq 1 ] && echo enabled || echo read-only )"
-echo "  Log:    $( [ "${DEBUG_LOG}" -eq 1 ] && echo /tmp/cb-vfs.log || echo off )"
+systemctl daemon-reload
+systemctl start cratebridge-daemon.service
+
+echo "Installed CrateBridge VFS boot persistence (via /run/systemd/system/ and marked autorun.sh block)."
+echo "  Autorun: ${AUTORUN_PATH}"
+echo "  Unit:    ${DAEMON_UNIT_PATH}"
+echo "  Dropin:  ${DROPIN_PATH}"
+echo "  Save:    $( [ "${ALLOW_SAVE}" -eq 1 ] && echo enabled || echo read-only )"
+echo "  Log:     $( [ "${DEBUG_LOG}" -eq 1 ] && echo /tmp/cb-vfs.log || echo off )"
 echo "Restart ${MPC_UNIT} or reboot when ready so ${MPC_UNIT} loads the drop-in."
 exit 0

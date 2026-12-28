@@ -258,7 +258,7 @@ struct DaemonContext {
     std::set<std::string> used;
     for (std::size_t i = 0; i < state.settings.profiles.size(); ++i) {
       const auto& p = state.settings.profiles[i];
-      if (p.kind != cratebridge::SourceKind::Smb && p.kind != cratebridge::SourceKind::Afp) {
+      if (p.kind != cratebridge::SourceKind::Smb) {
         continue;
       }
       std::string base = cratebridge::vfs::format_mount_folder_name(p.label, p.share, p.subpath);

@@ -18,9 +18,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential cmake ninja-build meson pkg-config \
-            libasound2-dev libdrm-dev libgcrypt20-dev \
-            libavahi-client-dev libfuse3-dev libreadline-dev libncurses-dev \
+            build-essential cmake ninja-build pkg-config \
+            libasound2-dev libdrm-dev \
             nlohmann-json3-dev git curl python3
 
       - name: Check POSIX shell scripts
@@ -41,19 +40,6 @@ jobs:
           ctest --test-dir build --output-on-failure
           ./build/cratebridge --self-check
 
-      - name: Build Netatalk/netatalk-client (GPL-2.0) and cratebridge-afp-helper
-        run: |
-          set -euo pipefail
-          mkdir -p /tmp/afp-build
-          git clone https://github.com/Netatalk/netatalk-client.git /tmp/afp-build/netatalk-client
-          git -C /tmp/afp-build/netatalk-client checkout 4fbd66b4bd8424ff52e1928f5297e9d9ae3c6e35
-          meson setup /tmp/afp-build/nc-build /tmp/afp-build/netatalk-client --prefix=/usr/local
-          ninja -C /tmp/afp-build/nc-build
-          sudo ninja -C /tmp/afp-build/nc-build install
-          sudo ldconfig
-          cmake -S src/afp/helper -B /tmp/afp-build/helper-build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build /tmp/afp-build/helper-build -j"$(nproc)"
-
   mpc-arm64-package:
     runs-on: ubuntu-24.04-arm
     steps:
@@ -64,9 +50,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential cmake ninja-build meson pkg-config \
-            libasound2-dev libdrm-dev libgcrypt20-dev \
-            libreadline-dev libncurses-dev \
+            build-essential cmake ninja-build pkg-config \
+            libasound2-dev libdrm-dev \
             nlohmann-json3-dev patchelf git curl python3
 
       - name: Build CrateBridge (aarch64 glibc 2.39)
@@ -74,21 +59,6 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j"$(nproc)"
           ctest --test-dir build --output-on-failure
-
-      - name: Build Netatalk/netatalk-client and cratebridge-afp-helper (no avahi/fuse3)
-        run: |
-          set -euo pipefail
-          mkdir -p /tmp/afp-build
-          git clone https://github.com/Netatalk/netatalk-client.git /tmp/afp-build/netatalk-client
-          git -C /tmp/afp-build/netatalk-client checkout 4fbd66b4bd8424ff52e1928f5297e9d9ae3c6e35
-          meson setup /tmp/afp-build/nc-build /tmp/afp-build/netatalk-client --prefix=/usr/local
-          ninja -C /tmp/afp-build/nc-build
-          sudo ninja -C /tmp/afp-build/nc-build install
-          sudo ldconfig
-          cmake -S src/afp/helper -B /tmp/afp-build/helper-build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath,\$ORIGIN/lib"
-          cmake --build /tmp/afp-build/helper-build -j"$(nproc)"
 
       - name: Assemble Launchers/CrateBridge package
         run: |
@@ -104,22 +74,14 @@ jobs:
           if [ -f build/libcratebridge_vfs.so ]; then
             cp build/libcratebridge_vfs.so "${PKG}/lib/libcratebridge_vfs.so"
           fi
-          cp /tmp/afp-build/helper-build/cratebridge-afp-helper "${PKG}/cratebridge-afp-helper"
-          chmod +x "${PKG}/run.sh" "${PKG}/watchdog.sh" "${PKG}/cratebridge" "${PKG}/cratebridge-afp-helper" \
-            "${PKG}/startup-addin/install-addin.sh" "${PKG}/startup-addin/uninstall-addin.sh"
+          chmod +x "${PKG}/run.sh" "${PKG}/watchdog.sh" "${PKG}/cratebridge" \
+            "${PKG}/startup-addin/install-addin.sh" "${PKG}/startup-addin/uninstall-addin.sh" \
+            "${PKG}/startup-addin/smoke-test.sh"
           patchelf --set-rpath '$ORIGIN/lib' "${PKG}/cratebridge" || true
-          patchelf --set-rpath '$ORIGIN/lib' "${PKG}/cratebridge-afp-helper"
-          for lib in libafpsl libafpclient libgcrypt libgpg-error; do
-            for f in $(ldd "${PKG}/cratebridge-afp-helper" | awk '/=>/ {print $3}' | grep "/${lib}\.so" || true); do
-              cp -L "$f" "${PKG}/lib/"
-            done
-          done
           echo "=== Packaged files ==="
           ls -la "${PKG}" "${PKG}/lib"
           echo "=== ldd cratebridge ==="
           ldd "${PKG}/cratebridge"
-          echo "=== ldd cratebridge-afp-helper ==="
-          LD_LIBRARY_PATH="${PKG}/lib" ldd "${PKG}/cratebridge-afp-helper"
 
       - name: Upload MPC ARM64 launcher artifact
         uses: actions/upload-artifact@v4

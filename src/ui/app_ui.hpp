@@ -214,7 +214,6 @@ class AppUi {
   void* ind_ctx_ = nullptr;
   void* side_btn_local_ = nullptr;
   void* side_btn_smb_ = nullptr;
-  void* side_btn_afp_ = nullptr;
   void* side_btn_mounts_ = nullptr;
   void* side_btn_web_ = nullptr;
   void* side_btn_diag_ = nullptr;

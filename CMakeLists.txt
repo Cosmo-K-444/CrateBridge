@@ -7,7 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(CRATEBRIDGE_BUILD_TESTS "Build CrateBridge unit and integration tests" ON)
 option(CRATEBRIDGE_ENABLE_SMB2 "Enable libsmb2 SMB2/3 backend" ON)
-option(CRATEBRIDGE_ENABLE_AFP_HELPER "Build separate GPL-2.0 AFP helper when Netatalk/netatalk-client is available" ON)
+option(CRATEBRIDGE_ENABLE_AFP_HELPER "Build separate GPL-2.0 AFP helper when Netatalk/netatalk-client is available" OFF)
 option(CRATEBRIDGE_ENABLE_LVGL "Build LVGL UI library integration" ON)
 option(CRATEBRIDGE_ENABLE_RUBBERBAND "Enable Rubber Band R3 warp engine" ON)
 option(CRATEBRIDGE_ENABLE_SIGNALSMITH "Enable Signalsmith Stretch warp engine" ON)

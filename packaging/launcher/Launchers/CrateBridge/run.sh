@@ -20,8 +20,6 @@ SCRIPT_DIR="${AZ0X_SCRIPT_SRCDIR:-$(pwd)}"
 # Launcher UI runtime dir only; VFS daemon/preload uses /tmp/cratebridge-vfs-runtime.
 RUNTIME_DIR="/tmp/cratebridge-runtime"
 APP_BIN="${SCRIPT_DIR}/cratebridge"
-AFP_HELPER_BIN="${SCRIPT_DIR}/cratebridge-afp-helper"
-AFP_SOCK="/tmp/cratebridge-afp-helper.sock"
 WATCHDOG="${SCRIPT_DIR}/watchdog.sh"
 ADDIN_RUNTIME_FLAG="/tmp/cratebridge-addin.active"
 PID_FILE="/tmp/cratebridge.pid"
@@ -98,42 +96,13 @@ stage_runtime() {
   rm -rf "${RUNTIME_DIR}" 2>/dev/null || true
   mkdir -p "${RUNTIME_DIR}/lib" 2>/dev/null || true
   cp "${SCRIPT_DIR}/cratebridge" "${RUNTIME_DIR}/cratebridge" 2>/dev/null || return 1
-  if [ -f "${SCRIPT_DIR}/cratebridge-afp-helper" ]; then
-    cp "${SCRIPT_DIR}/cratebridge-afp-helper" "${RUNTIME_DIR}/cratebridge-afp-helper" 2>/dev/null || true
-  fi
   if [ -d "${SCRIPT_DIR}/lib" ]; then
     cp "${SCRIPT_DIR}/lib/"* "${RUNTIME_DIR}/lib/" 2>/dev/null || true
   fi
   chmod +x "${RUNTIME_DIR}/cratebridge" 2>/dev/null || true
-  if [ -f "${RUNTIME_DIR}/cratebridge-afp-helper" ]; then
-    chmod +x "${RUNTIME_DIR}/cratebridge-afp-helper" 2>/dev/null || true
-  fi
   APP_BIN="${RUNTIME_DIR}/cratebridge"
-  AFP_HELPER_BIN="${RUNTIME_DIR}/cratebridge-afp-helper"
   export LD_LIBRARY_PATH="${RUNTIME_DIR}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
   return 0
-}
-
-AFP_PID=""
-start_afp_helper() {
-  if [ -x "${AFP_HELPER_BIN}" ]; then
-    rm -f "${AFP_SOCK}" 2>/dev/null || true
-    "${AFP_HELPER_BIN}" "${AFP_SOCK}" >> "${LOG_FILE}" 2>&1 &
-    AFP_PID=$!
-    log "started afp helper pid=${AFP_PID} sock=${AFP_SOCK}"
-  else
-    log "WARN: afp helper missing or not executable: ${AFP_HELPER_BIN}"
-  fi
-}
-
-stop_afp_helper() {
-  if [ -n "${AFP_PID}" ] && kill -0 "${AFP_PID}" 2>/dev/null; then
-    kill "${AFP_PID}" 2>/dev/null || true
-    wait "${AFP_PID}" 2>/dev/null || true
-    log "stopped afp helper pid=${AFP_PID}"
-  fi
-  AFP_PID=""
-  rm -f "${AFP_SOCK}" 2>/dev/null || true
 }
 
 log "start version=0.1.0 srcdir=${SCRIPT_DIR} args=$*"
@@ -159,14 +128,12 @@ fi
 if [ -f "${ADDIN_RUNTIME_FLAG}" ]; then
   log "mode=addin_alongside_acvs (acvs not stopped)"
   printf 'state=running\nmode=addin\n' > "${STATUS_FILE}" 2>/dev/null || true
-  start_afp_helper
   "${APP_BIN}" --mode overlay --log "${LOG_FILE}" >> "${LOG_FILE}" 2>&1 &
   APP_PID=$!
   echo "${APP_PID}" > "${PID_FILE}" 2>/dev/null || true
   wait "${APP_PID}"
   RC=$?
   rm -f "${PID_FILE}" "${HEARTBEAT_FILE}" 2>/dev/null || true
-  stop_afp_helper
   log "addin session exited rc=${RC}"
   printf 'state=stopped\nmode=addin\nrc=%s\n' "${RC}" > "${STATUS_FILE}" 2>/dev/null || true
   exit "${RC}"
@@ -191,7 +158,6 @@ cleanup_standalone() {
     wait "${WD_PID}" 2>/dev/null || true
   fi
   rm -f "${WD_STOP_FLAG}" 2>/dev/null || true
-  stop_afp_helper
   # Always run watchdog restore via `sh` so vfat/noexec SD/USB drives work.
   sh "${WATCHDOG}" --restore "${LOG_FILE}" "${STATUS_FILE}" "${EXIT_RC}" "${MPC_UNIT}"
 }
@@ -217,7 +183,6 @@ fi
 rm -f "${WD_STOP_FLAG}" "${HEARTBEAT_FILE}" 2>/dev/null || true
 date +%s > "${HEARTBEAT_FILE}" 2>/dev/null || true
 
-start_afp_helper
 "${APP_BIN}" --mode takeover --log "${LOG_FILE}" >> "${LOG_FILE}" 2>&1 &
 APP_PID=$!
 echo "${APP_PID}" > "${PID_FILE}" 2>/dev/null || true

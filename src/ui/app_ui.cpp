@@ -525,9 +525,6 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   side_btn_smb_ = add_side("SMB2/3 Share", [](lv_event_t* e) {
     static_cast<AppUi*>(lv_event_get_user_data(e))->select_source(SourceKind::Smb);
   });
-  side_btn_afp_ = add_side("AFP Helper", [](lv_event_t* e) {
-    static_cast<AppUi*>(lv_event_get_user_data(e))->select_source(SourceKind::Afp);
-  });
   side_btn_mounts_ = add_side("Mounts / Vault", [](lv_event_t* e) {
     static_cast<AppUi*>(lv_event_get_user_data(e))->set_screen(UiScreen::MountsVault);
   });
@@ -716,7 +713,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
 
   make_field_lbl(mform, "Protocol", 0, 20);
   lv_obj_t* dd = lv_dropdown_create(mform);
-  lv_dropdown_set_options(dd, "SMB2/3\nAFP");
+  lv_dropdown_set_options(dd, "SMB2/3");
   lv_obj_set_style_bg_color(dd, lv_color_hex(kColPanel), 0);
   lv_obj_set_style_text_color(dd, lv_color_hex(kColText), 0);
   lv_obj_set_style_border_color(dd, lv_color_hex(kColBorder), 0);
@@ -786,8 +783,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     self->clear_mount_inline_msg();
 
     SourceProfile p;
-    int sel = static_cast<int>(lv_dropdown_get_selected(static_cast<lv_obj_t*>(self->mount_kind_dd_)));
-    p.kind = (sel == 1) ? SourceKind::Afp : SourceKind::Smb;
+    p.kind = SourceKind::Smb;
     p.host = ta_text(self->mount_host_ta_);
     p.share = ta_text(self->mount_share_ta_);
     p.subpath = clean_subpath(ta_text(self->mount_subpath_ta_));
@@ -1480,7 +1476,6 @@ void AppUi::update_sidebar_highlight() {
   const bool in_browse = (active_screen_ == UiScreen::Browse);
   style_btn(side_btn_local_, in_browse && active_kind_ == SourceKind::Local);
   style_btn(side_btn_smb_, in_browse && active_kind_ == SourceKind::Smb);
-  style_btn(side_btn_afp_, in_browse && active_kind_ == SourceKind::Afp);
   style_btn(side_btn_mounts_, active_screen_ == UiScreen::MountsVault);
   style_btn(side_btn_web_, active_screen_ == UiScreen::WebCompanion);
   style_btn(side_btn_diag_, active_screen_ == UiScreen::Diagnostics);
@@ -2047,8 +2042,7 @@ void AppUi::edit_profile_by_id(const std::string& profile_id) {
   editing_profile_id_ = it->id;
 #if CRATEBRIDGE_HAVE_LVGL
   if (mount_kind_dd_) {
-    lv_dropdown_set_selected(static_cast<lv_obj_t*>(mount_kind_dd_),
-                             it->kind == SourceKind::Afp ? 1 : 0);
+    lv_dropdown_set_selected(static_cast<lv_obj_t*>(mount_kind_dd_), 0);
   }
   if (mount_guest_sw_) {
     if (it->guest) lv_obj_add_state(static_cast<lv_obj_t*>(mount_guest_sw_), LV_STATE_CHECKED);
@@ -2342,7 +2336,7 @@ void AppUi::trigger_copy_selected() {
 void AppUi::trigger_network_save_selected(bool confirmed_overwrite) {
   if (!active_source_ ||
       !has_capability(active_source_->capabilities(), CapabilityFlags::SaveWithOverwrite)) {
-    set_status_text("Network Save requires an SMB2/3 or AFP mount.");
+    set_status_text("Network Save requires an SMB2/3 mount.");
     return;
   }
   if (!confirmed_overwrite) {
@@ -2582,7 +2576,6 @@ void AppUi::shutdown() {
   stop_worker();
   side_btn_local_ = nullptr;
   side_btn_smb_ = nullptr;
-  side_btn_afp_ = nullptr;
   side_btn_mounts_ = nullptr;
   side_btn_web_ = nullptr;
   side_btn_diag_ = nullptr;

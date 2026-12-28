@@ -236,7 +236,6 @@ std::string WebCompanionServer::render_html_page(const AppState& state) {
       <label for="kind">Protocol</label>
       <select id="kind">
         <option value="smb">SMB2/3</option>
-        <option value="afp">AFP</option>
       </select>
       <label class="chk"><input id="guest" type="checkbox" onchange="syncGuest()"> Guest</label>
       <label for="host">Host / IP</label>
