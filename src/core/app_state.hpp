@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,12 @@ struct FavoriteEntry {
   bool is_dir = false;
 };
 
+struct BrowseSpot {
+  std::string dir_id;
+  int selected_index = -1;
+  int scroll_y = 0;
+};
+
 struct AppSettings {
   bool show_hidden = false;
   bool follow_external_symlinks = false;
@@ -47,6 +54,7 @@ struct AppSettings {
   WarpSettings warp;
   std::vector<SourceProfile> profiles;
   std::vector<FavoriteEntry> favorites;
+  std::map<std::string, BrowseSpot> browse_spots;
 
   Error save_to_file(const std::string& path) const;
   static Result<AppSettings> load_from_file(const std::string& path);

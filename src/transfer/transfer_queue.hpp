@@ -53,13 +53,16 @@ class TransferQueue {
   // Explicit Copy to ... helpers (never mutate source; overwrite only after confirmation).
   static Error copy_to_local(RemoteSource& source, const Node& source_node,
                              const std::string& local_dest_dir,
-                             const std::string& dest_name, bool overwrite);
+                             const std::string& dest_name, bool overwrite,
+                             ProgressCallback progress = nullptr);
   static Error copy_local_to_local(const std::string& src_path,
                                    const std::string& local_dest_dir,
-                                   const std::string& dest_name, bool overwrite);
+                                   const std::string& dest_name, bool overwrite,
+                                   ProgressCallback progress = nullptr);
   static Error copy_to_remote(RemoteSource& source, const Node& source_node,
                               RemoteSource& dest_source, const Node& dest_dir,
-                              const std::string& dest_name, bool overwrite);
+                              const std::string& dest_name, bool overwrite,
+                              ProgressCallback progress = nullptr);
 
   // Explicit Network Save helper (allows overwrite; no rename/move/delete).
   static Error network_save(RemoteSource& source, const Node& target_dir,

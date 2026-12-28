@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -164,6 +165,138 @@ struct DaemonMount {
   bool connected = false;
 };
 
+struct FavoriteItem {
+  std::string display_name;
+  cratebridge::FavoriteEntry entry;
+  std::size_t smb_mount_idx = static_cast<std::size_t>(-1);
+  bool is_local = false;
+};
+
+struct FavoriteGroup {
+  std::string folder_name;
+  std::vector<FavoriteItem> items;
+  std::map<std::string, std::size_t> by_item;
+};
+
+struct ResolvedFavorite {
+  enum class Kind { NotFound, Root, Group, Item };
+  Kind kind = Kind::NotFound;
+  FavoriteGroup* group = nullptr;
+  FavoriteItem* item = nullptr;
+  std::string sub_rel;
+};
+
+bool favorites_equal(const std::vector<cratebridge::FavoriteEntry>& a,
+                     const std::vector<cratebridge::FavoriteEntry>& b) {
+  if (a.size() != b.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (a[i].is_local != b[i].is_local ||
+        a[i].source_key != b[i].source_key ||
+        a[i].profile_id != b[i].profile_id ||
+        a[i].local_root != b[i].local_root ||
+        a[i].node_id != b[i].node_id ||
+        a[i].name != b[i].name ||
+        a[i].is_dir != b[i].is_dir) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::int64_t file_time_to_unix_sec(const fs::file_time_type& ft) {
+  using namespace std::chrono;
+  auto sctp = time_point_cast<system_clock::duration>(
+      ft - fs::file_time_type::clock::now() + system_clock::now());
+  return duration_cast<seconds>(sctp.time_since_epoch()).count();
+}
+
+bool fsync_fd_and_close(int fd) {
+  bool ok = (::fsync(fd) == 0);
+  ::close(fd);
+  return ok;
+}
+
+bool copy_staged_to_local_atomic(const std::string& src_path,
+                                 const std::string& dst_path,
+                                 bool overwrite,
+                                 std::uint64_t& out_size,
+                                 int& out_errno) {
+  std::error_code ec;
+  if (!overwrite && fs::exists(dst_path, ec)) {
+    out_errno = EEXIST;
+    return false;
+  }
+  fs::path parent = fs::path(dst_path).parent_path();
+  if (!parent.empty()) {
+    fs::create_directories(parent, ec);
+    if (ec) {
+      out_errno = EIO;
+      return false;
+    }
+  }
+  std::uint64_t expected = static_cast<std::uint64_t>(fs::file_size(src_path, ec));
+  if (ec) {
+    out_errno = ENOENT;
+    return false;
+  }
+  std::string tmp_path = dst_path + ".cb_tmp";
+  int in_fd = ::open(src_path.c_str(), O_RDONLY);
+  if (in_fd < 0) {
+    out_errno = errno;
+    return false;
+  }
+  int out_fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (out_fd < 0) {
+    out_errno = errno;
+    ::close(in_fd);
+    return false;
+  }
+  char buf[65536];
+  while (true) {
+    ssize_t r = ::read(in_fd, buf, sizeof(buf));
+    if (r == 0) break;
+    if (r < 0) {
+      out_errno = errno;
+      ::close(in_fd);
+      ::close(out_fd);
+      ::unlink(tmp_path.c_str());
+      return false;
+    }
+    ssize_t off = 0;
+    while (off < r) {
+      ssize_t w = ::write(out_fd, buf + off, static_cast<std::size_t>(r - off));
+      if (w <= 0) {
+        out_errno = (w < 0) ? errno : EIO;
+        ::close(in_fd);
+        ::close(out_fd);
+        ::unlink(tmp_path.c_str());
+        return false;
+      }
+      off += w;
+    }
+  }
+  ::close(in_fd);
+  if (!fsync_fd_and_close(out_fd)) {
+    out_errno = errno;
+    ::unlink(tmp_path.c_str());
+    return false;
+  }
+  std::uint64_t copied = static_cast<std::uint64_t>(fs::file_size(tmp_path, ec));
+  if (ec || copied != expected) {
+    out_errno = EIO;
+    ::unlink(tmp_path.c_str());
+    return false;
+  }
+  if (::rename(tmp_path.c_str(), dst_path.c_str()) != 0) {
+    out_errno = errno;
+    ::unlink(tmp_path.c_str());
+    return false;
+  }
+  out_size = copied;
+  out_errno = 0;
+  return true;
+}
+
 struct DaemonContext {
   cratebridge::AppState state;
   cratebridge::SourceRegistry registry;
@@ -171,6 +304,12 @@ struct DaemonContext {
   cratebridge::vfs::StagingCache cache;
   std::vector<DaemonMount> mounts;
   std::map<std::string, std::size_t> by_folder;
+  std::vector<FavoriteGroup> favorite_groups;
+  std::map<std::string, std::size_t> fav_group_by_folder;
+  std::uint64_t favorites_gen = 1;
+  bool has_settings_mtime = false;
+  fs::file_time_type settings_mtime{};
+  std::uintmax_t settings_size = 0;
 
   struct MetaCacheEntry {
     bool exists = false;
@@ -199,7 +338,189 @@ struct DaemonContext {
                                             "Auto-unlock skipped: " + err.message);
       }
     }
+    record_settings_stat();
     build_mount_table();
+    build_favorites_table();
+  }
+
+  void record_settings_stat() {
+    if (state.settings_path.empty()) return;
+    std::error_code ec;
+    auto mt = fs::last_write_time(state.settings_path, ec);
+    if (ec) {
+      has_settings_mtime = false;
+      return;
+    }
+    auto sz = fs::file_size(state.settings_path, ec);
+    if (ec) {
+      has_settings_mtime = false;
+      return;
+    }
+    settings_mtime = mt;
+    settings_size = sz;
+    has_settings_mtime = true;
+  }
+
+  void meta_clear_favorites() {
+    for (auto it = meta_cache.begin(); it != meta_cache.end();) {
+      if (cratebridge::vfs::is_favorites_path(it->first)) {
+        it = meta_cache.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+
+  void reload_favorites_if_changed() {
+    if (state.settings_path.empty()) return;
+    std::error_code ec;
+    auto mt = fs::last_write_time(state.settings_path, ec);
+    if (ec) return;
+    auto sz = fs::file_size(state.settings_path, ec);
+    if (ec) return;
+    if (has_settings_mtime && mt == settings_mtime && sz == settings_size) {
+      return;
+    }
+    settings_mtime = mt;
+    settings_size = sz;
+    has_settings_mtime = true;
+    auto loaded = cratebridge::AppSettings::load_from_file(state.settings_path);
+    if (!loaded.ok()) return;
+    if (!favorites_equal(state.settings.favorites, loaded.value.favorites)) {
+      state.settings.favorites = std::move(loaded.value.favorites);
+      ++favorites_gen;
+      build_favorites_table();
+      meta_clear_favorites();
+      cratebridge::Logger::instance().log(
+          cratebridge::LogLevel::Info, "vfs-daemon",
+          "reloaded favorites count=" + std::to_string(state.settings.favorites.size()) +
+              " gen=" + std::to_string(favorites_gen));
+    }
+  }
+
+  void build_favorites_table() {
+    favorite_groups.clear();
+    fav_group_by_folder.clear();
+    std::vector<std::string> used_groups;
+    std::map<std::string, std::size_t> key_to_group;
+
+    for (const auto& f : state.settings.favorites) {
+      if (f.name.empty() || f.node_id.empty()) continue;
+      std::string group_key;
+      std::string raw_mount;
+      std::size_t smb_idx = static_cast<std::size_t>(-1);
+      if (f.is_local) {
+        if (f.local_root.empty()) continue;
+        group_key = "local:" + f.local_root;
+        raw_mount = fs::path(f.local_root).filename().string();
+        if (raw_mount.empty()) raw_mount = "local";
+      } else {
+        if (f.profile_id.empty()) continue;
+        group_key = "smb:" + f.profile_id;
+        for (std::size_t i = 0; i < mounts.size(); ++i) {
+          if (mounts[i].profile.id == f.profile_id) {
+            smb_idx = i;
+            raw_mount = mounts[i].folder_name;
+            break;
+          }
+        }
+        if (smb_idx == static_cast<std::size_t>(-1)) {
+          continue;  // Skip favorites referencing removed/unknown SMB profile.
+        }
+      }
+
+      std::size_t gidx = 0;
+      auto git = key_to_group.find(group_key);
+      if (git == key_to_group.end()) {
+        std::string gfolder = cratebridge::vfs::make_unique_favorites_name(
+            raw_mount, used_groups, false);
+        used_groups.push_back(gfolder);
+        FavoriteGroup fg;
+        fg.folder_name = gfolder;
+        gidx = favorite_groups.size();
+        key_to_group[group_key] = gidx;
+        fav_group_by_folder[gfolder] = gidx;
+        favorite_groups.push_back(std::move(fg));
+      } else {
+        gidx = git->second;
+      }
+
+      FavoriteGroup& fg = favorite_groups[gidx];
+      std::vector<std::string> existing_names;
+      existing_names.reserve(fg.items.size());
+      for (const auto& it : fg.items) existing_names.push_back(it.display_name);
+
+      std::string dname = cratebridge::vfs::make_unique_favorites_name(
+          f.name, existing_names, !f.is_dir);
+      FavoriteItem fi;
+      fi.display_name = dname;
+      fi.entry = f;
+      fi.smb_mount_idx = smb_idx;
+      fi.is_local = f.is_local;
+      fg.by_item[dname] = fg.items.size();
+      fg.items.push_back(std::move(fi));
+    }
+  }
+
+  ResolvedFavorite resolve_favorite(const std::string& norm_path) {
+    ResolvedFavorite res;
+    if (!cratebridge::vfs::is_favorites_path(norm_path)) return res;
+    if (norm_path == cratebridge::vfs::kFavoritesFolderName) {
+      res.kind = ResolvedFavorite::Kind::Root;
+      return res;
+    }
+    std::string rest = norm_path.substr(std::strlen(cratebridge::vfs::kFavoritesFolderName) + 1);
+    auto s1 = rest.find('/');
+    std::string gname = (s1 == std::string::npos) ? rest : rest.substr(0, s1);
+    auto git = fav_group_by_folder.find(gname);
+    if (git == fav_group_by_folder.end()) return res;
+    FavoriteGroup* fg = &favorite_groups[git->second];
+    if (s1 == std::string::npos) {
+      res.kind = ResolvedFavorite::Kind::Group;
+      res.group = fg;
+      return res;
+    }
+    std::string after_g = rest.substr(s1 + 1);
+    auto s2 = after_g.find('/');
+    std::string iname = (s2 == std::string::npos) ? after_g : after_g.substr(0, s2);
+    auto iit = fg->by_item.find(iname);
+    if (iit == fg->by_item.end()) return res;
+    res.kind = ResolvedFavorite::Kind::Item;
+    res.group = fg;
+    res.item = &fg->items[iit->second];
+    res.sub_rel = (s2 == std::string::npos) ? std::string{} : after_g.substr(s2 + 1);
+    return res;
+  }
+
+  cratebridge::Result<std::string> resolve_local_fav_path(const FavoriteItem& fi,
+                                                          const std::string& sub_rel) const {
+    auto base_norm = cratebridge::normalize_relative_path(fi.entry.node_id);
+    if (!base_norm.ok()) return base_norm;
+    std::string rel = base_norm.value;
+    if (!sub_rel.empty()) {
+      if (!fi.entry.is_dir) {
+        return cratebridge::Result<std::string>::failure(
+            cratebridge::Error::make(cratebridge::ErrorCode::InvalidPath, "Not a directory"));
+      }
+      auto sub_norm = cratebridge::normalize_relative_path(sub_rel);
+      if (!sub_norm.ok()) return sub_norm;
+      if (!sub_norm.value.empty()) {
+        rel = rel.empty() ? sub_norm.value : (rel + "/" + sub_norm.value);
+      }
+    }
+    std::error_code ec;
+    fs::path canon_root = fs::weakly_canonical(fi.entry.local_root, ec);
+    if (ec) {
+      return cratebridge::Result<std::string>::failure(
+          cratebridge::Error::make(cratebridge::ErrorCode::NotFound, "Local root unavailable"));
+    }
+    fs::path full = rel.empty() ? canon_root : (canon_root / rel);
+    fs::path canon = fs::weakly_canonical(full, ec);
+    if (ec || !cratebridge::is_within_root(canon_root.string(), canon.string())) {
+      return cratebridge::Result<std::string>::failure(
+          cratebridge::Error::make(cratebridge::ErrorCode::InvalidPath, "Path escapes local root"));
+    }
+    return cratebridge::Result<std::string>::success(canon.string());
   }
 
   void meta_clear() { meta_cache.clear(); }
@@ -374,19 +695,30 @@ void handle_client(int client_fd, DaemonContext& ctx) {
     return;
   }
 
+  auto send_reply = [&](nlohmann::json payload) {
+    payload["favorites_gen"] = ctx.favorites_gen;
+    send_json(client_fd, payload);
+  };
+
   if (op == "ping") {
+    ctx.reload_favorites_if_changed();
     log_rpc(op, path, true, 0, "mounts=" + std::to_string(ctx.mounts.size()));
-    send_json(client_fd, {{"ok", true},
-                          {"profiles", ctx.mounts.size()},
-                          {"vault_unlocked", ctx.vault.is_unlocked()}});
+    send_reply({{"ok", true},
+                {"profiles", ctx.mounts.size()},
+                {"vault_unlocked", ctx.vault.is_unlocked()}});
     return;
   }
 
   auto norm = cratebridge::normalize_relative_path(path);
   if (!norm.ok()) {
     log_rpc(op, path, false, EINVAL, "err=" + norm.error.message);
-    send_json(client_fd, {{"ok", false}, {"errno", EINVAL}, {"error", norm.error.message}});
+    send_reply({{"ok", false}, {"errno", EINVAL}, {"error", norm.error.message}});
     return;
+  }
+
+  const bool is_fav = cratebridge::vfs::is_favorites_path(norm.value);
+  if (is_fav || (op == "list" && norm.value.empty())) {
+    ctx.reload_favorites_if_changed();
   }
 
   if (op == "list") {
@@ -401,24 +733,120 @@ void handle_client(int client_fd, DaemonContext& ctx) {
                        {"subpath", m.profile.subpath},
                        {"profile_id", m.profile.id}});
       }
+      if (!ctx.favorite_groups.empty()) {
+        ctx.meta_put(cratebridge::vfs::kFavoritesFolderName, true, 0, 0);
+        arr.push_back({{"name", cratebridge::vfs::kFavoritesFolderName},
+                       {"is_dir", true},
+                       {"label", cratebridge::vfs::kFavoritesFolderName},
+                       {"virtual", true}});
+      }
       log_rpc(op, norm.value, true, 0, "entries=" + std::to_string(arr.size()));
-      send_json(client_fd, {{"ok", true}, {"entries", arr}});
+      send_reply({{"ok", true}, {"entries", arr}});
+      return;
+    }
+    if (is_fav) {
+      auto rf = ctx.resolve_favorite(norm.value);
+      if (rf.kind == ResolvedFavorite::Kind::Root) {
+        for (const auto& fg : ctx.favorite_groups) {
+          std::string child_rel = std::string(cratebridge::vfs::kFavoritesFolderName) + "/" + fg.folder_name;
+          ctx.meta_put(child_rel, true, 0, 0);
+          arr.push_back({{"name", fg.folder_name}, {"is_dir", true}, {"size", 0}, {"mtime", 0}});
+        }
+        send_reply({{"ok", true}, {"entries", arr}});
+        return;
+      }
+      if (rf.kind == ResolvedFavorite::Kind::Group && rf.group) {
+        for (const auto& fi : rf.group->items) {
+          std::string child_rel = norm.value + "/" + fi.display_name;
+          std::uint64_t fsz = 0;
+          std::int64_t fmt = 0;
+          if (!fi.entry.is_dir && fi.is_local) {
+            auto lp = ctx.resolve_local_fav_path(fi, "");
+            std::error_code ec;
+            if (lp.ok() && fs::exists(lp.value, ec)) {
+              fsz = static_cast<std::uint64_t>(fs::file_size(lp.value, ec));
+              fmt = file_time_to_unix_sec(fs::last_write_time(lp.value, ec));
+            }
+          }
+          ctx.meta_put(child_rel, fi.entry.is_dir, fi.entry.is_dir ? 0 : fsz, fmt);
+          arr.push_back({{"name", fi.display_name}, {"is_dir", fi.entry.is_dir},
+                         {"size", fsz}, {"mtime", fmt}});
+        }
+        send_reply({{"ok", true}, {"entries", arr}});
+        return;
+      }
+      if (rf.kind == ResolvedFavorite::Kind::Item && rf.item) {
+        if (!rf.item->entry.is_dir) {
+          send_reply({{"ok", false}, {"errno", ENOTDIR}, {"error", "not a directory"}});
+          return;
+        }
+        if (rf.item->is_local) {
+          auto lp = ctx.resolve_local_fav_path(*rf.item, rf.sub_rel);
+          if (!lp.ok()) {
+            send_reply({{"ok", false}, {"errno", error_to_errno(lp.error)}, {"error", lp.error.message}});
+            return;
+          }
+          std::error_code ec;
+          if (!fs::exists(lp.value, ec) || !fs::is_directory(lp.value, ec)) {
+            send_reply({{"ok", false}, {"errno", ENOENT}, {"error", "directory not found"}});
+            return;
+          }
+          fs::directory_iterator dit(lp.value, fs::directory_options::skip_permission_denied, ec);
+          for (fs::directory_iterator end; !ec && dit != end; dit.increment(ec)) {
+            std::error_code eec;
+            std::string ename = dit->path().filename().string();
+            if (ename.empty() || ename[0] == '.') continue;
+            bool is_d = dit->is_directory(eec);
+            std::uint64_t esz = is_d ? 0 : static_cast<std::uint64_t>(dit->file_size(eec));
+            if (eec) esz = 0;
+            std::int64_t emt = 0;
+            auto lwt = dit->last_write_time(eec);
+            if (!eec) emt = file_time_to_unix_sec(lwt);
+            ctx.meta_put(norm.value + "/" + ename, is_d, esz, emt);
+            arr.push_back({{"name", ename}, {"is_dir", is_d}, {"size", esz}, {"mtime", emt}});
+          }
+          send_reply({{"ok", true}, {"entries", arr}});
+          return;
+        }
+        DaemonMount& m = ctx.mounts[rf.item->smb_mount_idx];
+        auto conn_err = ctx.ensure_connected(m);
+        if (!conn_err.ok()) {
+          send_reply({{"ok", false}, {"errno", error_to_errno(conn_err)}, {"error", conn_err.message}});
+          return;
+        }
+        std::string item_rel = rf.item->entry.node_id;
+        if (!rf.sub_rel.empty()) item_rel += "/" + rf.sub_rel;
+        auto res = m.source->list(ctx.make_node(m, item_rel, true));
+        if (!res.ok()) {
+          send_reply({{"ok", false}, {"errno", error_to_errno(res.error)}, {"error", res.error.message}});
+          return;
+        }
+        for (const auto& e : res.value.entries) {
+          bool is_d = (e.kind == cratebridge::NodeKind::Directory);
+          ctx.meta_put(norm.value + "/" + e.name, is_d, is_d ? 0 : e.size, e.modified_unix);
+          arr.push_back({{"name", e.name}, {"is_dir", is_d},
+                         {"size", e.size}, {"mtime", e.modified_unix}});
+        }
+        send_reply({{"ok", true}, {"entries", arr}});
+        return;
+      }
+      send_reply({{"ok", false}, {"errno", ENOENT}, {"error", "favorite not found"}});
       return;
     }
     std::string rel_inside;
     DaemonMount* m = ctx.resolve_mount(norm.value, rel_inside);
     if (!m) {
       log_rpc(op, norm.value, false, ENOENT, "err=unknown_mount");
-      send_json(client_fd, {{"ok", false}, {"errno", ENOENT}, {"error", "unknown mount"}});
+      send_reply({{"ok", false}, {"errno", ENOENT}, {"error", "unknown mount"}});
       return;
     }
     auto conn_err = ctx.ensure_connected(*m);
     if (!conn_err.ok()) {
       int e = error_to_errno(conn_err);
       log_rpc(op, norm.value, false, e, "err=" + conn_err.message);
-      send_json(client_fd, {{"ok", false},
-                            {"errno", e},
-                            {"error", conn_err.message}});
+      send_reply({{"ok", false},
+                  {"errno", e},
+                  {"error", conn_err.message}});
       return;
     }
     std::string remote_rel = ctx.join_subpath(m->profile, rel_inside);
@@ -426,9 +854,9 @@ void handle_client(int client_fd, DaemonContext& ctx) {
     if (!res.ok()) {
       int e = error_to_errno(res.error);
       log_rpc(op, norm.value, false, e, "err=" + res.error.message);
-      send_json(client_fd, {{"ok", false},
-                            {"errno", e},
-                            {"error", res.error.message}});
+      send_reply({{"ok", false},
+                  {"errno", e},
+                  {"error", res.error.message}});
       return;
     }
     for (const auto& e : res.value.entries) {
@@ -441,14 +869,99 @@ void handle_client(int client_fd, DaemonContext& ctx) {
                      {"mtime", e.modified_unix}});
     }
     log_rpc(op, norm.value, true, 0, "entries=" + std::to_string(arr.size()));
-    send_json(client_fd, {{"ok", true}, {"entries", arr}});
+    send_reply({{"ok", true}, {"entries", arr}});
     return;
   }
 
   if (op == "stat" || op == "open") {
     if (norm.value.empty()) {
       log_rpc(op, norm.value, true, 0, "is_dir=1 bytes=0");
-      send_json(client_fd, {{"ok", true}, {"is_dir", true}, {"size", 0}, {"mtime", 0}});
+      send_reply({{"ok", true}, {"is_dir", true}, {"size", 0}, {"mtime", 0}});
+      return;
+    }
+    if (is_fav) {
+      auto rf = ctx.resolve_favorite(norm.value);
+      if (rf.kind == ResolvedFavorite::Kind::Root ||
+          rf.kind == ResolvedFavorite::Kind::Group) {
+        ctx.meta_put(norm.value, true, 0, 0);
+        send_reply({{"ok", true}, {"is_dir", true}, {"size", 0}, {"mtime", 0}});
+        return;
+      }
+      if (rf.kind != ResolvedFavorite::Kind::Item || !rf.item) {
+        ctx.meta_put_missing(norm.value);
+        send_reply({{"ok", false}, {"errno", ENOENT}, {"error", "favorite not found"}});
+        return;
+      }
+      if (rf.item->is_local) {
+        auto lp = ctx.resolve_local_fav_path(*rf.item, rf.sub_rel);
+        if (!lp.ok()) {
+          send_reply({{"ok", false}, {"errno", error_to_errno(lp.error)}, {"error", lp.error.message}});
+          return;
+        }
+        std::error_code ec;
+        if (!fs::exists(lp.value, ec)) {
+          ctx.meta_put_missing(norm.value);
+          send_reply({{"ok", false}, {"errno", ENOENT}, {"error", "not found"}});
+          return;
+        }
+        bool is_d = fs::is_directory(lp.value, ec);
+        std::uint64_t fsz = is_d ? 0 : static_cast<std::uint64_t>(fs::file_size(lp.value, ec));
+        if (ec) fsz = 0;
+        std::int64_t fmt = 0;
+        auto lwt = fs::last_write_time(lp.value, ec);
+        if (!ec) fmt = file_time_to_unix_sec(lwt);
+        ctx.meta_put(norm.value, is_d, fsz, fmt);
+        if (op == "stat" || is_d) {
+          send_reply({{"ok", true}, {"is_dir", is_d}, {"size", fsz}, {"mtime", fmt}});
+        } else {
+          send_reply({{"ok", true}, {"staged_path", lp.value}, {"is_dir", false},
+                      {"size", fsz}, {"mtime", fmt}});
+        }
+        return;
+      }
+      // SMB favorite resolves to backing DaemonMount + node_id[/sub_rel]
+      DaemonMount& m = ctx.mounts[rf.item->smb_mount_idx];
+      auto conn_err = ctx.ensure_connected(m);
+      if (!conn_err.ok()) {
+        send_reply({{"ok", false}, {"errno", error_to_errno(conn_err)}, {"error", conn_err.message}});
+        return;
+      }
+      std::string remote_rel = rf.item->entry.node_id;
+      if (!rf.sub_rel.empty()) remote_rel += "/" + rf.sub_rel;
+      auto meta = m.source->stat(ctx.make_node(m, remote_rel, false));
+      if (!meta.ok()) {
+        int e = error_to_errno(meta.error);
+        if (e == ENOENT) ctx.meta_put_missing(norm.value);
+        send_reply({{"ok", false}, {"errno", e}, {"error", meta.error.message}});
+        return;
+      }
+      bool is_d = (meta.value.node.kind == cratebridge::NodeKind::Directory);
+      std::uint64_t fsz = is_d ? 0 : meta.value.node.size;
+      std::int64_t fmt = meta.value.node.modified_unix;
+      ctx.meta_put(norm.value, is_d, fsz, fmt);
+      if (op == "stat" || is_d) {
+        send_reply({{"ok", true}, {"is_dir", is_d}, {"size", fsz}, {"mtime", fmt}});
+        return;
+      }
+      std::string cache_key = m.folder_name + "/" + remote_rel;
+      auto staged = ctx.cache.lookup(cache_key);
+      if (staged.ok()) {
+        send_reply({{"ok", true}, {"staged_path", staged.value}, {"is_dir", false},
+                    {"size", fsz}, {"mtime", fmt}});
+        return;
+      }
+      auto put_res = ctx.cache.put_stream(
+          cache_key, fsz,
+          [&](const std::string& temp_path) {
+            return m.source->read_to_file(meta.value.node, temp_path, fsz);
+          });
+      if (!put_res.ok()) {
+        send_reply({{"ok", false}, {"errno", error_to_errno(put_res.error)},
+                    {"error", put_res.error.message}});
+        return;
+      }
+      send_reply({{"ok", true}, {"staged_path", put_res.value}, {"is_dir", false},
+                  {"size", fsz}, {"mtime", fmt}});
       return;
     }
     DaemonContext::MetaCacheEntry cached_meta;
@@ -596,25 +1109,75 @@ void handle_client(int client_fd, DaemonContext& ctx) {
 
   if (op == "mkdir") {
     if (norm.value.empty()) {
-      send_json(client_fd, {{"ok", false}, {"errno", EEXIST}, {"error", "root exists"}});
+      send_reply({{"ok", false}, {"errno", EEXIST}, {"error", "root exists"}});
+      return;
+    }
+    if (is_fav) {
+      if (cratebridge::vfs::is_favorites_root_write_blocked(norm.value)) {
+        send_reply({{"ok", false}, {"errno", EROFS},
+                    {"error", "read-only virtual Favorites root"}});
+        return;
+      }
+      auto rf = ctx.resolve_favorite(norm.value);
+      if (rf.kind != ResolvedFavorite::Kind::Item || !rf.item || !rf.item->entry.is_dir ||
+          rf.sub_rel.empty()) {
+        send_reply({{"ok", false}, {"errno", EROFS},
+                    {"error", "cannot create directory here in Favorites"}});
+        return;
+      }
+      if (rf.item->is_local) {
+        auto lp = ctx.resolve_local_fav_path(*rf.item, rf.sub_rel);
+        if (!lp.ok()) {
+          send_reply({{"ok", false}, {"errno", error_to_errno(lp.error)}, {"error", lp.error.message}});
+          return;
+        }
+        std::error_code ec;
+        fs::create_directories(lp.value, ec);
+        if (ec) {
+          send_reply({{"ok", false}, {"errno", EIO}, {"error", ec.message()}});
+          return;
+        }
+        std::int64_t now_ts = static_cast<std::int64_t>(std::time(nullptr));
+        ctx.meta_put(norm.value, true, 0, now_ts);
+        send_reply({{"ok", true}});
+        return;
+      }
+      DaemonMount& m = ctx.mounts[rf.item->smb_mount_idx];
+      auto conn_err = ctx.ensure_connected(m);
+      if (!conn_err.ok()) {
+        send_reply({{"ok", false}, {"errno", error_to_errno(conn_err)}, {"error", conn_err.message}});
+        return;
+      }
+      std::string full_rel = rf.item->entry.node_id + "/" + rf.sub_rel;
+      auto slash = full_rel.rfind('/');
+      std::string parent_rel = (slash == std::string::npos) ? "" : full_rel.substr(0, slash);
+      std::string dir_name = (slash == std::string::npos) ? full_rel : full_rel.substr(slash + 1);
+      auto mk_err = m.source->create_directory(ctx.make_node(m, parent_rel, true), dir_name);
+      if (!mk_err.ok()) {
+        send_reply({{"ok", false}, {"errno", error_to_errno(mk_err)}, {"error", mk_err.message}});
+        return;
+      }
+      std::int64_t now_ts = static_cast<std::int64_t>(std::time(nullptr));
+      ctx.meta_put(norm.value, true, 0, now_ts);
+      send_reply({{"ok", true}});
       return;
     }
     std::string rel_inside;
     DaemonMount* m = ctx.resolve_mount(norm.value, rel_inside);
     if (!m) {
       log_rpc(op, norm.value, false, ENOENT, "err=unknown_mount");
-      send_json(client_fd, {{"ok", false}, {"errno", ENOENT}, {"error", "unknown mount"}});
+      send_reply({{"ok", false}, {"errno", ENOENT}, {"error", "unknown mount"}});
       return;
     }
     if (rel_inside.empty()) {
-      send_json(client_fd, {{"ok", true}});
+      send_reply({{"ok", true}});
       return;
     }
     auto conn_err = ctx.ensure_connected(*m);
     if (!conn_err.ok()) {
       int e = error_to_errno(conn_err);
       log_rpc(op, norm.value, false, e, "err=" + conn_err.message);
-      send_json(client_fd, {{"ok", false}, {"errno", e}, {"error", conn_err.message}});
+      send_reply({{"ok", false}, {"errno", e}, {"error", conn_err.message}});
       return;
     }
     std::string full_rel = ctx.join_subpath(m->profile, rel_inside);
@@ -625,13 +1188,13 @@ void handle_client(int client_fd, DaemonContext& ctx) {
     if (!mk_err.ok()) {
       int e = error_to_errno(mk_err);
       log_rpc(op, norm.value, false, e, "err=" + mk_err.message);
-      send_json(client_fd, {{"ok", false}, {"errno", e}, {"error", mk_err.message}});
+      send_reply({{"ok", false}, {"errno", e}, {"error", mk_err.message}});
       return;
     }
     std::int64_t now_ts = static_cast<std::int64_t>(std::time(nullptr));
     ctx.meta_put(norm.value, true, 0, now_ts);
     log_rpc(op, norm.value, true, 0, "mkdir=1");
-    send_json(client_fd, {{"ok", true}});
+    send_reply({{"ok", true}});
     return;
   }
 
@@ -642,21 +1205,84 @@ void handle_client(int client_fd, DaemonContext& ctx) {
     if (local_path.rfind("/tmp/cratebridge-", 0) != 0 ||
         local_path.find("..") != std::string::npos) {
       log_rpc(op, norm.value, false, EINVAL, "err=invalid_local_path");
-      send_json(client_fd, {{"ok", false}, {"errno", EINVAL}, {"error", "invalid local staging path"}});
+      send_reply({{"ok", false}, {"errno", EINVAL}, {"error", "invalid local staging path"}});
+      return;
+    }
+    if (is_fav) {
+      if (cratebridge::vfs::is_favorites_root_write_blocked(norm.value)) {
+        send_reply({{"ok", false}, {"errno", EROFS},
+                    {"error", "read-only virtual Favorites root"}});
+        return;
+      }
+      auto rf = ctx.resolve_favorite(norm.value);
+      if (rf.kind != ResolvedFavorite::Kind::Item || !rf.item) {
+        send_reply({{"ok", false}, {"errno", EROFS},
+                    {"error", "cannot create file at virtual Favorites path"}});
+        return;
+      }
+      if (rf.item->is_local) {
+        auto lp = ctx.resolve_local_fav_path(*rf.item, rf.sub_rel);
+        if (!lp.ok()) {
+          send_reply({{"ok", false}, {"errno", error_to_errno(lp.error)}, {"error", lp.error.message}});
+          return;
+        }
+        std::uint64_t fsz = 0;
+        int cerr = 0;
+        if (!copy_staged_to_local_atomic(local_path, lp.value, overwrite, fsz, cerr)) {
+          send_reply({{"ok", false}, {"errno", cerr}, {"error", std::strerror(cerr)}});
+          return;
+        }
+        std::int64_t now_ts = static_cast<std::int64_t>(std::time(nullptr));
+        ctx.meta_put(norm.value, false, fsz, now_ts);
+        if (remove_local) {
+          std::error_code rm_ec;
+          fs::remove(local_path, rm_ec);
+        }
+        send_reply({{"ok", true}, {"size", fsz}, {"mtime", now_ts}});
+        return;
+      }
+      DaemonMount& m = ctx.mounts[rf.item->smb_mount_idx];
+      auto conn_err = ctx.ensure_connected(m);
+      if (!conn_err.ok()) {
+        send_reply({{"ok", false}, {"errno", error_to_errno(conn_err)}, {"error", conn_err.message}});
+        return;
+      }
+      std::string full_rel = rf.item->entry.node_id;
+      if (!rf.sub_rel.empty()) full_rel += "/" + rf.sub_rel;
+      auto slash = full_rel.rfind('/');
+      std::string parent_rel = (slash == std::string::npos) ? "" : full_rel.substr(0, slash);
+      std::string fname = (slash == std::string::npos) ? full_rel : full_rel.substr(slash + 1);
+      auto up_err = m.source->upload_from_file(ctx.make_node(m, parent_rel, true),
+                                               fname, local_path, overwrite);
+      if (!up_err.ok()) {
+        send_reply({{"ok", false}, {"errno", error_to_errno(up_err)}, {"error", up_err.message}});
+        return;
+      }
+      std::error_code sz_ec;
+      std::uint64_t fsz = static_cast<std::uint64_t>(fs::file_size(local_path, sz_ec));
+      if (sz_ec) fsz = 0;
+      std::int64_t now_ts = static_cast<std::int64_t>(std::time(nullptr));
+      ctx.cache.invalidate(m.folder_name + "/" + full_rel);
+      ctx.meta_put(norm.value, false, fsz, now_ts);
+      if (remove_local) {
+        std::error_code rm_ec;
+        fs::remove(local_path, rm_ec);
+      }
+      send_reply({{"ok", true}, {"size", fsz}, {"mtime", now_ts}});
       return;
     }
     std::string rel_inside;
     DaemonMount* m = ctx.resolve_mount(norm.value, rel_inside);
     if (!m || rel_inside.empty()) {
       log_rpc(op, norm.value, false, ENOENT, "err=invalid_target");
-      send_json(client_fd, {{"ok", false}, {"errno", ENOENT}, {"error", "invalid upload target"}});
+      send_reply({{"ok", false}, {"errno", ENOENT}, {"error", "invalid upload target"}});
       return;
     }
     auto conn_err = ctx.ensure_connected(*m);
     if (!conn_err.ok()) {
       int e = error_to_errno(conn_err);
       log_rpc(op, norm.value, false, e, "err=" + conn_err.message);
-      send_json(client_fd, {{"ok", false}, {"errno", e}, {"error", conn_err.message}});
+      send_reply({{"ok", false}, {"errno", e}, {"error", conn_err.message}});
       return;
     }
     std::string full_rel = ctx.join_subpath(m->profile, rel_inside);
@@ -668,7 +1294,7 @@ void handle_client(int client_fd, DaemonContext& ctx) {
     if (!up_err.ok()) {
       int e = error_to_errno(up_err);
       log_rpc(op, norm.value, false, e, "err=" + up_err.message);
-      send_json(client_fd, {{"ok", false}, {"errno", e}, {"error", up_err.message}});
+      send_reply({{"ok", false}, {"errno", e}, {"error", up_err.message}});
       return;
     }
     std::error_code sz_ec;
@@ -682,7 +1308,7 @@ void handle_client(int client_fd, DaemonContext& ctx) {
       fs::remove(local_path, rm_ec);
     }
     log_rpc(op, norm.value, true, 0, "upload=1 bytes=" + std::to_string(fsz));
-    send_json(client_fd, {{"ok", true}, {"size", fsz}, {"mtime", now_ts}});
+    send_reply({{"ok", true}, {"size", fsz}, {"mtime", now_ts}});
     return;
   }
 

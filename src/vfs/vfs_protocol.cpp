@@ -209,6 +209,91 @@ std::string format_mount_folder_name(const std::string& label,
   return out;
 }
 
+bool is_favorites_path(const std::string& norm_rel) {
+  static constexpr std::size_t kLen = 9;  // strlen("Favorites")
+  if (norm_rel == kFavoritesFolderName) return true;
+  return norm_rel.size() > kLen &&
+         norm_rel.compare(0, kLen, kFavoritesFolderName) == 0 &&
+         norm_rel[kLen] == '/';
+}
+
+bool is_favorites_root_write_blocked(const std::string& norm_rel) {
+  if (!is_favorites_path(norm_rel)) return false;
+  if (norm_rel == kFavoritesFolderName) return true;
+  // Block creating/modifying directly at Favorites/<mount_name> virtual root.
+  std::string rest = norm_rel.substr(std::strlen(kFavoritesFolderName) + 1);
+  return rest.find('/') == std::string::npos;
+}
+
+std::string sanitize_favorites_segment(const std::string& raw) {
+  std::string out;
+  out.reserve(raw.size());
+  for (unsigned char ch : raw) {
+    if (std::isalnum(ch) || ch == '-' || ch == '_' || ch == '.' || ch == ' ') {
+      out.push_back(static_cast<char>(ch));
+    } else {
+      out.push_back('_');
+    }
+  }
+  while (!out.empty() && (out.front() == ' ' || out.front() == '.')) out.erase(out.begin());
+  while (!out.empty() && (out.back() == ' ' || out.back() == '.')) out.pop_back();
+  if (out == "." || out == "..") return "";
+  return out;
+}
+
+std::string make_unique_favorites_name(const std::string& raw_name,
+                                       const std::vector<std::string>& existing,
+                                       bool preserve_ext) {
+  std::string base = sanitize_favorites_segment(raw_name);
+  if (base.empty()) base = "item";
+  auto taken = [&](const std::string& candidate) {
+    return std::find(existing.begin(), existing.end(), candidate) != existing.end();
+  };
+  if (!taken(base)) return base;
+
+  std::string stem = base;
+  std::string ext;
+  if (preserve_ext) {
+    auto dot = base.rfind('.');
+    if (dot != std::string::npos && dot > 0) {
+      stem = base.substr(0, dot);
+      ext = base.substr(dot);
+    }
+  }
+  for (std::size_t i = 2; i < 10000; ++i) {
+    std::string candidate = stem + "_" + std::to_string(i) + ext;
+    if (!taken(candidate)) return candidate;
+  }
+  return stem + "_copy" + ext;
+}
+
+bool is_mounts_table_path(const char* path) {
+  if (!path) return false;
+  return std::strcmp(path, "/proc/mounts") == 0 ||
+         std::strcmp(path, "/proc/self/mounts") == 0 ||
+         std::strcmp(path, "/etc/mtab") == 0;
+}
+
+std::string format_mtab_entry(const std::string& dev_node,
+                              const std::string& mountpoint,
+                              bool allow_save) {
+  auto escape_mnt = [](const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+      if (c == ' ') out += "\\040";
+      else if (c == '\t') out += "\\011";
+      else if (c == '\n') out += "\\012";
+      else if (c == '\\') out += "\\134";
+      else out.push_back(c);
+    }
+    return out;
+  };
+  const char* rw = allow_save ? "rw" : "ro";
+  return escape_mnt(dev_node) + " " + escape_mnt(mountpoint) + " exfat " +
+         rw + ",nosuid,nodev,relatime,fmask=0000,dmask=0000 0 0\n";
+}
+
 std::vector<std::uint8_t> encode_vfs_frame(const VfsFrame& frame) {
   std::vector<std::uint8_t> out;
   out.reserve(8 + frame.json_control.size() + frame.binary_data.size());

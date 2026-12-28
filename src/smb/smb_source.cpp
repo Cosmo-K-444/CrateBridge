@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <filesystem>
 #include <fstream>
 #include <sys/stat.h>
 #include <vector>
@@ -590,6 +592,12 @@ Error SmbSource::upload_from_file(const Node& target_dir,
   auto dir_norm = normalize_relative_path(target_dir.id);
   if (!dir_norm.ok()) return dir_norm.error;
 
+  std::error_code ec;
+  std::uint64_t expected_size = std::filesystem::file_size(local_src_path, ec);
+  if (ec) {
+    return Error::make(ErrorCode::IoError, "Cannot stat staged file for upload");
+  }
+
   std::ifstream ifs(local_src_path, std::ios::binary);
   if (!ifs) {
     return Error::make(ErrorCode::IoError, "Cannot open staged file for upload");
@@ -597,35 +605,105 @@ Error SmbSource::upload_from_file(const Node& target_dir,
 
   std::string rel = dir_norm.value.empty() ? file_name : (dir_norm.value + "/" + file_name);
   std::string smb_path = to_smb_path(rel);
-  int flags = O_WRONLY | O_CREAT | (overwrite ? O_TRUNC : O_EXCL);
-  smb2fh* fh = smb2_open(ctx_, smb_path.c_str(), flags);
-  if (!fh) {
+
+  struct smb2_stat_64 existing_st{};
+  bool target_exists = (smb2_stat(ctx_, smb_path.c_str(), &existing_st) == 0);
+  if (target_exists && !overwrite) {
+    return Error::make(ErrorCode::AlreadyExists, "Remote file already exists",
+                       false, label_, "upload_from_file");
+  }
+
+  // APPROVED EXCEPTION: scoped .cb_tmp temp file write + size verify + rename
+  // strictly for CrateBridge's own .cb_tmp temp files (and cleanup of failed
+  // .cb_tmp files only). Never deletes or renames non-.cb_tmp remote files.
+  auto is_cb_tmp = [](const std::string& p) {
+    static constexpr const char* kSuffix = ".cb_tmp";
+    static constexpr std::size_t kLen = 7;
+    return p.size() >= kLen && p.compare(p.size() - kLen, kLen, kSuffix) == 0;
+  };
+  auto cleanup_cb_tmp = [&](const std::string& tmp_p) {
+    if (is_cb_tmp(tmp_p)) {
+      smb2_unlink(ctx_, tmp_p.c_str());
+    }
+  };
+  auto stream_to_handle = [&](smb2fh* fh, std::ifstream& stream) -> Error {
+    std::vector<std::uint8_t> buf(65536);
+    std::uint64_t offset = 0;
+    stream.clear();
+    stream.seekg(0, std::ios::beg);
+    while (stream) {
+      stream.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+      std::streamsize got = stream.gcount();
+      if (got <= 0) break;
+      std::size_t sent = 0;
+      while (sent < static_cast<std::size_t>(got)) {
+        int n = smb2_pwrite(ctx_, fh, buf.data() + sent,
+                            static_cast<std::uint32_t>(got - sent),
+                            offset + sent);
+        if (n <= 0) {
+          std::string err = format_errno_message(n, smb2_get_error(ctx_));
+          return Error::make(ErrorCode::IoError, "SMB pwrite failed: " + err,
+                             true, label_, "upload_from_file");
+        }
+        sent += static_cast<std::size_t>(n);
+      }
+      offset += static_cast<std::uint64_t>(got);
+    }
+    struct smb2_stat_64 st{};
+    if (smb2_fstat(ctx_, fh, &st) == 0 && st.smb2_size != expected_size) {
+      return Error::make(ErrorCode::IoError, "SMB upload size mismatch",
+                         true, label_, "upload_from_file");
+    }
+    return Error::success();
+  };
+
+  auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  std::string tmp_smb_path = smb_path + "." + std::to_string(stamp) + ".cb_tmp";
+  smb2fh* tmp_fh = smb2_open(ctx_, tmp_smb_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC);
+  if (!tmp_fh) {
     std::string err = format_errno_message(0, smb2_get_error(ctx_));
     return map_smb_open_error(err, overwrite, label_, "upload_from_file");
   }
 
-  std::vector<std::uint8_t> buf(65536);
-  std::uint64_t offset = 0;
-  while (ifs) {
-    ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
-    std::streamsize got = ifs.gcount();
-    if (got <= 0) break;
-    std::size_t sent = 0;
-    while (sent < static_cast<std::size_t>(got)) {
-      int n = smb2_pwrite(ctx_, fh, buf.data() + sent,
-                          static_cast<std::uint32_t>(got - sent),
-                          offset + sent);
-      if (n <= 0) {
-        std::string err = format_errno_message(n, smb2_get_error(ctx_));
-        smb2_close(ctx_, fh);
-        return Error::make(ErrorCode::IoError, "SMB pwrite failed: " + err, true, label_, "upload_from_file");
-      }
-      sent += static_cast<std::size_t>(n);
-    }
-    offset += static_cast<std::uint64_t>(got);
+  Error werr = stream_to_handle(tmp_fh, ifs);
+  smb2_close(ctx_, tmp_fh);
+  if (!werr.ok()) {
+    cleanup_cb_tmp(tmp_smb_path);
+    return werr;
   }
-  smb2_close(ctx_, fh);
-  return Error::success();
+
+  int ren_rc = is_cb_tmp(tmp_smb_path)
+                   ? smb2_rename(ctx_, tmp_smb_path.c_str(), smb_path.c_str())
+                   : -EINVAL;
+  if (ren_rc == 0) {
+    return Error::success();
+  }
+
+  std::string ren_err = format_errno_message(ren_rc, smb2_get_error(ctx_));
+  std::string ren_upper = ren_err;
+  std::transform(ren_upper.begin(), ren_upper.end(), ren_upper.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+  bool collision = (ren_rc == -EEXIST) ||
+                   (ren_upper.find("EXISTS") != std::string::npos) ||
+                   (ren_upper.find("COLLISION") != std::string::npos);
+  if (overwrite && target_exists && collision) {
+    // libsmb2's smb2_rename sets replace_if_exist=0; after .cb_tmp succeeded and
+    // verified size, stream directly into the existing target without deleting it.
+    smb2fh* dst_fh = smb2_open(ctx_, smb_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC);
+    if (!dst_fh) {
+      cleanup_cb_tmp(tmp_smb_path);
+      std::string err = format_errno_message(0, smb2_get_error(ctx_));
+      return map_smb_open_error(err, overwrite, label_, "upload_from_file");
+    }
+    Error ow_err = stream_to_handle(dst_fh, ifs);
+    smb2_close(ctx_, dst_fh);
+    cleanup_cb_tmp(tmp_smb_path);
+    return ow_err;
+  }
+
+  cleanup_cb_tmp(tmp_smb_path);
+  return Error::make(ErrorCode::IoError, "SMB finalize rename failed: " + ren_err,
+                     true, label_, "upload_from_file");
 }
 
 Error SmbSource::create_directory(const Node& parent_dir, const std::string& dir_name) {

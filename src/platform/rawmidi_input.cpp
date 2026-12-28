@@ -302,7 +302,15 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
     } else if (msg_type == 0x90u && d1 == 111u && d2 == 127u) {
       events.push_back(ControlMap::map(HardwareControlId::DataEncoderPush, 1, shift_held_));
     } else if (msg_type == 0xB0u && d1 >= 16u && d1 <= 19u) {
-      int delta = (d2 >= 64u) ? (static_cast<int>(d2) - 128) : static_cast<int>(d2);
+      {
+        std::ostringstream ss;
+        ss << "[" << ps.device_id << "] CC" << static_cast<int>(d1)
+           << " d2=" << static_cast<int>(d2) << " (0x" << hex_byte(d2) << ")";
+        Logger::instance().log(LogLevel::Debug, "rawmidi", ss.str());
+      }
+      int raw_delta = (d2 >= 64u) ? (static_cast<int>(d2) - 128) : static_cast<int>(d2);
+      // Conservative clamp on Q-Link 1 (Seek) until raw hardware bytes confirm abs vs rel.
+      int delta = (d1 == 16u) ? std::clamp(raw_delta, -2, 2) : raw_delta;
       HardwareControlId cid = static_cast<HardwareControlId>(
           static_cast<int>(HardwareControlId::QLink1) + static_cast<int>(d1 - 16u));
       events.push_back(ControlMap::map(cid, delta, shift_held_));

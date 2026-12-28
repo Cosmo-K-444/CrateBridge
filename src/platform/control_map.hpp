@@ -16,10 +16,10 @@ enum class ControlAction {
   PlayStopAudition,   // Play / Stop button
   ToggleWarp,         // SHIFT + Play/Stop
   TriggerPad,         // Pads 1-16 (audition first 16 visible files, or Kit Builder pads)
-  AdjustPreviewVol,   // Q-Link 1
-  AdjustSeekOffset,   // Q-Link 2
-  AdjustTargetBpm,    // Q-Link 3
-  AdjustPitchSemi,    // Q-Link 4
+  AdjustSeekOffset,   // Q-Link 1
+  AdjustTargetBpm,    // Q-Link 2
+  AdjustPitchSemi,    // Q-Link 3
+  AdjustPreviewVol,   // Q-Link 4
 };
 
 enum class HardwareControlId {

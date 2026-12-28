@@ -20,8 +20,6 @@
 #include "core/source_registry.hpp"
 #include "kit-builder/kit_builder.hpp"
 #include "local/local_source.hpp"
-#include "mpc-files/dependency_resolver.hpp"
-#include "mpc-files/mpc_inspector.hpp"
 #include "platform/drm_evdev.hpp"
 #include "platform/rawmidi_input.hpp"
 #include "platform/screenshot.hpp"
@@ -32,7 +30,6 @@
 #include "preview/bpm_key_analyzer.hpp"
 #include "preview/preview_cache.hpp"
 #include "preview/preview_player.hpp"
-#include "preview/xpj_target_reader.hpp"
 #include "transfer/transfer_queue.hpp"
 #include "vfs/vfs_protocol.hpp"
 
@@ -158,11 +155,6 @@ bool is_audio_node(const Node& n) {
          ext == ".flac" || ext == ".mp3" || ext == ".ogg";
 }
 
-bool is_mpc_node(const Node& n) {
-  if (n.kind != NodeKind::File) return false;
-  return detect_mpc_file_kind(n.name) != MpcFileKind::Unknown;
-}
-
 std::string choose_local_export_dir() {
   auto drives = LocalSource::discover_drives();
   for (const auto& d : drives) {
@@ -198,7 +190,6 @@ constexpr std::uint32_t kColDangerHi = 0xA91F1F;
 constexpr std::uint32_t kColBtn = 0x181818;
 constexpr int kPoolRows = 16;
 constexpr int kRowHCompact = 48;
-constexpr int kRowHMpc = 84;
 constexpr int kRowHAudio = 94;
 constexpr int kRowGap = 6;
 constexpr int kWaveStripH = 34;
@@ -436,7 +427,7 @@ std::string ta_text(void* ptr) {
 }  // namespace
 
 AppUi::AppUi(AppState& state, AppServices services)
-    : state_(state), svc_(services) {}
+    : state_(state), svc_(services), browse_spots_(state.settings.browse_spots) {}
 
 AppUi::~AppUi() { shutdown(); }
 
@@ -904,6 +895,8 @@ void AppUi::record_conn_history(const std::string& line) {
 bool AppUi::initialize(std::uint32_t width, std::uint32_t height) {
   if (initialized_) return true;
   exit_requested_ = false;
+  exit_after_copies_ = false;
+  browse_spots_ = state_.settings.browse_spots;
   web_bind_lan_ = state_.settings.web_allow_lan;
   if (svc_.player) {
     svc_.player->set_volume(preview_volume_);
@@ -1173,6 +1166,10 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     self->rebuild_file_list();
   }, this);
   browse_view_btn_label_ = lv_obj_get_child(view_btn, 0);
+  lv_obj_t* ql_btn = make_btn(brow_bar, "Q-Links", 104, 46, kColBtn, [](lv_event_t* e) {
+    static_cast<AppUi*>(lv_event_get_user_data(e))->toggle_qlink_overlay();
+  }, this);
+  qlink_btn_ = ql_btn;
 
   // Clickable breadcrumb bar
   lv_obj_t* bc_bar = lv_obj_create(pb);
@@ -1772,12 +1769,42 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   vol_focus_obj_ = vol_arc;
   update_encoder_focus_styles();
 
-  // Toast / error / low-confidence line (cleanly beside knobs, zero overlap).
+  // Fixed-geometry right-half status / copy progress / toast area (W - 720 = 560 px, zero height growth).
   lv_obj_t* warp_bot_lbl = make_lbl(bot, warp_indicator_.c_str(), kColWarn);
-  lv_obj_set_size(warp_bot_lbl, W - 720, 44);
-  lv_label_set_long_mode(warp_bot_lbl, LV_LABEL_LONG_MODE_WRAP);
-  lv_obj_align(warp_bot_lbl, LV_ALIGN_RIGHT_MID, -4, 0);
+  lv_obj_set_size(warp_bot_lbl, 548, 20);
+  lv_label_set_long_mode(warp_bot_lbl, LV_LABEL_LONG_MODE_DOTS);
+  lv_obj_set_style_text_align(warp_bot_lbl, LV_TEXT_ALIGN_LEFT, 0);
+  lv_obj_align(warp_bot_lbl, LV_ALIGN_RIGHT_MID, -4, -22);
   warp_label_ = warp_bot_lbl;
+
+  lv_obj_t* st_lbl = make_lbl(bot, status_text_.c_str(), kColText);
+  lv_obj_set_size(st_lbl, 456, 20);
+  lv_label_set_long_mode(st_lbl, LV_LABEL_LONG_MODE_DOTS);
+  lv_obj_set_style_text_font(st_lbl, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_align(st_lbl, LV_TEXT_ALIGN_LEFT, 0);
+  lv_obj_align(st_lbl, LV_ALIGN_RIGHT_MID, -96, 4);
+  status_label_ = st_lbl;
+
+  lv_obj_t* cq_lbl = make_lbl(bot, "", kColMuted);
+  lv_obj_set_size(cq_lbl, 84, 20);
+  lv_obj_set_style_text_font(cq_lbl, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_align(cq_lbl, LV_TEXT_ALIGN_RIGHT, 0);
+  lv_obj_align(cq_lbl, LV_ALIGN_RIGHT_MID, -4, 4);
+  copy_queue_label_ = cq_lbl;
+
+  lv_obj_t* cpb = lv_bar_create(bot);
+  lv_obj_set_size(cpb, 548, 6);
+  lv_bar_set_range(cpb, 0, 100);
+  lv_bar_set_value(cpb, 0, LV_ANIM_OFF);
+  lv_obj_set_style_bg_color(cpb, lv_color_hex(kColBorder), LV_PART_MAIN);
+  lv_obj_set_style_bg_opa(cpb, LV_OPA_COVER, LV_PART_MAIN);
+  lv_obj_set_style_radius(cpb, 3, LV_PART_MAIN);
+  lv_obj_set_style_bg_color(cpb, lv_color_hex(kColAccent), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_opa(cpb, LV_OPA_COVER, LV_PART_INDICATOR);
+  lv_obj_set_style_radius(cpb, 3, LV_PART_INDICATOR);
+  lv_obj_align(cpb, LV_ALIGN_RIGHT_MID, -4, 24);
+  lv_obj_set_hidden(cpb, true);
+  copy_progress_bar_ = cpb;
 
   // ---------------- MANUAL NUMERIC BPM ENTRY MODAL ----------------
   lv_obj_t* bmod = lv_obj_create(scr);
@@ -1917,34 +1944,167 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   }, this);
   lv_obj_align_to(movw_btn, mod, LV_ALIGN_BOTTOM_RIGHT, -16, -12);
 
-  // ---------------- MPC FILE DETAILS MODAL ----------------
-  lv_obj_t* imod = lv_obj_create(scr);
-  lv_obj_set_size(imod, 540, 320);
-  lv_obj_center(imod);
-  lv_obj_set_style_bg_color(imod, lv_color_hex(kColCard), 0);
-  lv_obj_set_style_border_width(imod, 2, 0);
-  lv_obj_set_style_border_color(imod, lv_color_hex(kColAccent), 0);
-  lv_obj_set_style_radius(imod, 5, 0);
-  lv_obj_set_style_pad_all(imod, 16, 0);
-  lv_obj_set_scrollable(imod, false);
-  lv_obj_set_hidden(imod, true);
-  modal_inspect_ = imod;
+  // ---------------- EXIT COPY GUARD MODAL ----------------
+  lv_obj_t* emod = lv_obj_create(scr);
+  lv_obj_set_size(emod, 520, 184);
+  lv_obj_center(emod);
+  lv_obj_set_style_bg_color(emod, lv_color_hex(kColCard), 0);
+  lv_obj_set_style_border_width(emod, 2, 0);
+  lv_obj_set_style_border_color(emod, lv_color_hex(kColAccent), 0);
+  lv_obj_set_style_radius(emod, 5, 0);
+  lv_obj_set_style_pad_all(emod, 14, 0);
+  lv_obj_set_scrollable(emod, false);
+  lv_obj_set_hidden(emod, true);
+  modal_exit_copy_guard_ = emod;
 
-  lv_obj_t* ihdr = make_lbl(imod, "File Details", kColText);
-  lv_obj_set_style_text_font(ihdr, &lv_font_montserrat_20, 0);
-  lv_obj_align(ihdr, LV_ALIGN_TOP_LEFT, 0, 0);
+  lv_obj_t* ehdr = make_lbl(emod, "Copies in progress", kColText);
+  lv_obj_set_style_text_font(ehdr, &lv_font_montserrat_20, 0);
+  lv_obj_align(ehdr, LV_ALIGN_TOP_LEFT, 0, 0);
 
-  lv_obj_t* ilbl = make_lbl(imod, "", kColText);
-  lv_obj_set_style_text_font(ilbl, &lv_font_montserrat_16, 0);
-  lv_obj_set_width(ilbl, 504);
-  lv_label_set_long_mode(ilbl, LV_LABEL_LONG_MODE_WRAP);
-  lv_obj_align(ilbl, LV_ALIGN_TOP_LEFT, 0, 38);
-  modal_inspect_label_ = ilbl;
+  lv_obj_t* elbl = make_lbl(emod, "", kColMuted);
+  lv_obj_set_width(elbl, 488);
+  lv_label_set_long_mode(elbl, LV_LABEL_LONG_MODE_WRAP);
+  lv_obj_align(elbl, LV_ALIGN_TOP_LEFT, 0, 34);
+  modal_exit_copy_guard_label_ = elbl;
 
-  lv_obj_t* iclose = make_btn(imod, "Close", 120, 44, kColPanel, [](lv_event_t* e) {
-    static_cast<AppUi*>(lv_event_get_user_data(e))->hide_inspect_details_modal();
+  lv_obj_t* e_keep = make_btn(emod, "Keep browsing", 150, 44, kColPanel, [](lv_event_t* e) {
+    static_cast<AppUi*>(lv_event_get_user_data(e))->hide_exit_copy_guard_modal();
   }, this);
-  lv_obj_align(iclose, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+  lv_obj_align(e_keep, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+
+  lv_obj_t* e_cancel = make_btn(emod, "Cancel & exit", 150, 44, kColDanger, [](lv_event_t* e) {
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    self->copy_cancel_requested_.store(true);
+    self->copy_queue_.clear();
+    self->exit_after_copies_ = true;
+    self->hide_exit_copy_guard_modal();
+    if (!self->copy_active_) {
+      self->force_exit();
+    } else {
+      self->set_status_text("Cancelling copy...");
+    }
+  }, this);
+  lv_obj_align(e_cancel, LV_ALIGN_BOTTOM_MID, 0, 0);
+
+  lv_obj_t* e_wait = make_btn(emod, "Wait & exit", 150, 44, kColAccent, [](lv_event_t* e) {
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    self->exit_after_copies_ = true;
+    self->hide_exit_copy_guard_modal();
+    self->set_status_text("Waiting for copies to finish...");
+  }, this);
+  lv_obj_align(e_wait, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+
+  // ---------------- STOCK-STYLE RIGHT-SIDE Q-LINK OVERLAY (168 x H) ----------------
+  lv_obj_t* ql_bd = lv_obj_create(scr);
+  lv_obj_set_size(ql_bd, W, H);
+  lv_obj_align(ql_bd, LV_ALIGN_TOP_LEFT, 0, 0);
+  lv_obj_set_style_bg_opa(ql_bd, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(ql_bd, 0, 0);
+  lv_obj_set_style_pad_all(ql_bd, 0, 0);
+  lv_obj_set_scrollable(ql_bd, false);
+  lv_obj_set_hidden(ql_bd, true);
+  lv_obj_add_event_cb(ql_bd, [](lv_event_t* e) {
+    static_cast<AppUi*>(lv_event_get_user_data(e))->set_qlink_overlay_visible(false);
+  }, LV_EVENT_CLICKED, this);
+  qlink_backdrop_ = ql_bd;
+
+  lv_obj_t* ql_ov = lv_obj_create(scr);
+  lv_obj_set_size(ql_ov, 168, H);
+  lv_obj_align(ql_ov, LV_ALIGN_RIGHT_MID, 0, 0);
+  lv_obj_set_style_bg_color(ql_ov, lv_color_hex(kColPanel), 0);
+  lv_obj_set_style_bg_opa(ql_ov, LV_OPA_90, 0);
+  lv_obj_set_style_border_width(ql_ov, 1, 0);
+  lv_obj_set_style_border_side(ql_ov, LV_BORDER_SIDE_LEFT, 0);
+  lv_obj_set_style_border_color(ql_ov, lv_color_hex(kColBorder), 0);
+  lv_obj_set_style_radius(ql_ov, 0, 0);
+  lv_obj_set_style_pad_ver(ql_ov, 24, 0);
+  lv_obj_set_style_pad_hor(ql_ov, 12, 0);
+  lv_obj_set_flex_flow(ql_ov, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(ql_ov, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_scrollable(ql_ov, false);
+  lv_obj_set_hidden(ql_ov, true);
+  qlink_overlay_ = ql_ov;
+
+  auto make_qlink_dial = [&](const char* title, int min_v, int max_v, int init_v,
+                             lv_event_cb_t cb, void** out_arc, void** out_val) {
+    lv_obj_t* slot = lv_obj_create(ql_ov);
+    lv_obj_set_size(slot, 140, 152);
+    lv_obj_set_style_bg_opa(slot, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(slot, 0, 0);
+    lv_obj_set_style_pad_all(slot, 0, 0);
+    lv_obj_set_scrollable(slot, false);
+
+    lv_obj_t* tl = make_lbl(slot, title, kColMuted);
+    lv_obj_set_style_text_font(tl, &lv_font_montserrat_14, 0);
+    lv_obj_set_width(tl, 140);
+    lv_obj_set_style_text_align(tl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(tl, LV_ALIGN_TOP_MID, 0, 2);
+
+    lv_obj_t* arc = lv_arc_create(slot);
+    lv_obj_set_size(arc, 100, 100);
+    lv_arc_set_bg_angles(arc, 135, 45);
+    lv_arc_set_range(arc, min_v, max_v);
+    lv_arc_set_value(arc, init_v);
+    lv_obj_set_style_arc_width(arc, 8, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(arc, lv_color_hex(kColBorder), LV_PART_MAIN);
+    lv_obj_set_style_arc_rounded(arc, true, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(arc, 8, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(arc, lv_color_hex(kColAccent), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(arc, true, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(arc, LV_OPA_TRANSP, LV_PART_KNOB);
+    lv_obj_set_style_border_width(arc, 0, LV_PART_KNOB);
+    lv_obj_set_style_pad_all(arc, 0, LV_PART_KNOB);
+    lv_obj_set_ext_click_area(arc, 8);
+    lv_obj_align(arc, LV_ALIGN_TOP_MID, 0, 26);
+    lv_obj_add_event_cb(arc, cb, LV_EVENT_VALUE_CHANGED, this);
+
+    lv_obj_t* vl = make_lbl(arc, "", kColText);
+    lv_obj_set_style_text_font(vl, &lv_font_montserrat_18, 0);
+    lv_obj_center(vl);
+
+    *out_arc = arc;
+    *out_val = vl;
+  };
+
+  make_qlink_dial("SEEK", 0, 100, 0, [](lv_event_t* e) {
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    float r = static_cast<float>(lv_arc_get_value(a)) / 100.0f;
+    self->seek_ratio_ = std::clamp(r, 0.0f, 1.0f);
+    self->last_stopped_ratio_ = static_cast<double>(self->seek_ratio_);
+    if (self->svc_.player && self->svc_.player->metadata().duration_sec > 0.0) {
+      self->svc_.player->seek(static_cast<double>(self->seek_ratio_) *
+                              self->svc_.player->metadata().duration_sec);
+      self->invalidate_waveform_for_node(self->loaded_waveform_node_id_);
+    }
+    self->update_qlink_overlay();
+  }, &qlink_seek_arc_, &qlink_seek_val_);
+
+  make_qlink_dial("BPM", 40, 220, static_cast<int>(state_.settings.warp.target_bpm + 0.5),
+                  [](lv_event_t* e) {
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    if (!self->state_.settings.warp.bpm_warp_enabled) return;
+    self->state_.settings.warp.target_bpm = static_cast<double>(lv_arc_get_value(a));
+    self->on_live_warp_param_changed(false);
+  }, &qlink_bpm_arc_, &qlink_bpm_val_);
+
+  make_qlink_dial("PITCH", -12, 12, pitch_override_semitones_, [](lv_event_t* e) {
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    if (!self->state_.settings.warp.bpm_warp_enabled) return;
+    self->pitch_override_semitones_ = static_cast<int>(lv_arc_get_value(a));
+    self->on_live_warp_param_changed(true);
+  }, &qlink_pitch_arc_, &qlink_pitch_val_);
+
+  make_qlink_dial("VOL", 0, 100, static_cast<int>(kDefaultPreviewVolume * 100.0f),
+                  [](lv_event_t* e) {
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    self->preview_volume_ = static_cast<float>(lv_arc_get_value(a)) / 100.0f;
+    if (self->svc_.player) self->svc_.player->set_volume(self->preview_volume_);
+    self->update_transport_labels();
+  }, &qlink_vol_arc_, &qlink_vol_val_);
 
   // ---------------- TOUCH ON-SCREEN KEYBOARD (360 px + IP toolbar) ----------------
   lv_obj_t* kbt = lv_obj_create(scr);
@@ -2148,7 +2308,8 @@ void AppUi::save_current_browse_spot() {
     spot.scroll_y = std::max(0, static_cast<int>(lv_obj_get_scroll_y(static_cast<lv_obj_t*>(file_list_))));
   }
 #endif
-  browse_spots_[key] = std::move(spot);
+  browse_spots_[key] = spot;
+  state_.settings.browse_spots[key] = spot;
 }
 
 bool AppUi::is_entry_favorited(const Node& n) const {
@@ -2228,15 +2389,13 @@ void AppUi::rebuild_favorites_entries() {
     entries_.push_back(std::move(n));
   }
   selected_index_ = -1;
-  inspected_node_id_.clear();
-  inspect_summary_line_.clear();
-  inspect_full_text_.clear();
   rebuild_file_list();
   update_back_button_state();
 }
 
 void AppUi::select_favorites_view() {
   save_current_browse_spot();
+  persist_settings();
   nav_generation_.fetch_add(1);
   stop_audio_playback();
   preview_loading_ = false;
@@ -2544,21 +2703,82 @@ void AppUi::hide_copy_overwrite_modal() {
 #endif
 }
 
-void AppUi::show_inspect_details_modal() {
+void AppUi::request_exit() {
+  if (has_active_or_queued_copies()) {
+    show_exit_copy_guard_modal();
+    return;
+  }
+  force_exit();
+}
+
+void AppUi::show_exit_copy_guard_modal() {
 #if CRATEBRIDGE_HAVE_LVGL
-  if (!modal_inspect_ || !modal_inspect_label_) return;
-  lv_label_set_text(static_cast<lv_obj_t*>(modal_inspect_label_),
-                    inspect_full_text_.empty() ? "No inspection details yet."
-                                               : inspect_full_text_.c_str());
-  lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_inspect_), false);
-  lv_obj_move_foreground(static_cast<lv_obj_t*>(modal_inspect_));
+  if (!modal_exit_copy_guard_) return;
+  if (modal_exit_copy_guard_label_) {
+    int remaining = (copy_active_ ? 1 : 0) + static_cast<int>(copy_queue_.size());
+    std::string msg = std::to_string(remaining) +
+                      (remaining == 1 ? " copy is still active." : " copies are still active or queued.");
+    if (!copy_active_name_.empty()) {
+      msg += "\nActive: " + copy_active_name_;
+    }
+    lv_label_set_text(static_cast<lv_obj_t*>(modal_exit_copy_guard_label_), msg.c_str());
+  }
+  lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_exit_copy_guard_), false);
+  lv_obj_move_foreground(static_cast<lv_obj_t*>(modal_exit_copy_guard_));
 #endif
 }
 
-void AppUi::hide_inspect_details_modal() {
+void AppUi::hide_exit_copy_guard_modal() {
 #if CRATEBRIDGE_HAVE_LVGL
-  if (modal_inspect_) {
-    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_inspect_), true);
+  if (modal_exit_copy_guard_) {
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_exit_copy_guard_), true);
+  }
+#endif
+}
+
+void AppUi::set_qlink_overlay_visible(bool visible) {
+  qlink_overlay_visible_ = visible;
+#if CRATEBRIDGE_HAVE_LVGL
+  if (qlink_backdrop_) {
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(qlink_backdrop_), !visible);
+    if (visible) lv_obj_move_foreground(static_cast<lv_obj_t*>(qlink_backdrop_));
+  }
+  if (qlink_overlay_) {
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(qlink_overlay_), !visible);
+    if (visible) lv_obj_move_foreground(static_cast<lv_obj_t*>(qlink_overlay_));
+  }
+  if (qlink_btn_) {
+    lv_obj_set_style_border_color(static_cast<lv_obj_t*>(qlink_btn_),
+                                  lv_color_hex(visible ? kColAccent : kColBorder), 0);
+  }
+#endif
+  if (visible) update_qlink_overlay();
+}
+
+void AppUi::toggle_qlink_overlay() {
+  set_qlink_overlay_visible(!qlink_overlay_visible_);
+}
+
+void AppUi::update_copy_status_ui() {
+#if CRATEBRIDGE_HAVE_LVGL
+  const bool show_bar = copy_active_ || !copy_queue_.empty();
+  if (copy_progress_bar_) {
+    lv_obj_t* bar = static_cast<lv_obj_t*>(copy_progress_bar_);
+    lv_obj_set_hidden(bar, !show_bar);
+    if (show_bar) {
+      int pct = static_cast<int>(std::clamp(copy_active_ratio_, 0.0f, 1.0f) * 100.0f + 0.5f);
+      lv_bar_set_value(bar, pct, LV_ANIM_OFF);
+    }
+  }
+  if (copy_queue_label_) {
+    lv_obj_t* ql = static_cast<lv_obj_t*>(copy_queue_label_);
+    if (show_bar && copy_total_ > 0) {
+      int current_idx = std::min(copy_total_, copy_done_ + copy_failed_ + 1);
+      std::string txt = std::to_string(current_idx) + " of " + std::to_string(copy_total_);
+      lv_label_set_text(ql, txt.c_str());
+    } else {
+      lv_label_set_text(ql, "");
+    }
   }
 #endif
 }
@@ -2812,6 +3032,62 @@ void AppUi::update_transport_labels() {
                       active ? "Stop" : "Play");
   }
 #endif
+  update_qlink_overlay();
+}
+
+void AppUi::update_qlink_overlay() {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (!qlink_overlay_) return;
+  const bool warp_on = state_.settings.warp.bpm_warp_enabled;
+  float live_seek = seek_ratio_;
+  if (svc_.player && svc_.player->is_playing() && svc_.player->metadata().duration_sec > 0.0) {
+    live_seek = static_cast<float>(std::clamp(svc_.player->position_ratio(), 0.0, 1.0));
+  }
+  if (qlink_seek_arc_) {
+    lv_arc_set_value(static_cast<lv_obj_t*>(qlink_seek_arc_),
+                     static_cast<std::int32_t>(live_seek * 100.0f + 0.5f));
+  }
+  if (qlink_seek_val_) {
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%d%%", static_cast<int>(live_seek * 100.0f + 0.5f));
+    lv_label_set_text(static_cast<lv_obj_t*>(qlink_seek_val_), buf);
+  }
+  if (qlink_bpm_arc_) {
+    lv_obj_t* a = static_cast<lv_obj_t*>(qlink_bpm_arc_);
+    lv_arc_set_value(a, static_cast<std::int32_t>(
+                            std::clamp(state_.settings.warp.target_bpm, 40.0, 220.0) + 0.5));
+    lv_obj_set_disabled(a, !warp_on);
+    lv_obj_set_style_opa(a, warp_on ? LV_OPA_COVER : LV_OPA_40, 0);
+  }
+  if (qlink_bpm_val_) {
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%.0f", state_.settings.warp.target_bpm);
+    lv_label_set_text(static_cast<lv_obj_t*>(qlink_bpm_val_), buf);
+    lv_obj_set_style_opa(static_cast<lv_obj_t*>(qlink_bpm_val_), warp_on ? LV_OPA_COVER : LV_OPA_40, 0);
+  }
+  if (qlink_pitch_arc_) {
+    lv_obj_t* a = static_cast<lv_obj_t*>(qlink_pitch_arc_);
+    lv_arc_set_value(a, static_cast<std::int32_t>(std::clamp(pitch_override_semitones_, -12, 12)));
+    lv_obj_set_disabled(a, !warp_on);
+    lv_obj_set_style_opa(a, warp_on ? LV_OPA_COVER : LV_OPA_40, 0);
+  }
+  if (qlink_pitch_val_) {
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%+d st", pitch_override_semitones_);
+    lv_label_set_text(static_cast<lv_obj_t*>(qlink_pitch_val_), buf);
+    lv_obj_set_style_opa(static_cast<lv_obj_t*>(qlink_pitch_val_), warp_on ? LV_OPA_COVER : LV_OPA_40, 0);
+  }
+  if (qlink_vol_arc_) {
+    lv_arc_set_value(static_cast<lv_obj_t*>(qlink_vol_arc_),
+                     static_cast<std::int32_t>(std::clamp(preview_volume_, 0.0f, 1.0f) * 100.0f + 0.5f));
+  }
+  if (qlink_vol_val_) {
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%d%%",
+                  static_cast<int>(std::clamp(preview_volume_, 0.0f, 1.0f) * 100.0f + 0.5f));
+    lv_label_set_text(static_cast<lv_obj_t*>(qlink_vol_val_), buf);
+  }
+#endif
 }
 
 void AppUi::open_bpm_dialog() {
@@ -2845,17 +3121,6 @@ void AppUi::apply_bpm_dialog() {
   }
 #endif
   close_bpm_dialog();
-}
-
-std::string AppUi::format_selected_inspect_line() const {
-  if (selected_index_ < 0 || static_cast<std::size_t>(selected_index_) >= entries_.size()) {
-    return {};
-  }
-  const Node& n = entries_[static_cast<std::size_t>(selected_index_)];
-  if (inspected_node_id_ == n.id && !inspect_summary_line_.empty()) {
-    return inspect_summary_line_;
-  }
-  return {};
 }
 
 void AppUi::init_virtual_row_pool() {
@@ -2920,11 +3185,6 @@ void AppUi::init_virtual_row_pool() {
         } else if (dbl) {
           self->select_and_autoplay_row(idx, true, true);
         }
-      } else if (is_mpc_node(n)) {
-        self->selected_index_ = idx;
-        self->compute_row_layout();
-        self->update_virtual_rows();
-        self->trigger_inspect_selected();
       } else {
         self->selected_index_ = idx;
         self->compute_row_layout();
@@ -2980,19 +3240,6 @@ void AppUi::init_virtual_row_pool() {
       int idx = self->row_pool_[static_cast<std::size_t>(si)].bound_index;
       if (idx >= 0) self->toggle_favorite_for_entry(idx);
     }, LV_EVENT_CLICKED, this);
-
-    lv_obj_t* sl = make_lbl(btn, "", kColAccent);
-    lv_obj_set_style_text_font(sl, &lv_font_montserrat_14, 0);
-    lv_obj_set_size(sl, 800, 20);
-    lv_label_set_long_mode(sl, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_align(sl, LV_ALIGN_BOTTOM_LEFT, 34, -8);
-    lv_obj_set_hidden(sl, true);
-
-    lv_obj_t* det = make_btn(btn, "Details", 96, 30, kColCard, [](lv_event_t* e) {
-      static_cast<AppUi*>(lv_event_get_user_data(e))->show_inspect_details_modal();
-    }, this);
-    lv_obj_align(det, LV_ALIGN_BOTTOM_RIGHT, 0, -4);
-    lv_obj_set_hidden(det, true);
 
     // Custom LV_EVENT_DRAW_MAIN waveform strip (zero child objects, zero lv_canvas RAM).
     lv_obj_t* wf = lv_obj_create(btn);
@@ -3175,8 +3422,6 @@ void AppUi::init_virtual_row_pool() {
     s.name = nl;
     s.meta = ml;
     s.star_btn = star_b;
-    s.sub_lbl = sl;
-    s.details_btn = det;
     s.wave_strip = wf;
     row_pool_.push_back(std::move(s));
   }
@@ -3191,14 +3436,7 @@ void AppUi::compute_row_layout() {
   int y = 0;
   for (std::size_t i = 0; i < entries_.size(); ++i) {
     const Node& n = entries_[i];
-    int h = kRowHCompact;
-    if (!viewing_favorites_ && is_audio_node(n)) {
-      h = kRowHAudio;
-    } else if (!viewing_favorites_ && static_cast<int>(i) == selected_index_ &&
-               is_mpc_node(n) && inspected_node_id_ == n.id &&
-               !inspect_summary_line_.empty()) {
-      h = kRowHMpc;
-    }
+    int h = (!viewing_favorites_ && is_audio_node(n)) ? kRowHAudio : kRowHCompact;
     row_offsets_.push_back(y);
     row_heights_.push_back(h);
     y += h + kRowGap;
@@ -3249,9 +3487,6 @@ void AppUi::update_virtual_rows() {
     const bool is_aud = !viewing_favorites_ && is_audio_node(n);
     const bool is_playing_here = is_playing_any && svc_.player &&
                                  svc_.player->loaded_node_id() == n.id;
-    const bool show_mpc_inline = (!viewing_favorites_ && is_sel && is_mpc_node(n) &&
-                                  inspected_node_id_ == n.id &&
-                                  !inspect_summary_line_.empty());
     const int rh = row_heights_[static_cast<std::size_t>(idx)];
     const int ry = row_offsets_[static_cast<std::size_t>(idx)];
 
@@ -3282,12 +3517,6 @@ void AppUi::update_virtual_rows() {
       }
     }
     lv_label_set_text(static_cast<lv_obj_t*>(slot.meta), meta.c_str());
-
-    lv_obj_set_hidden(static_cast<lv_obj_t*>(slot.sub_lbl), !show_mpc_inline);
-    lv_obj_set_hidden(static_cast<lv_obj_t*>(slot.details_btn), !show_mpc_inline);
-    if (show_mpc_inline) {
-      lv_label_set_text(static_cast<lv_obj_t*>(slot.sub_lbl), inspect_summary_line_.c_str());
-    }
 
     lv_obj_set_hidden(static_cast<lv_obj_t*>(slot.wave_strip), !is_aud);
     if (is_aud) {
@@ -3409,14 +3638,6 @@ void AppUi::trigger_encoder_click() {
   const Node& n = entries_[static_cast<std::size_t>(selected_index_)];
   if (!is_audio_node(n)) {
     open_selected();
-    return;
-  }
-  const bool is_dbl = (ui_clock_ms_ - last_enc_click_ms_) < 450u;
-  last_enc_click_ms_ = ui_clock_ms_;
-  if (is_dbl) {
-    // Double-click restarts from 0.0 s.
-    last_stopped_ratio_ = 0.0;
-    select_and_autoplay_row(selected_index_, true, true);
     return;
   }
   // Single-click toggles Stop / Resume from stopped playhead position.
@@ -3586,11 +3807,9 @@ void AppUi::rebuild_file_list() {
       self->selected_index_ = static_cast<int>(idx);
       self->set_encoder_focus(EncoderFocus::BrowseList);
       self->update_file_selection_visuals();
-      if (idx < self->entries_.size() && is_mpc_node(self->entries_[idx])) {
-        self->trigger_inspect_selected();
-      } else if (dbl && idx < self->entries_.size() &&
-                 (self->entries_[idx].kind == NodeKind::Directory ||
-                  self->entries_[idx].kind == NodeKind::Root)) {
+      if (dbl && idx < self->entries_.size() &&
+          (self->entries_[idx].kind == NodeKind::Directory ||
+           self->entries_[idx].kind == NodeKind::Root)) {
         self->open_selected();
       }
     }, LV_EVENT_CLICKED, this);
@@ -3755,6 +3974,7 @@ void AppUi::connect_profile_by_id(const std::string& profile_id) {
   auto existing = mounted_sources_.find(profile_id);
   if (existing != mounted_sources_.end() && existing->second) {
     save_current_browse_spot();
+    persist_settings();
     viewing_favorites_ = false;
     active_kind_ = it->kind;
     active_profile_id_ = it->id;
@@ -3818,6 +4038,7 @@ void AppUi::connect_profile_by_id(const std::string& profile_id) {
       }
       // Keep all previously connected mounts alive simultaneously.
       save_current_browse_spot();
+      persist_settings();
       viewing_favorites_ = false;
       mounted_sources_[p.id].reset(raw_src);
       state_.health.mark_profile_connected(p.id);
@@ -4011,11 +4232,11 @@ void AppUi::select_mount_profile(const std::string& profile_id) {
 
 void AppUi::select_source(SourceKind kind) {
   save_current_browse_spot();
+  persist_settings();
   viewing_favorites_ = false;
   active_kind_ = kind;
   set_screen(UiScreen::Browse);
   selected_index_ = -1;
-  inspect_text_.clear();
   current_dir_id_.clear();
   entries_.clear();
 
@@ -4053,6 +4274,7 @@ void AppUi::select_source(SourceKind kind) {
 void AppUi::open_local_drive(const std::string& mount_path, const std::string& label) {
   if (!viewing_favorites_ && !(active_kind_ == SourceKind::Local && local_root_path_ == mount_path)) {
     save_current_browse_spot();
+    persist_settings();
   }
   viewing_favorites_ = false;
   local_root_path_ = mount_path;
@@ -4113,9 +4335,6 @@ void AppUi::refresh_listing() {
       }
       entries_ = std::move(lr.value.entries);
       sort_browser_entries(entries_);
-      inspected_node_id_.clear();
-      inspect_summary_line_.clear();
-      inspect_full_text_.clear();
 
       int target_sel = -1;
       bool scroll_to_saved = false;
@@ -4193,8 +4412,6 @@ void AppUi::open_selected() {
     navigate_to_dir(n.id);
   } else if (is_audio_node(n)) {
     trigger_preview_play_stop();
-  } else if (is_mpc_node(n)) {
-    trigger_inspect_selected();
   }
 }
 
@@ -4324,24 +4541,23 @@ void AppUi::start_copy_to_destination(bool is_local, const std::string& dest_id,
       show_copy_overwrite_modal(n.name, dest_label);
       return;
     }
-    set_status_text("Copying " + n.name + "...");
-    std::string src_local_root = local_root_path_;
-    bool src_is_local = (active_kind_ == SourceKind::Local);
-    enqueue_worker_task([this, src, n, dest_id, dest_label, confirmed_overwrite,
-                         src_is_local, src_local_root]() {
-      Error err;
-      if (src_is_local && !src_local_root.empty()) {
-        fs::path src_full = fs::path(src_local_root) / n.id;
-        err = TransferQueue::copy_local_to_local(src_full.string(), dest_id, n.name,
-                                                 confirmed_overwrite);
-      } else {
-        err = TransferQueue::copy_to_local(*src, n, dest_id, n.name, confirmed_overwrite);
-      }
-      post_ui_update([this, err, n, dest_label]() {
-        set_status_text(err.ok() ? ("Copied " + n.name + " -> " + dest_label)
-                                 : ("Copy failed: " + err.message));
-      });
-    });
+    CopyJob job;
+    job.src = src;
+    job.node = n;
+    job.is_local_src = (active_kind_ == SourceKind::Local);
+    job.src_local_root = local_root_path_;
+    job.is_local_dest = true;
+    job.dest_id = dest_id;
+    job.dest_label = dest_label;
+    job.confirmed_overwrite = confirmed_overwrite;
+    copy_queue_.push_back(std::move(job));
+    ++copy_total_;
+    if (!copy_active_) {
+      copy_cancel_requested_.store(false);
+      pump_next_copy_job();
+    } else {
+      update_copy_status_ui();
+    }
     return;
   }
 
@@ -4353,7 +4569,6 @@ void AppUi::start_copy_to_destination(bool is_local, const std::string& dest_id,
   }
   RemoteSource* dst_src = it->second.get();
   std::string dst_subpath = clean_subpath(dest_subpath);
-  Node dst_dir{dst_subpath, dst_subpath, "", NodeKind::Directory};
   std::string dst_file_id = dst_subpath.empty() ? n.name : (dst_subpath + "/" + n.name);
 
   if (!confirmed_overwrite) {
@@ -4371,12 +4586,114 @@ void AppUi::start_copy_to_destination(bool is_local, const std::string& dest_id,
     return;
   }
 
-  set_status_text("Copying " + n.name + "...");
-  enqueue_worker_task([this, src, n, dst_src, dst_dir, dest_label]() {
-    Error err = TransferQueue::copy_to_remote(*src, n, *dst_src, dst_dir, n.name, true);
-    post_ui_update([this, err, n, dest_label]() {
-      set_status_text(err.ok() ? ("Copied " + n.name + " -> " + dest_label)
-                               : ("Copy failed: " + err.message));
+  CopyJob job;
+  job.src = src;
+  job.node = n;
+  job.is_local_src = (active_kind_ == SourceKind::Local);
+  job.src_local_root = local_root_path_;
+  job.is_local_dest = false;
+  job.dest_id = dest_id;
+  job.dest_label = dest_label;
+  job.dest_subpath = dst_subpath;
+  job.confirmed_overwrite = true;
+  copy_queue_.push_back(std::move(job));
+  ++copy_total_;
+  if (!copy_active_) {
+    copy_cancel_requested_.store(false);
+    pump_next_copy_job();
+  } else {
+    update_copy_status_ui();
+  }
+}
+
+void AppUi::pump_next_copy_job() {
+  if (copy_queue_.empty()) {
+    copy_active_ = false;
+    copy_active_name_.clear();
+    copy_active_ratio_ = 0.0f;
+    if (copy_failed_ == 0 && copy_done_ > 0) {
+      // Clear stale error/toast when copies finish cleanly.
+      show_warp_indicator("", false);
+    }
+    copy_total_ = 0;
+    copy_done_ = 0;
+    copy_failed_ = 0;
+    update_copy_status_ui();
+    if (exit_after_copies_) {
+      force_exit();
+    }
+    return;
+  }
+
+  CopyJob job = std::move(copy_queue_.front());
+  copy_queue_.pop_front();
+  copy_active_ = true;
+  copy_active_name_ = job.node.name;
+  copy_active_ratio_ = 0.0f;
+  last_copy_progress_ui_ms_ = 0;
+  set_status_text("Copying " + job.node.name + "...");
+  update_copy_status_ui();
+
+  RemoteSource* dst_src = nullptr;
+  if (!job.is_local_dest) {
+    auto it = mounted_sources_.find(job.dest_id);
+    if (it != mounted_sources_.end()) dst_src = it->second.get();
+  }
+
+  enqueue_worker_task([this, job, dst_src]() {
+    auto progress_cb = [this](const ProgressInfo& info) -> bool {
+      if (copy_cancel_requested_.load()) return false;
+      float ratio = (info.bytes_total > 0)
+                        ? std::clamp(static_cast<float>(info.bytes_done) /
+                                         static_cast<float>(info.bytes_total),
+                                     0.0f, 1.0f)
+                        : 0.0f;
+      post_ui_update([this, ratio]() {
+        copy_active_ratio_ = ratio;
+        if (ui_clock_ms_ - last_copy_progress_ui_ms_ >= 50u || ratio >= 1.0f) {
+          last_copy_progress_ui_ms_ = ui_clock_ms_;
+          update_copy_status_ui();
+        }
+      });
+      return true;
+    };
+
+    Error err;
+    if (copy_cancel_requested_.load()) {
+      err = Error::make(ErrorCode::Cancelled, "Copy cancelled");
+    } else if (job.is_local_dest) {
+      if (job.is_local_src && !job.src_local_root.empty()) {
+        fs::path src_full = fs::path(job.src_local_root) / job.node.id;
+        err = TransferQueue::copy_local_to_local(src_full.string(), job.dest_id,
+                                                 job.node.name, job.confirmed_overwrite,
+                                                 progress_cb);
+      } else {
+        err = TransferQueue::copy_to_local(*job.src, job.node, job.dest_id,
+                                           job.node.name, job.confirmed_overwrite,
+                                           progress_cb);
+      }
+    } else if (!dst_src) {
+      err = Error::make(ErrorCode::NotFound, "Destination mount disconnected");
+    } else {
+      Node dst_dir{job.dest_subpath, job.dest_subpath, "", NodeKind::Directory};
+      err = TransferQueue::copy_to_remote(*job.src, job.node, *dst_src, dst_dir,
+                                          job.node.name, job.confirmed_overwrite,
+                                          progress_cb);
+    }
+
+    post_ui_update([this, err, job]() {
+      if (err.ok()) {
+        ++copy_done_;
+        show_warp_indicator("", false);
+        set_status_text("Copied " + job.node.name + " -> " + job.dest_label);
+      } else if (err.code == ErrorCode::Cancelled) {
+        ++copy_failed_;
+        set_status_text("Copy cancelled: " + job.node.name);
+      } else {
+        ++copy_failed_;
+        set_status_text("Copy failed: " + err.message);
+      }
+      pump_next_copy_job();
     });
   });
 }
@@ -4395,77 +4712,6 @@ void AppUi::trigger_copy_selected() {
     svc_.transfers->run_all_copies(*src, ClashPolicy::RenameIncoming);
     post_ui_update([this, dst]() {
       set_status_text("Copied to " + dst);
-    });
-  });
-}
-
-void AppUi::trigger_inspect_selected() {
-  RemoteSource* src = current_browse_source();
-  if (!src || selected_index_ < 0 ||
-      static_cast<std::size_t>(selected_index_) >= entries_.size()) {
-    return;
-  }
-  Node n = entries_[static_cast<std::size_t>(selected_index_)];
-  enqueue_worker_task([this, src, n]() {
-    auto insp = MpcInspector::inspect(*src, n);
-    if (!insp.ok()) {
-      post_ui_update([this, insp]() {
-        set_status_text("Inspect failed: " + insp.error.message);
-      });
-      return;
-    }
-    auto dep = DependencyResolver::resolve(*src, n, insp.value);
-    std::ostringstream full_os;
-    full_os << "Type: " << to_string(insp.value.kind) << "\n";
-    if (!insp.value.title.empty()) full_os << "Title: " << insp.value.title << "\n";
-    if (insp.value.bpm > 0.0) full_os << "BPM: " << insp.value.bpm << "\n";
-    if (!insp.value.key.empty()) full_os << "Key: " << insp.value.key << "\n";
-    full_os << "Found: " << dep.found_count
-            << "  Missing: " << dep.missing_count
-            << "  Issues: " << dep.issue_count;
-
-    std::ostringstream sum_os;
-    bool need_sep = false;
-    auto sep = [&]() { if (need_sep) sum_os << " | "; need_sep = true; };
-    if (insp.value.bpm > 0.0) {
-      sep();
-      sum_os << static_cast<int>(insp.value.bpm + 0.5) << " BPM";
-    }
-    if (!insp.value.key.empty()) {
-      sep();
-      sum_os << insp.value.key;
-    }
-    sep();
-    sum_os << dep.found_count << " found, " << dep.missing_count << " missing";
-
-    bool updated_target = false;
-    if (insp.value.kind == MpcFileKind::Project) {
-      auto raw = src->read_range(n, 0, static_cast<std::size_t>(
-          std::min<std::uint64_t>(n.size > 0 ? n.size : (8ull * 1024ull * 1024ull),
-                                  8ull * 1024ull * 1024ull)));
-      if (raw.ok()) {
-        std::string txt(raw.value.begin(), raw.value.end());
-        auto t = read_target_from_xpj_text(txt, state_.settings.warp);
-        if (t.from_xpj) {
-          state_.settings.warp.target_bpm = t.bpm;
-          state_.settings.warp.target_key = t.key;
-          state_.settings.warp.target_from_xpj = true;
-          updated_target = true;
-        }
-      }
-    }
-    std::string full_text = full_os.str();
-    std::string sum_text = sum_os.str();
-    post_ui_update([this, n, full_text, sum_text, updated_target]() {
-      inspected_node_id_ = n.id;
-      inspect_summary_line_ = sum_text;
-      inspect_full_text_ = full_text;
-      inspect_text_ = full_text;
-      update_transport_labels();
-      rebuild_file_list();
-      if (updated_target) {
-        set_status_text("Warp target set from .xpj.");
-      }
     });
   });
 }
@@ -4649,6 +4895,9 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
       invalidate_waveform_for_node(loaded_waveform_node_id_);
     }
   }
+  if (qlink_overlay_visible_ && svc_.player && svc_.player->is_playing()) {
+    update_qlink_overlay();
+  }
 
   if (active_screen_ == UiScreen::Diagnostics &&
       (ui_clock_ms_ - last_diag_refresh_ms_) >= 150u) {
@@ -4662,6 +4911,13 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
 }
 
 void AppUi::shutdown() {
+  if (initialized_) {
+    save_current_browse_spot();
+    persist_settings();
+  }
+  copy_cancel_requested_.store(true);
+  copy_queue_.clear();
+  copy_active_ = false;
   stop_worker();
   side_drives_box_ = nullptr;
   side_mounts_box_ = nullptr;
@@ -4670,6 +4926,8 @@ void AppUi::shutdown() {
   side_btn_web_ = nullptr;
   side_btn_diag_ = nullptr;
   status_label_ = nullptr;
+  copy_queue_label_ = nullptr;
+  copy_progress_bar_ = nullptr;
   warp_label_ = nullptr;
   breadcrumb_label_ = nullptr;
   browse_breadcrumb_bar_ = nullptr;
@@ -4732,8 +4990,19 @@ void AppUi::shutdown() {
   modal_copy_dest_list_ = nullptr;
   modal_copy_overwrite_ = nullptr;
   modal_copy_overwrite_label_ = nullptr;
-  modal_inspect_ = nullptr;
-  modal_inspect_label_ = nullptr;
+  modal_exit_copy_guard_ = nullptr;
+  modal_exit_copy_guard_label_ = nullptr;
+  qlink_btn_ = nullptr;
+  qlink_backdrop_ = nullptr;
+  qlink_overlay_ = nullptr;
+  qlink_seek_arc_ = nullptr;
+  qlink_seek_val_ = nullptr;
+  qlink_bpm_arc_ = nullptr;
+  qlink_bpm_val_ = nullptr;
+  qlink_pitch_arc_ = nullptr;
+  qlink_pitch_val_ = nullptr;
+  qlink_vol_arc_ = nullptr;
+  qlink_vol_val_ = nullptr;
   initialized_ = false;
   framebuffer_.clear();
 }
@@ -4842,14 +5111,18 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
       if (svc_.player) svc_.player->set_volume(preview_volume_);
       update_transport_labels();
       break;
-    case ControlAction::AdjustSeekOffset:
-      seek_ratio_ = std::clamp(seek_ratio_ + static_cast<float>(ev.value) * 0.02f, 0.0f, 1.0f);
+    case ControlAction::AdjustSeekOffset: {
+      // Conservative clamp until raw Q-Link 1 hardware bytes confirm abs vs rel.
+      int step = std::clamp(ev.value, -2, 2);
+      seek_ratio_ = std::clamp(seek_ratio_ + static_cast<float>(step) * 0.02f, 0.0f, 1.0f);
       last_stopped_ratio_ = static_cast<double>(seek_ratio_);
       if (svc_.player && svc_.player->metadata().duration_sec > 0.0) {
         svc_.player->seek(static_cast<double>(seek_ratio_) * svc_.player->metadata().duration_sec);
         invalidate_waveform_for_node(loaded_waveform_node_id_);
       }
+      update_qlink_overlay();
       break;
+    }
     case ControlAction::AdjustTargetBpm:
       if (!state_.settings.warp.bpm_warp_enabled) break;
       state_.settings.warp.target_bpm =

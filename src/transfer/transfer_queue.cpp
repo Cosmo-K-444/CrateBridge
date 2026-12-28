@@ -1,14 +1,44 @@
 #include "transfer/transfer_queue.hpp"
 
 #include <chrono>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#ifdef _WIN32
+#include <io.h>
+#include <sys/stat.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "core/path_safety.hpp"
 
 namespace cratebridge {
 
 namespace fs = std::filesystem;
+
+namespace {
+
+bool fsync_file_path(const fs::path& path) {
+#ifdef _WIN32
+  int fd = ::_wopen(path.wstring().c_str(), _O_RDWR | _O_BINARY);
+  if (fd < 0) return false;
+  int rc = ::_commit(fd);
+  ::_close(fd);
+  return rc == 0;
+#else
+  int fd = ::open(path.c_str(), O_RDWR);
+  if (fd < 0) {
+    fd = ::open(path.c_str(), O_RDONLY);
+  }
+  if (fd < 0) return false;
+  int rc = ::fsync(fd);
+  ::close(fd);
+  return rc == 0;
+#endif
+}
+
+}  // namespace
 
 std::string TransferQueue::compute_unique_name(const std::string& dir,
                                                const std::string& name) {
@@ -136,7 +166,8 @@ void TransferQueue::clear_completed() {
 
 Error TransferQueue::copy_to_local(RemoteSource& source, const Node& source_node,
                                    const std::string& local_dest_dir,
-                                   const std::string& dest_name, bool overwrite) {
+                                   const std::string& dest_name, bool overwrite,
+                                   ProgressCallback progress) {
   std::string fname = dest_name.empty() ? source_node.name : dest_name;
   auto valid = validate_single_filename(fname);
   if (!valid.ok()) return valid.error;
@@ -153,21 +184,29 @@ Error TransferQueue::copy_to_local(RemoteSource& source, const Node& source_node
   }
 
   fs::path part_path = target_path.string() + ".part";
-  Error err = source.read_to_file(source_node, part_path.string(), source_node.size);
+  Error err = progress
+                  ? source.download(source_node, part_path.string(), progress)
+                  : source.read_to_file(source_node, part_path.string(), source_node.size);
   if (!err.ok()) {
     fs::remove(part_path, ec);
     return err;
   }
 
+  if (!fsync_file_path(part_path)) {
+    fs::remove(part_path, ec);
+    return Error::make(ErrorCode::IoError, "Failed flushing destination temp file");
+  }
+
   auto copied_size = fs::file_size(part_path, ec);
-  if (!ec && source_node.size > 0 && copied_size != source_node.size) {
+  if (ec || (source_node.size > 0 && copied_size != source_node.size)) {
     fs::remove(part_path, ec);
     return Error::make(ErrorCode::IoError, "Size mismatch after copy");
   }
 
   fs::rename(part_path, target_path, ec);
   if (ec) {
-    // Some filesystems (e.g. Windows/vfat quirks) reject rename over existing file.
+    // Last-resort fallback (e.g. Windows/vfat rejecting rename over existing file)
+    // only after fsync() succeeded and file_size matched.
     if (overwrite) {
       ec.clear();
       fs::remove(target_path, ec);
@@ -184,7 +223,8 @@ Error TransferQueue::copy_to_local(RemoteSource& source, const Node& source_node
 
 Error TransferQueue::copy_local_to_local(const std::string& src_path,
                                          const std::string& local_dest_dir,
-                                         const std::string& dest_name, bool overwrite) {
+                                         const std::string& dest_name, bool overwrite,
+                                         ProgressCallback progress) {
   auto valid = validate_single_filename(dest_name);
   if (!valid.ok()) return valid.error;
 
@@ -212,6 +252,7 @@ Error TransferQueue::copy_local_to_local(const std::string& src_path,
     std::ofstream ofs(part_path, std::ios::binary | std::ios::trunc);
     if (!ofs) return Error::make(ErrorCode::IoError, "Cannot open destination temp file");
     char buf[65536];
+    std::uint64_t written = 0;
     while (ifs) {
       ifs.read(buf, sizeof(buf));
       std::streamsize got = ifs.gcount();
@@ -222,17 +263,35 @@ Error TransferQueue::copy_local_to_local(const std::string& src_path,
         fs::remove(part_path, ec);
         return Error::make(ErrorCode::IoError, "Failed writing destination temp file");
       }
+      written += static_cast<std::uint64_t>(got);
+      if (progress && !progress(ProgressInfo{written, expected_size, dest_name})) {
+        ofs.close();
+        fs::remove(part_path, ec);
+        return Error::make(ErrorCode::Cancelled, "Copy cancelled");
+      }
+    }
+    ofs.flush();
+    if (!ofs) {
+      ofs.close();
+      fs::remove(part_path, ec);
+      return Error::make(ErrorCode::IoError, "Failed flushing destination temp file");
     }
   }
 
+  if (!fsync_file_path(part_path)) {
+    fs::remove(part_path, ec);
+    return Error::make(ErrorCode::IoError, "Failed syncing destination temp file");
+  }
+
   auto copied_size = fs::file_size(part_path, ec);
-  if (!ec && expected_size > 0 && copied_size != expected_size) {
+  if (ec || (expected_size > 0 && copied_size != expected_size)) {
     fs::remove(part_path, ec);
     return Error::make(ErrorCode::IoError, "Size mismatch after copy");
   }
 
   fs::rename(part_path, target_path, ec);
   if (ec) {
+    // Last-resort fallback only after fsync() succeeded and file_size matched.
     if (overwrite) {
       ec.clear();
       fs::remove(target_path, ec);
@@ -249,7 +308,8 @@ Error TransferQueue::copy_local_to_local(const std::string& src_path,
 
 Error TransferQueue::copy_to_remote(RemoteSource& source, const Node& source_node,
                                     RemoteSource& dest_source, const Node& dest_dir,
-                                    const std::string& dest_name, bool overwrite) {
+                                    const std::string& dest_name, bool overwrite,
+                                    ProgressCallback progress) {
   std::string fname = dest_name.empty() ? source_node.name : dest_name;
   auto valid = validate_single_filename(fname);
   if (!valid.ok()) return valid.error;
@@ -262,14 +322,37 @@ Error TransferQueue::copy_to_remote(RemoteSource& source, const Node& source_nod
     return Error::make(ErrorCode::IoError, "Cannot resolve temp staging directory");
   }
 
-  Error read_err = source.read_to_file(source_node, tmp_path.string(), source_node.size);
+  ProgressCallback read_progress = nullptr;
+  if (progress) {
+    read_progress = [progress](const ProgressInfo& info) {
+      std::uint64_t scaled_done = info.bytes_done / 2;
+      return progress(ProgressInfo{scaled_done, info.bytes_total, info.message});
+    };
+  }
+  Error read_err = read_progress
+                       ? source.download(source_node, tmp_path.string(), read_progress)
+                       : source.read_to_file(source_node, tmp_path.string(), source_node.size);
   if (!read_err.ok()) {
     fs::remove(tmp_path, ec);
     return read_err;
   }
 
+  if (!fsync_file_path(tmp_path)) {
+    fs::remove(tmp_path, ec);
+    return Error::make(ErrorCode::IoError, "Failed syncing staging temp file");
+  }
+
+  auto staged_size = fs::file_size(tmp_path, ec);
+  if (ec || (source_node.size > 0 && staged_size != source_node.size)) {
+    fs::remove(tmp_path, ec);
+    return Error::make(ErrorCode::IoError, "Size mismatch while staging copy");
+  }
+
   Error up_err = dest_source.upload_from_file(dest_dir, fname, tmp_path.string(), overwrite);
   fs::remove(tmp_path, ec);
+  if (up_err.ok() && progress) {
+    progress(ProgressInfo{staged_size, staged_size, fname});
+  }
   return up_err;
 }
 

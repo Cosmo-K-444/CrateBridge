@@ -67,6 +67,16 @@ Error AppSettings::save_to_file(const std::string& path) const {
     });
   }
 
+  j["browse_spots"] = json::object();
+  for (const auto& kv : browse_spots) {
+    if (kv.first.empty()) continue;
+    j["browse_spots"][kv.first] = {
+        {"dir_id", kv.second.dir_id},
+        {"selected_index", kv.second.selected_index},
+        {"scroll_y", kv.second.scroll_y},
+    };
+  }
+
   std::ofstream ofs(path);
   if (!ofs) {
     return Error::make(ErrorCode::IoError, "Cannot open settings file for writing");
@@ -144,6 +154,16 @@ Result<AppSettings> AppSettings::load_from_file(const std::string& path) {
       if (!f.name.empty() && !f.source_key.empty()) {
         s.favorites.push_back(std::move(f));
       }
+    }
+  }
+  if (j.contains("browse_spots") && j["browse_spots"].is_object()) {
+    for (auto it = j["browse_spots"].begin(); it != j["browse_spots"].end(); ++it) {
+      if (it.key().empty() || !it.value().is_object()) continue;
+      BrowseSpot bs;
+      bs.dir_id = it.value().value("dir_id", std::string{});
+      bs.selected_index = it.value().value("selected_index", -1);
+      bs.scroll_y = it.value().value("scroll_y", 0);
+      s.browse_spots[it.key()] = std::move(bs);
     }
   }
   return Result<AppSettings>::success(std::move(s));

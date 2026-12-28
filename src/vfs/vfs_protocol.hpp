@@ -29,6 +29,7 @@ inline constexpr const char* kSyntheticDriveUuid = "CB00-0001";
 inline constexpr const char* kSyntheticDriveFsType = "exfat";
 inline constexpr const char* kSyntheticDriveSysPath = "/sys/devices/virtual/block/cratebridge";
 inline constexpr const char* kSyntheticDriveDevNode = "/dev/cratebridge";
+inline constexpr const char* kFavoritesFolderName = "Favorites";
 
 struct VfsFrame {
   std::string json_control;
@@ -54,6 +55,16 @@ std::string format_display_label(const std::string& label,
 std::string format_mount_folder_name(const std::string& label,
                                      const std::string& share = "",
                                      const std::string& subpath = "");
+bool is_favorites_path(const std::string& norm_rel);
+bool is_favorites_root_write_blocked(const std::string& norm_rel);
+std::string sanitize_favorites_segment(const std::string& raw);
+std::string make_unique_favorites_name(const std::string& raw_name,
+                                       const std::vector<std::string>& existing,
+                                       bool preserve_ext = false);
+bool is_mounts_table_path(const char* path);
+std::string format_mtab_entry(const std::string& dev_node,
+                              const std::string& mountpoint,
+                              bool allow_save);
 
 std::vector<std::uint8_t> encode_vfs_frame(const VfsFrame& frame);
 Result<VfsFrame> decode_vfs_frame(const std::vector<std::uint8_t>& wire);

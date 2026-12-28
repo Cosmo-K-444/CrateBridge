@@ -170,13 +170,35 @@ void test_local_source_and_transfer_clash() {
   CHECK(q.items()[2].state == TransferState::Completed);
   CHECK(fs::exists(tmp / "dst" / "sample (1).wav"));
 
-  // Confirmed Overwrite helpers (local->local and remote->local).
+  // Confirmed Overwrite helpers (local->local and remote->local) + ProgressCallback & cancel.
   CHECK(!TransferQueue::copy_to_local(local, s, (tmp / "dst").string(), s.name, false).ok());
-  CHECK(TransferQueue::copy_to_local(local, s, (tmp / "dst").string(), s.name, true).ok());
+  int cb_calls = 0;
+  std::uint64_t last_done = 0;
+  std::uint64_t last_total = 0;
+  auto track_cb = [&](const ProgressInfo& info) {
+    ++cb_calls;
+    last_done = info.bytes_done;
+    last_total = info.bytes_total;
+    return true;
+  };
+  CHECK(TransferQueue::copy_to_local(local, s, (tmp / "dst").string(), s.name, true, track_cb).ok());
+  CHECK(cb_calls > 0 && last_done == last_total && last_total == 16);
+  CHECK(!fs::exists(tmp / "dst" / (s.name + ".part")));
+
   CHECK(!TransferQueue::copy_local_to_local((tmp / "src" / "sample.wav").string(),
                                             (tmp / "dst").string(), s.name, false).ok());
+  cb_calls = 0;
   CHECK(TransferQueue::copy_local_to_local((tmp / "src" / "sample.wav").string(),
-                                           (tmp / "dst").string(), s.name, true).ok());
+                                           (tmp / "dst").string(), s.name, true, track_cb).ok());
+  CHECK(cb_calls > 0 && last_done == last_total && last_total == 16);
+  CHECK(!fs::exists(tmp / "dst" / (s.name + ".part")));
+
+  auto cancel_cb = [](const ProgressInfo&) { return false; };
+  CHECK(TransferQueue::copy_local_to_local((tmp / "src" / "sample.wav").string(),
+                                           (tmp / "dst").string(), "cancelled.wav",
+                                           true, cancel_cb).code == ErrorCode::Cancelled);
+  CHECK(!fs::exists(tmp / "dst" / "cancelled.wav"));
+  CHECK(!fs::exists(tmp / "dst" / "cancelled.wav.part"));
 
   fs::remove_all(tmp);
 }
@@ -409,17 +431,27 @@ void test_vault_controls_ui_web_and_kit_builder() {
   CHECK(ControlMap::map(HardwareControlId::PlayStop, 0, true).action == ControlAction::ToggleWarp);
   CHECK(ControlMap::map(HardwareControlId::Pad, 5, false).action == ControlAction::TriggerPad);
   CHECK(ControlMap::map(HardwareControlId::QLink1, 1, false).action == ControlAction::AdjustSeekOffset);
-  CHECK(ControlMap::map(HardwareControlId::QLink2, 1, false).action == ControlAction::AdjustPreviewVol);
-  CHECK(ControlMap::map(HardwareControlId::QLink3, 1, false).action == ControlAction::AdjustTargetBpm);
-  CHECK(ControlMap::map(HardwareControlId::QLink4, 1, false).action == ControlAction::AdjustPitchSemi);
+  CHECK(ControlMap::map(HardwareControlId::QLink2, 1, false).action == ControlAction::AdjustTargetBpm);
+  CHECK(ControlMap::map(HardwareControlId::QLink3, 1, false).action == ControlAction::AdjustPitchSemi);
+  CHECK(ControlMap::map(HardwareControlId::QLink4, 1, false).action == ControlAction::AdjustPreviewVol);
   CHECK(ControlMap::mpc_one_g2_profile().ram_gb == 4);
   CHECK(ControlMap::mpc_live_iii_profile().ram_gb == 8);
 
-  // LVGL UI, tick/lv_tick_inc, Exit button & manual Signalsmith switch.
+  // LVGL UI, tick/lv_tick_inc, Q-Link overlay, Exit button & manual Signalsmith switch.
   AppState state;
   AppUi ui(state);
   CHECK(ui.initialize(1280, 800));
   ui.tick(16);
+  CHECK(!ui.qlink_overlay_visible());
+  ui.toggle_qlink_overlay();
+  CHECK(ui.qlink_overlay_visible());
+  ui.set_qlink_overlay_visible(false);
+  CHECK(!ui.qlink_overlay_visible());
+  // Conservative seek clamping on AdjustSeekOffset event.
+  float seek_before = ui.seek_ratio();
+  ui.handle_control_event(MappedEvent{ControlAction::AdjustSeekOffset, 50, false});
+  CHECK(std::fabs((ui.seek_ratio() - seek_before) - 0.04f) < 0.001f);
+  CHECK(!ui.has_active_or_queued_copies());
   CHECK(!ui.exit_requested());
   ui.request_exit();
   CHECK(ui.exit_requested());
@@ -454,10 +486,26 @@ void test_vault_controls_ui_web_and_kit_builder() {
   auto midi_evs = midi.feed_bytes(pad_msg, sizeof(pad_msg));
   CHECK(midi_evs.size() == 1 && midi_evs[0].action == ControlAction::TriggerPad &&
         midi_evs[0].value == 2);
-  const std::uint8_t cc_msg[] = {0xB0, 18, 127};  // Q-Link 3 delta = -1
+  const std::uint8_t cc_msg[] = {0xB0, 18, 127};  // Q-Link 3 (Pitch) delta = -1
   auto cc_evs = midi.feed_bytes(cc_msg, sizeof(cc_msg));
-  CHECK(cc_evs.size() == 1 && cc_evs[0].action == ControlAction::AdjustTargetBpm &&
+  CHECK(cc_evs.size() == 1 && cc_evs[0].action == ControlAction::AdjustPitchSemi &&
         cc_evs[0].value == -1);
+  const std::uint8_t cc_bpm[] = {0xB0, 17, 1};  // Q-Link 2 (BPM) delta = +1
+  auto cc_bpm_evs = midi.feed_bytes(cc_bpm, sizeof(cc_bpm));
+  CHECK(cc_bpm_evs.size() == 1 && cc_bpm_evs[0].action == ControlAction::AdjustTargetBpm &&
+        cc_bpm_evs[0].value == 1);
+  const std::uint8_t cc_vol[] = {0xB0, 19, 1};  // Q-Link 4 (Vol) delta = +1
+  auto cc_vol_evs = midi.feed_bytes(cc_vol, sizeof(cc_vol));
+  CHECK(cc_vol_evs.size() == 1 && cc_vol_evs[0].action == ControlAction::AdjustPreviewVol &&
+        cc_vol_evs[0].value == 1);
+  const std::uint8_t cc_seek_hi[] = {0xB0, 16, 40};  // Q-Link 1 clamped to +2
+  auto cc_seek_hi_evs = midi.feed_bytes(cc_seek_hi, sizeof(cc_seek_hi));
+  CHECK(cc_seek_hi_evs.size() == 1 && cc_seek_hi_evs[0].action == ControlAction::AdjustSeekOffset &&
+        cc_seek_hi_evs[0].value == 2);
+  const std::uint8_t cc_seek_lo[] = {0xB0, 16, 80};  // Q-Link 1 raw -48 clamped to -2
+  auto cc_seek_lo_evs = midi.feed_bytes(cc_seek_lo, sizeof(cc_seek_lo));
+  CHECK(cc_seek_lo_evs.size() == 1 && cc_seek_lo_evs[0].action == ControlAction::AdjustSeekOffset &&
+        cc_seek_lo_evs[0].value == -2);
   const std::uint8_t unmapped_msg[] = {0xB0, 99, 42};
   CHECK(midi.feed_bytes(unmapped_msg, sizeof(unmapped_msg)).empty());
   CHECK(!midi.recent_unmapped(4).empty());
@@ -550,7 +598,7 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(entries[6].name == "notes.txt");
   }
 
-  // Settings persistence round-trip including optional subpath and favorites (never passwords).
+  // Settings persistence round-trip including subpath, favorites, and browse_spots (never passwords).
   {
     AppSettings saved;
     saved.profiles.push_back(pw_prof);
@@ -558,6 +606,8 @@ void test_vault_controls_ui_web_and_kit_builder() {
         false, "smb:smb-pw-1", "smb-pw-1", "", "drums/kick.wav", "kick.wav", false});
     saved.favorites.push_back(FavoriteEntry{
         true, "local:/storage", "", "/storage", "MPC Documents/Projects", "Projects", true});
+    saved.browse_spots["smb:smb-pw-1"] = BrowseSpot{"drums/kicks", 3, 240};
+    saved.browse_spots["local:/storage"] = BrowseSpot{"MPC Documents", 1, 96};
     std::string spath = (tmp / "settings.json").string();
     CHECK(saved.save_to_file(spath).ok());
     auto loaded = AppSettings::load_from_file(spath);
@@ -569,6 +619,13 @@ void test_vault_controls_ui_web_and_kit_builder() {
           loaded.value.favorites[0].node_id == "drums/kick.wav");
     CHECK(loaded.value.favorites[1].is_local && loaded.value.favorites[1].is_dir &&
           loaded.value.favorites[1].local_root == "/storage");
+    CHECK(loaded.value.browse_spots.size() == 2);
+    CHECK(loaded.value.browse_spots["smb:smb-pw-1"].dir_id == "drums/kicks");
+    CHECK(loaded.value.browse_spots["smb:smb-pw-1"].selected_index == 3);
+    CHECK(loaded.value.browse_spots["smb:smb-pw-1"].scroll_y == 240);
+    CHECK(loaded.value.browse_spots["local:/storage"].dir_id == "MPC Documents");
+    CHECK(loaded.value.browse_spots["local:/storage"].selected_index == 1);
+    CHECK(loaded.value.browse_spots["local:/storage"].scroll_y == 96);
   }
 
   // Perceptual gain curve, safe S32_LE clamping (no 2^31 overflow), and immediate stop flag.
@@ -707,6 +764,42 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(vfs::format_mount_folder_name("  ...__  ") == "");
     CHECK(vfs::format_mount_folder_name("..") == "");
     CHECK(vfs::format_mount_folder_name("StudioNAS") == "StudioNAS");
+
+    // Favorites & synthetic mounts-table VFS helpers.
+    CHECK(vfs::is_favorites_path("Favorites"));
+    CHECK(vfs::is_favorites_path("Favorites/StudioNAS/kick.wav"));
+    CHECK(!vfs::is_favorites_path("Favorites2/a"));
+    CHECK(!vfs::is_favorites_path("StudioNAS/Favorites"));
+    CHECK(vfs::is_favorites_root_write_blocked("Favorites"));
+    CHECK(vfs::is_favorites_root_write_blocked("Favorites/StudioNAS"));
+    CHECK(!vfs::is_favorites_root_write_blocked("Favorites/StudioNAS/kick.wav"));
+    CHECK(!vfs::is_favorites_root_write_blocked("Favorites/StudioNAS/Drums/new.wav"));
+    CHECK(vfs::sanitize_favorites_segment("  ../Bad:Name*  ") == "_Bad_Name_");
+    CHECK(vfs::sanitize_favorites_segment("..") == "");
+    {
+      std::vector<std::string> seen;
+      std::string g1 = vfs::make_unique_favorites_name("NAS", seen, false);
+      seen.push_back(g1);
+      std::string g2 = vfs::make_unique_favorites_name("NAS", seen, false);
+      seen.push_back(g2);
+      std::string g3 = vfs::make_unique_favorites_name("NAS", seen, false);
+      CHECK(g1 == "NAS" && g2 == "NAS_2" && g3 == "NAS_3");
+
+      std::vector<std::string> fseen;
+      std::string f1 = vfs::make_unique_favorites_name("kick.wav", fseen, true);
+      fseen.push_back(f1);
+      std::string f2 = vfs::make_unique_favorites_name("kick.wav", fseen, true);
+      CHECK(f1 == "kick.wav" && f2 == "kick_2.wav");
+    }
+    CHECK(vfs::is_mounts_table_path("/proc/mounts"));
+    CHECK(vfs::is_mounts_table_path("/proc/self/mounts"));
+    CHECK(vfs::is_mounts_table_path("/etc/mtab"));
+    CHECK(!vfs::is_mounts_table_path("/etc/fstab"));
+    CHECK(!vfs::is_mounts_table_path(nullptr));
+    std::string mtab_rw = vfs::format_mtab_entry("/dev/cratebridge_1", "/media/CrateBridge/My Mount", true);
+    CHECK(mtab_rw.find("/media/CrateBridge/My\\040Mount exfat rw,") != std::string::npos);
+    std::string mtab_ro = vfs::format_mtab_entry("/dev/cratebridge_1", "/media/CrateBridge/NAS", false);
+    CHECK(mtab_ro.find("/media/CrateBridge/NAS exfat ro,") != std::string::npos);
 
     vfs::VfsFrame f{R"({"op":"write_stage"})", {1, 2, 3, 4}};
     auto wire = vfs::encode_vfs_frame(f);

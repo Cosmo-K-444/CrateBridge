@@ -82,8 +82,13 @@ class AppUi {
   void set_screen(UiScreen screen);
   UiScreen active_screen() const { return active_screen_; }
 
-  void request_exit() { exit_requested_ = true; }
+  void request_exit();
+  void force_exit() { exit_requested_ = true; }
   bool exit_requested() const { return exit_requested_; }
+  bool has_active_or_queued_copies() const { return copy_active_ || !copy_queue_.empty(); }
+  bool qlink_overlay_visible() const { return qlink_overlay_visible_; }
+  void set_qlink_overlay_visible(bool visible);
+  void toggle_qlink_overlay();
 
   void set_status_text(const std::string& text);
   void show_warp_indicator(const std::string& text, bool offer_signalsmith_switch);
@@ -114,9 +119,6 @@ class AppUi {
   void start_copy_to_destination(bool is_local, const std::string& dest_id,
                                  const std::string& dest_label, bool confirmed_overwrite,
                                  const std::string& dest_subpath = {});
-  void trigger_inspect_selected();
-  void show_inspect_details_modal();
-  void hide_inspect_details_modal();
   void trigger_add_selected_to_kit();
   void trigger_screenshot();
   void refresh_diagnostics();
@@ -209,6 +211,11 @@ class AppUi {
   void rebuild_mount_list();
   void update_sidebar_highlight();
   void update_transport_labels();
+  void update_qlink_overlay();
+  void update_copy_status_ui();
+  void pump_next_copy_job();
+  void show_exit_copy_guard_modal();
+  void hide_exit_copy_guard_modal();
   void update_encoder_focus_styles();
   void update_top_bar();
   void update_mount_form_mode();
@@ -225,7 +232,6 @@ class AppUi {
   void update_back_button_state();
   void switch_center_panel(UiScreen screen);
   void record_conn_history(const std::string& line);
-  std::string format_selected_inspect_line() const;
 
   AppState& state_;
   AppServices svc_;
@@ -241,11 +247,6 @@ class AppUi {
   std::string current_dir_id_;
   std::string current_source_label_ = "Local";
   std::string local_root_path_;
-  struct BrowseSpot {
-    std::string dir_id;
-    int selected_index = -1;
-    int scroll_y = 0;
-  };
   std::map<std::string, BrowseSpot> browse_spots_;
   bool pending_restore_spot_ = false;
   int pending_restore_sel_ = -1;
@@ -273,7 +274,6 @@ class AppUi {
   std::uint32_t ui_clock_ms_ = 0;
   std::uint32_t last_diag_refresh_ms_ = 0;
   std::string status_text_;
-  std::string inspect_text_;
   std::string warp_indicator_;
   std::string loaded_waveform_node_id_;
   bool offer_signalsmith_switch_ = false;
@@ -294,7 +294,6 @@ class AppUi {
   std::uint32_t autoplay_due_ms_ = 0;
   int autoplay_index_ = -1;
   double last_stopped_ratio_ = 0.0;
-  std::uint32_t last_enc_click_ms_ = 0;
   std::uint32_t last_bpm_tap_ms_ = 0;
   int wf_press_slot_ = -1;
   int wf_press_x_ = 0;
@@ -308,9 +307,30 @@ class AppUi {
   bool pending_copy_dest_is_local_ = true;
   std::string pending_copy_dest_id_;
   std::string pending_copy_dest_label_;
-  std::string inspected_node_id_;
-  std::string inspect_summary_line_;
-  std::string inspect_full_text_;
+
+  // Sequential FIFO copy queue state.
+  struct CopyJob {
+    RemoteSource* src = nullptr;
+    Node node{};
+    bool is_local_src = false;
+    std::string src_local_root;
+    bool is_local_dest = true;
+    std::string dest_id;
+    std::string dest_label;
+    std::string dest_subpath;
+    bool confirmed_overwrite = false;
+  };
+  std::deque<CopyJob> copy_queue_;
+  bool copy_active_ = false;
+  int copy_total_ = 0;
+  int copy_done_ = 0;
+  int copy_failed_ = 0;
+  std::string copy_active_name_;
+  float copy_active_ratio_ = 0.0f;
+  std::atomic<bool> copy_cancel_requested_{false};
+  bool exit_after_copies_ = false;
+  bool qlink_overlay_visible_ = false;
+  std::uint32_t last_copy_progress_ui_ms_ = 0;
 
   // Lightweight inline waveform peak + metadata cache (~1.1 KB/file, capped).
   mutable std::mutex peak_mutex_;
@@ -345,8 +365,6 @@ class AppUi {
     void* name = nullptr;
     void* meta = nullptr;
     void* star_btn = nullptr;
-    void* sub_lbl = nullptr;
-    void* details_btn = nullptr;
     void* wave_strip = nullptr;
     int bound_index = -1;
     std::string bound_node_id;
@@ -375,6 +393,8 @@ class AppUi {
   void* back_btn_ = nullptr;
   void* vault_web_label_ = nullptr;
   void* status_label_ = nullptr;
+  void* copy_queue_label_ = nullptr;
+  void* copy_progress_bar_ = nullptr;
   void* warp_label_ = nullptr;
   void* panel_browse_ = nullptr;
   void* panel_mounts_ = nullptr;
@@ -433,8 +453,19 @@ class AppUi {
   void* modal_copy_dest_list_ = nullptr;
   void* modal_copy_overwrite_ = nullptr;
   void* modal_copy_overwrite_label_ = nullptr;
-  void* modal_inspect_ = nullptr;
-  void* modal_inspect_label_ = nullptr;
+  void* modal_exit_copy_guard_ = nullptr;
+  void* modal_exit_copy_guard_label_ = nullptr;
+  void* qlink_btn_ = nullptr;
+  void* qlink_backdrop_ = nullptr;
+  void* qlink_overlay_ = nullptr;
+  void* qlink_seek_arc_ = nullptr;
+  void* qlink_seek_val_ = nullptr;
+  void* qlink_bpm_arc_ = nullptr;
+  void* qlink_bpm_val_ = nullptr;
+  void* qlink_pitch_arc_ = nullptr;
+  void* qlink_pitch_val_ = nullptr;
+  void* qlink_vol_arc_ = nullptr;
+  void* qlink_vol_val_ = nullptr;
 };
 
 }  // namespace cratebridge
