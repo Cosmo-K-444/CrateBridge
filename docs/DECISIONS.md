@@ -363,3 +363,21 @@ All items below were decided on 26 December 2026 and take precedence over earlie
 12. **Q11 — First build target and exit criteria:**
     - Prove the full consolidated build (Local, SMB2/3, AFP, UI, Warp, Kit Builder, tests) on **host Linux first**.
     - Pin and verify the target MPC cross-compile sysroot and `file32` / `file64` arch in `launcher.json` before claiming hardware-ready packaging.
+
+## Design Update — 28 December 2026 (Cold-Boot Auto-Restore Verified)
+
+- **Status:** closed on hardware (MPC OS 3.11.0, commit `6524eb3`).
+- **Decision:** Replace the unverified Device Script / scaffold cold-boot
+  assumption with the verified **OpenMPC Addin Restore (1.3.0) `LD_PRELOAD`
+  constructor** mechanism (`cb_restore.so` installed to
+  `/data/mpc-addins/cratebridge/cb_restore.so`, mode `755`).
+- **Why:** Plain SHA-256 `checksum=` entries in unsigned Lua Device Scripts
+  (`cb_restore.ini` / `cb_restore.lua`) are skipped by MPC OS 3.11.0.
+  Because `/run/systemd/system/` is `tmpfs` (wiped each reboot), OpenMPC
+  Addin Restore regenerates `90-mpc-addins.conf` on cold boot, `cb_restore.so`
+  guards on `MPC` and `/tmp/cratebridge-boot-restarted` to run
+  `install-addin.sh` once and restart `acvs`, and `cratebridge.conf` sorts
+  after `90-mpc-addins.conf` to hand off `LD_PRELOAD` to
+  `libcratebridge_vfs.so` with no restart loop.
+- **Preserved boundaries:** `/` (`dm-verity`, `ext4 ro`) and `/etc`
+  (read-only overlay) remain untouched, and root `autorun.sh` stays free.

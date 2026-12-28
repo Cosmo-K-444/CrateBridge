@@ -218,6 +218,26 @@ Route (full details in [Decisions](DECISIONS.md#d6-ui-shell-route--hybrid-launch
 7. Audio preview is direct ALSA output with runtime card enumeration
    and clean ALSA close before MPC restore.
 
+Cold-boot auto-restore (verified on MPC OS 3.11.0, commit `6524eb3`):
+`/` is read-only `dm-verity`, `/etc` is a read-only overlay, and
+`/run/systemd/system/` is `tmpfs` (wiped on reboot), while root
+`autorun.sh` remains untouched. `install-addin.sh` installs `cb_restore.so`
+to `/data/mpc-addins/cratebridge/cb_restore.so` (mode `755`) when
+`/data/mpc-addins` exists and is writable. On cold boot, OpenMPC Addin
+Restore (1.3.0) discovers `cb_restore.so` and writes
+`/run/systemd/system/acvs.service.d/90-mpc-addins.conf` with
+`LD_PRELOAD=/data/mpc-addins/cratebridge/cb_restore.so`. Its
+`__attribute__((constructor))` (`cb_restore_ctor`) returns immediately for
+non-`MPC` processes (`is_mpc_process()`). On the first `MPC` launch
+(guarded by `/tmp/cratebridge-boot-restarted`), `cb_restore_check()` logs to
+`/tmp/cb-restore.log`, runs `install-addin.sh` with `LD_PRELOAD` unset in
+child processes, runs `systemctl daemon-reload`, starts
+`cratebridge-daemon.service`, and performs a single detached
+`systemctl restart acvs`. Because `cratebridge.conf` sorts alphabetically
+after `90-mpc-addins.conf`, the restarted `MPC` process hands off
+`LD_PRELOAD` from `cb_restore.so` to `libcratebridge_vfs.so` with
+`CRATEBRIDGE_DBUS_DRIVE=1`, `CRATEBRIDGE_VFS_ROOT=/media/CrateBridge`, and
+`CRATEBRIDGE_ALLOW_SAVE=1`.
 Framework:
 
 - Chosen framework: LVGL. Embedded touch UI, lists, buttons,
