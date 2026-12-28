@@ -90,9 +90,11 @@ class AppUi {
   void enqueue_web_refresh_ui();
   void enqueue_web_connect_profile(const std::string& profile_id);
   void enqueue_web_disconnect_profile();
+  void enqueue_web_disconnect_profile_id(const std::string& profile_id);
 
   // Triggered by sidebar tabs, mount rows, or tests.
   void select_source(SourceKind kind);
+  void select_mount_profile(const std::string& profile_id);
   void open_local_drive(const std::string& mount_path, const std::string& label);
   void navigate_up();
   void navigate_to_dir(const std::string& dir_id);
@@ -109,6 +111,7 @@ class AppUi {
 
   // Saved mount profile management (config-only; never touches files on NAS).
   void connect_profile_by_id(const std::string& profile_id);
+  void disconnect_profile_by_id(const std::string& profile_id);
   void disconnect_active_mount();
   void edit_profile_by_id(const std::string& profile_id);
   void duplicate_profile_by_id(const std::string& profile_id);
@@ -130,11 +133,16 @@ class AppUi {
   std::string current_source_label() const { return current_source_label_; }
   std::string current_dir_id() const { return current_dir_id_; }
   std::string connected_profile_id() const { return state_.health.connected_profile_id; }
+  std::vector<std::string> connected_profile_ids() const { return state_.health.connected_profile_ids; }
   std::string last_warp_indicator() const { return warp_indicator_; }
   bool signalsmith_switch_offered() const { return offer_signalsmith_switch_; }
   std::string vault_notice() const;
 
  private:
+  RemoteSource* current_browse_source() const;
+  std::string boot_launcher_dir() const;
+  void probe_boot_persistence_state();
+  void apply_boot_persistence(bool enable_boot, bool allow_save);
   void persist_settings();
   void enqueue_worker_task(std::function<void()> fn);
   void drain_ui_updates();
@@ -142,6 +150,7 @@ class AppUi {
   void stop_worker();
 
   void build_layout(std::uint32_t width, std::uint32_t height);
+  void rebuild_sidebar_mounts();
   void rebuild_file_list();
   void update_file_selection_visuals();
   void rebuild_breadcrumb_bar();
@@ -170,8 +179,10 @@ class AppUi {
   bool initialized_ = false;
   bool exit_requested_ = false;
 
-  // Navigation / browse state
-  std::unique_ptr<RemoteSource> active_source_;
+  // Navigation / browse state (simultaneous multi-mount: local + N SMB mounts).
+  std::unique_ptr<RemoteSource> local_source_;
+  std::map<std::string, std::unique_ptr<RemoteSource>> mounted_sources_;
+  std::string active_profile_id_;
   SourceKind active_kind_ = SourceKind::Local;
   std::string current_dir_id_;
   std::string current_source_label_ = "Local";
@@ -193,6 +204,8 @@ class AppUi {
   float seek_ratio_ = 0.0f;
   int pitch_override_semitones_ = 0;
   int selected_kit_pad_ = 0;
+  bool boot_auto_mount_ = false;
+  bool boot_allow_save_ = true;
   bool web_bind_lan_ = false;
   bool mount_pass_visible_ = false;
   bool vault_pin_visible_ = false;
@@ -213,7 +226,7 @@ class AppUi {
   std::vector<std::uint8_t> framebuffer_;
   void* ind_ctx_ = nullptr;
   void* side_btn_local_ = nullptr;
-  void* side_btn_smb_ = nullptr;
+  void* side_mounts_box_ = nullptr;
   void* side_btn_mounts_ = nullptr;
   void* side_btn_web_ = nullptr;
   void* side_btn_diag_ = nullptr;
@@ -252,6 +265,8 @@ class AppUi {
   void* vault_pin_eye_label_ = nullptr;
   void* vault_auto_sw_ = nullptr;
   void* vault_status_label_ = nullptr;
+  void* boot_auto_sw_ = nullptr;
+  void* boot_save_sw_ = nullptr;
   void* web_status_label_ = nullptr;
   void* web_url_label_ = nullptr;
   void* web_lan_label_ = nullptr;

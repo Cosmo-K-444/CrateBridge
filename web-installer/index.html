@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CrateBridge SD Installer</title>
+  <style>
+    :root {
+      --bg: #000000;
+      --panel: #0C0C0D;
+      --card: #181818;
+      --border: #2A2E35;
+      --text: #F8FAFC;
+      --muted: #94A3B8;
+      --accent: #E11D48;
+      --sel: #240912;
+      --warn: #F59E0B;
+      --danger: #991B1B;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.45;
+      padding: 24px 16px 48px;
+    }
+    .wrap { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+    header {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 18px 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .brand { font-size: 22px; font-weight: 900; letter-spacing: 0.08em; color: var(--accent); }
+    .sub { color: var(--muted); font-size: 14px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    h2 { font-size: 16px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--accent); }
+    .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    @media (max-width: 600px) { .row2 { grid-template-columns: 1fr; } }
+    label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--muted); font-weight: 600; }
+    label.chk { flex-direction: row; align-items: center; gap: 8px; color: var(--text); font-size: 14px; cursor: pointer; }
+    input[type="text"], input[type="number"] {
+      height: 40px;
+      padding: 0 11px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      color: var(--text);
+      font-size: 15px;
+    }
+    input:focus { outline: none; border-color: var(--accent); }
+    .btns { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    button, a.btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 42px;
+      padding: 0 16px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--text);
+      font-size: 14px;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    button.accent, a.btn.accent { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button:hover, a.btn:hover { filter: brightness(1.1); }
+    pre {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 12px;
+      overflow-x: auto;
+      font-size: 12px;
+      color: #E2E8F0;
+    }
+    .status { font-size: 14px; font-weight: 700; color: var(--muted); min-height: 20px; }
+    .status.ok { color: #34D399; }
+    .status.err { color: var(--warn); }
+    .note { font-size: 13px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <div class="brand">CRATEBRIDGE</div>
+        <div class="sub">SD / USB Setup &amp; Boot Block Helper (No SSH Required)</div>
+      </div>
+      <a class="btn accent" href="https://github.com/Cosmo-K-444/CrateBridge/releases" target="_blank" rel="noopener">Download Release Zip</a>
+    </header>
+
+    <section class="card">
+      <h2>1. Copy Release Files</h2>
+      <p class="note">Extract the latest <strong>CrateBridge-mpc-arm64</strong> artifact so your SD/USB drive contains <code>Launchers/CrateBridge/</code>.</p>
+    </section>
+
+    <section class="card">
+      <h2>2. Optional SMB2/3 Mount &amp; Boot Settings</h2>
+      <div class="row2">
+        <label>Host / IP <input id="host" type="text" placeholder="NAS IP / hostname"></label>
+        <label>Share / Volume <input id="share" type="text" placeholder="Samples"></label>
+      </div>
+      <div class="row2">
+        <label>Folder / Subpath (optional) <input id="subpath" type="text" placeholder="optional"></label>
+        <label>Username <input id="username" type="text" placeholder="username"></label>
+      </div>
+      <div class="row2">
+        <label class="chk"><input id="guest" type="checkbox"> Guest (no login)</label>
+        <label class="chk"><input id="allowSave" type="checkbox" checked> Allow Save on MPC Places</label>
+      </div>
+      <label>MPC Drive Name (used in boot block path) <input id="drivePath" type="text" value="/media/YOUR_DRIVE/Launchers/CrateBridge"></label>
+      <p class="note">Passwords are never written to plaintext config files. Enter your password in the CrateBridge Vault on the MPC.</p>
+    </section>
+
+    <section class="card">
+      <h2>3. Apply to SD / USB Drive</h2>
+      <div class="btns">
+        <button id="pickBtn" class="accent" type="button">Select SD / USB Root (Chrome / Edge)</button>
+        <button id="dlSettingsBtn" type="button">Download cratebridge-settings.json</button>
+        <button id="copyBlockBtn" type="button">Copy autorun.sh Block</button>
+      </div>
+      <div id="status" class="status"></div>
+      <p class="note">Existing <code>autorun.sh</code> lines from other mods are strictly preserved. Only the marked <code># BEGIN CrateBridge</code> .. <code># END CrateBridge</code> block is added or updated.</p>
+      <pre id="preview"></pre>
+    </section>
+  </div>
+
+  <script>
+    const BEGIN_MARK = '# BEGIN CrateBridge';
+    const END_MARK = '# END CrateBridge';
+
+    const el = (id) => document.getElementById(id);
+    const setStatus = (msg, cls) => {
+      const s = el('status');
+      s.textContent = msg;
+      s.className = 'status ' + (cls || '');
+    };
+
+    function cleanSubpath(raw) {
+      return (raw || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    }
+
+    function buildSettingsJson() {
+      const host = el('host').value.trim();
+      const share = el('share').value.trim();
+      const subpath = cleanSubpath(el('subpath').value.trim());
+      const guest = el('guest').checked;
+      const username = guest ? '' : el('username').value.trim();
+      const profiles = [];
+      if (host && share) {
+        profiles.push({
+          id: 'smb-1',
+          kind: 'smb',
+          label: share + (subpath ? '/' + subpath : ''),
+          host,
+          port: 0,
+          share,
+          subpath,
+          username,
+          guest,
+          require_encryption: false,
+          secret_vault_key: ''
+        });
+      }
+      return JSON.stringify({
+        show_hidden: false,
+        follow_external_symlinks: false,
+        cache_max_bytes: 268435456,
+        web_companion_port: 8765,
+        web_companion_enabled: true,
+        web_allow_lan: false,
+        vault_dont_ask_again: false,
+        profiles
+      }, null, 2) + '\n';
+    }
+
+    function buildAutorunBlock() {
+      const dir = (el('drivePath').value.trim() || '/media/YOUR_DRIVE/Launchers/CrateBridge').replace(/\/+$/, '');
+      const allowSave = el('allowSave').checked;
+      const saveLine = allowSave ? 'Environment="CRATEBRIDGE_ALLOW_SAVE=1"\n' : '';
+      return `${BEGIN_MARK}
+(
+  CB_DIR="${dir}"
+  CB_DAEMON="\${CB_DIR}/cratebridge-daemon"
+  CB_SO="\${CB_DIR}/lib/libcratebridge_vfs.so"
+  CB_SETTINGS="\${CB_DIR}/cratebridge-settings.json"
+  CB_RT="/tmp/cratebridge-vfs-runtime"
+  CB_RUN="/run/systemd/system"
+  CB_UNIT="acvs"
+  CB_BOOT_MARK="/tmp/cratebridge-boot-restarted"
+  if [ -f "\${CB_DAEMON}" ] && [ -f "\${CB_SO}" ]; then
+    mkdir -p "\${CB_RUN}/\${CB_UNIT}.service.d"
+    cat > "\${CB_RUN}/cratebridge-daemon.service" <<'CB_UNIT_EOF'
+[Unit]
+Description=CrateBridge VFS Daemon
+After=local-fs.target network.target
+ConditionPathExists=${dir}/cratebridge-daemon
+ConditionPathExists=${dir}/lib/libcratebridge_vfs.so
+
+[Service]
+Type=simple
+Nice=10
+Restart=on-failure
+RestartSec=3
+Environment="LD_LIBRARY_PATH=/tmp/cratebridge-vfs-runtime/lib"
+ExecStartPre=/bin/sh -c 'mkdir -p /tmp/cratebridge-vfs-runtime/lib && cp -f "${dir}/cratebridge-daemon" /tmp/cratebridge-vfs-runtime/cratebridge-daemon && cp -f "${dir}/lib/libcratebridge_vfs.so" /tmp/cratebridge-vfs-runtime/lib/libcratebridge_vfs.so && for s in "${dir}/lib/"*; do [ -f "\\$\\$s" ] && cp -f "\\$\\$s" /tmp/cratebridge-vfs-runtime/lib/ || true; done && chmod +x /tmp/cratebridge-vfs-runtime/cratebridge-daemon /tmp/cratebridge-vfs-runtime/lib/libcratebridge_vfs.so'
+ExecStart=/tmp/cratebridge-vfs-runtime/cratebridge-daemon --settings "${dir}/cratebridge-settings.json" --socket /tmp/cratebridge-daemon.sock --cache-dir /tmp/cratebridge-vfs-cache
+ExecStopPost=/bin/sh -c 'rm -f /tmp/cratebridge-daemon.sock'
+
+[Install]
+WantedBy=multi-user.target
+CB_UNIT_EOF
+    cat > "\${CB_RUN}/\${CB_UNIT}.service.d/cratebridge.conf" <<'CB_DROPIN_EOF'
+[Unit]
+Wants=cratebridge-daemon.service
+After=cratebridge-daemon.service
+
+[Service]
+Environment="LD_PRELOAD=/tmp/cratebridge-vfs-runtime/lib/libcratebridge_vfs.so"
+Environment="CRATEBRIDGE_DBUS_DRIVE=1"
+Environment="CRATEBRIDGE_VFS_ROOT=/media/CrateBridge"
+${saveLine}CB_DROPIN_EOF
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl daemon-reload
+      systemctl start cratebridge-daemon.service || true
+      if [ ! -f "\${CB_BOOT_MARK}" ]; then
+        CB_MPC_PID="\$(pidof MPC 2>/dev/null | awk '{print \$1}' || true)"
+        if [ -n "\${CB_MPC_PID}" ] && [ -r "/proc/\${CB_MPC_PID}/environ" ]; then
+          if ! tr '\\0' '\\n' < "/proc/\${CB_MPC_PID}/environ" | grep -q '^CRATEBRIDGE_DBUS_DRIVE=1\$'; then
+            : > "\${CB_BOOT_MARK}"
+            systemctl restart "\${CB_UNIT}" || true
+          fi
+        fi
+      fi
+    fi
+  fi
+)
+${END_MARK}
+`;
+    }
+
+    // Strictly preserves every existing line outside # BEGIN CrateBridge .. # END CrateBridge.
+    function mergeAutorunText(existing, block) {
+      if (!existing || !existing.trim()) {
+        return '#!/bin/sh\n\n' + block;
+      }
+      const lines = existing.replace(/\r\n/g, '\n').split('\n');
+      const kept = [];
+      let skipping = false;
+      for (const line of lines) {
+        if (line === BEGIN_MARK) { skipping = true; continue; }
+        if (line === END_MARK) { skipping = false; continue; }
+        if (!skipping) kept.push(line);
+      }
+      while (kept.length > 0 && kept[kept.length - 1] === '') kept.pop();
+      return kept.join('\n') + '\n\n' + block;
+    }
+
+    function refreshPreview() {
+      el('preview').textContent = buildAutorunBlock();
+    }
+
+    ['host', 'share', 'subpath', 'username', 'guest', 'allowSave', 'drivePath'].forEach((id) => {
+      el(id).addEventListener('input', refreshPreview);
+      el(id).addEventListener('change', refreshPreview);
+    });
+    refreshPreview();
+
+    el('dlSettingsBtn').addEventListener('click', () => {
+      const blob = new Blob([buildSettingsJson()], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'cratebridge-settings.json';
+      a.click();
+      URL.revokeObjectURL(a.href);
+      setStatus('Downloaded cratebridge-settings.json. Copy it into Launchers/CrateBridge/.', 'ok');
+    });
+
+    el('copyBlockBtn').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(buildAutorunBlock());
+        setStatus('Copied marked autorun.sh block. Append it to your drive autorun.sh without deleting existing lines.', 'ok');
+      } catch (e) {
+        setStatus('Clipboard blocked; select and copy the block below manually.', 'err');
+      }
+    });
+
+    el('pickBtn').addEventListener('click', async () => {
+      if (!window.showDirectoryPicker) {
+        setStatus('This browser lacks direct folder access. Use Chrome/Edge or the download buttons below.', 'err');
+        return;
+      }
+      try {
+        const root = await window.showDirectoryPicker({ mode: 'readwrite' });
+        const launchers = await root.getDirectoryHandle('Launchers', { create: true });
+        const cbDir = await launchers.getDirectoryHandle('CrateBridge', { create: true });
+
+        // Update cratebridge-settings.json only if user filled mount details or none exists.
+        if (el('host').value.trim() && el('share').value.trim()) {
+          const sf = await cbDir.getFileHandle('cratebridge-settings.json', { create: true });
+          const sw = await sf.createWritable();
+          await sw.write(buildSettingsJson());
+          await sw.close();
+        }
+
+        // Never overwrite existing autorun.sh lines from other mods.
+        let existing = '';
+        try {
+          const afRead = await root.getFileHandle('autorun.sh', { create: false });
+          existing = await (await afRead.getFile()).text();
+        } catch (_) {
+          existing = '';
+        }
+        const merged = mergeAutorunText(existing, buildAutorunBlock());
+        const afWrite = await root.getFileHandle('autorun.sh', { create: true });
+        const aw = await afWrite.createWritable();
+        await aw.write(merged);
+        await aw.close();
+        setStatus('Updated autorun.sh (existing lines preserved).', 'ok');
+      } catch (e) {
+        if (e && e.name === 'AbortError') {
+          setStatus('Cancelled.', '');
+        } else {
+          setStatus('Write failed: ' + (e && e.message ? e.message : String(e)), 'err');
+        }
+      }
+    });
+  </script>
+</body>
+</html>

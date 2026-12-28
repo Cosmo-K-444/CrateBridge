@@ -639,12 +639,20 @@ void test_vault_controls_ui_web_and_kit_builder() {
   CHECK(cr_ok.status == 201);
   auto dup_res = web_srv.handle_duplicate_profile("nas1");
   CHECK(dup_res.status == 201);
-  state.health.connected_profile_id = "nas1";
+  state.health.mark_profile_connected("nas1");
+  CHECK(state.health.is_profile_connected("nas1"));
+  state.health.mark_profile_connected("nas2");
+  CHECK(state.health.is_profile_connected("nas1"));
+  CHECK(state.health.is_profile_connected("nas2"));
+  CHECK(state.health.connected_profile_ids.size() == 2);
   CHECK(web_srv.handle_update_profile("nas1", R"({"share":"Other"})").status == 409);
   CHECK(web_srv.handle_delete_profile("nas1").status == 409);
   CHECK(web_srv.handle_connect_profile("nas1").status == 202 && connect_calls == 1);
   CHECK(web_srv.handle_disconnect_profile("nas1").status == 202 && disconnect_calls == 1);
-  state.health.connected_profile_id.clear();
+  state.health.mark_profile_disconnected("nas1");
+  CHECK(!state.health.is_profile_connected("nas1"));
+  CHECK(state.health.is_profile_connected("nas2"));
+  state.health.mark_profile_disconnected("nas2");
   CHECK(web_srv.handle_update_profile("nas1", R"({"share":"Samples2"})").status == 200);
   CHECK(web_srv.handle_delete_profile("nas1").status == 200);
 

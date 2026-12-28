@@ -151,6 +151,7 @@ std::string WebCompanionServer::build_safe_status_json(
                                                            : "standalone_takeover";
   j["lan_ip"] = detect_lan_ipv4();
   j["connected_profile_id"] = state.health.connected_profile_id;
+  j["connected_profile_ids"] = state.health.connected_profile_ids;
   j["vault_unlocked"] = vault.is_unlocked();
   j["vault_dont_ask_again"] = vault.is_dont_ask_again_enabled();
   j["vault_threat_model"] = CredentialVault::kThreatModelNotice;
@@ -167,8 +168,7 @@ std::string WebCompanionServer::build_safe_status_json(
         {"subpath", p.subpath},
         {"username", p.username},
         {"guest", p.guest},
-        {"connected", !state.health.connected_profile_id.empty() &&
-                          state.health.connected_profile_id == p.id},
+        {"connected", state.health.is_profile_connected(p.id)},
     });
   }
   return j.dump(2);
@@ -481,8 +481,7 @@ WebApiResponse WebCompanionServer::handle_update_profile(const std::string& id,
   std::function<void()> notify;
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
-    if (!state_.health.connected_profile_id.empty() &&
-        state_.health.connected_profile_id == id) {
+    if (state_.health.is_profile_connected(id)) {
       return {409, R"({"ok":false,"error":"disconnect mount before editing"})"};
     }
     auto it = std::find_if(state_.settings.profiles.begin(), state_.settings.profiles.end(),
@@ -539,8 +538,7 @@ WebApiResponse WebCompanionServer::handle_delete_profile(const std::string& id) 
   std::function<void()> notify;
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
-    if (!state_.health.connected_profile_id.empty() &&
-        state_.health.connected_profile_id == id) {
+    if (state_.health.is_profile_connected(id)) {
       return {409, R"({"ok":false,"error":"disconnect mount before deleting"})"};
     }
     auto it = std::find_if(state_.settings.profiles.begin(), state_.settings.profiles.end(),
@@ -613,12 +611,18 @@ WebApiResponse WebCompanionServer::handle_connect_profile(const std::string& id)
 
 WebApiResponse WebCompanionServer::handle_disconnect_profile(const std::string& id) {
   std::function<void()> cb;
+  std::function<void(const std::string&)> cb_id;
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
-    if (state_.health.connected_profile_id != id) {
+    if (!state_.health.is_profile_connected(id)) {
       return {409, R"({"ok":false,"error":"profile is not currently connected"})"};
     }
+    cb_id = callbacks_.on_disconnect_profile_id;
     cb = callbacks_.on_disconnect_profile;
+  }
+  if (cb_id) {
+    cb_id(id);
+    return {202, nlohmann::json{{"ok", true}, {"queued", true}, {"id", id}}.dump()};
   }
   if (!cb) {
     return {503, R"({"ok":false,"error":"device disconnect handler unavailable"})"};

@@ -190,6 +190,9 @@ int main(int argc, char** argv) {
     ui.enqueue_web_connect_profile(id);
   };
   web_cbs.on_disconnect_profile = [&ui]() { ui.enqueue_web_disconnect_profile(); };
+  web_cbs.on_disconnect_profile_id = [&ui](const std::string& id) {
+    ui.enqueue_web_disconnect_profile_id(id);
+  };
   web_cbs.on_vault_changed = [&ui]() { ui.enqueue_web_refresh_ui(); };
   web.set_callbacks(std::move(web_cbs));
 

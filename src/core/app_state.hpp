@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -46,12 +47,41 @@ struct HealthStatus {
   std::string start_time_utc;
   std::string active_source_label;
   std::string connected_profile_id;
+  std::vector<std::string> connected_profile_ids;
   std::string last_error;
   std::string last_restore_result;
   bool alsa_open = false;
   bool drm_active = false;
   bool afp_helper_connected = false;
   std::vector<std::string> connection_history;
+
+  bool is_profile_connected(const std::string& id) const {
+    if (id.empty()) return false;
+    if (std::find(connected_profile_ids.begin(), connected_profile_ids.end(), id) !=
+        connected_profile_ids.end()) {
+      return true;
+    }
+    return connected_profile_id == id;
+  }
+
+  void mark_profile_connected(const std::string& id) {
+    if (id.empty()) return;
+    if (std::find(connected_profile_ids.begin(), connected_profile_ids.end(), id) ==
+        connected_profile_ids.end()) {
+      connected_profile_ids.push_back(id);
+    }
+    connected_profile_id = id;
+  }
+
+  void mark_profile_disconnected(const std::string& id) {
+    connected_profile_ids.erase(
+        std::remove(connected_profile_ids.begin(), connected_profile_ids.end(), id),
+        connected_profile_ids.end());
+    if (connected_profile_id == id) {
+      connected_profile_id =
+          connected_profile_ids.empty() ? std::string{} : connected_profile_ids.back();
+    }
+  }
 
   void record_connection_event(const std::string& entry) {
     connection_history.push_back(entry);

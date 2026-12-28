@@ -2,10 +2,15 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <sstream>
+#ifndef _WIN32
+#include <sys/wait.h>
+#endif
 
 #include "core/logger.hpp"
 #include "core/path_safety.hpp"
@@ -26,6 +31,7 @@
 #include "preview/preview_player.hpp"
 #include "preview/xpj_target_reader.hpp"
 #include "transfer/transfer_queue.hpp"
+#include "vfs/vfs_protocol.hpp"
 
 #if CRATEBRIDGE_HAVE_LVGL
 #include <lvgl.h>
@@ -58,6 +64,36 @@ std::string clean_subpath(std::string s) {
   while (!s.empty() && s.front() == '/') s.erase(s.begin());
   while (!s.empty() && s.back() == '/') s.pop_back();
   return s;
+}
+
+std::string format_profile_display(const SourceProfile& p) {
+  std::string d = vfs::format_display_label(p.label, p.share, p.subpath);
+  return d.empty() ? (p.share.empty() ? p.id : p.share) : d;
+}
+
+std::string format_profile_sidebar(const SourceProfile& p) {
+  std::string d = vfs::format_mount_folder_name(p.label, p.share, p.subpath);
+  return d.empty() ? (p.share.empty() ? p.id : p.share) : d;
+}
+
+std::string shell_quote_single(const std::string& s) {
+  std::string out = "'";
+  for (char c : s) {
+    if (c == '\'') out += "'\\''";
+    else out.push_back(c);
+  }
+  out.push_back('\'');
+  return out;
+}
+
+bool file_contains_text(const fs::path& path, const std::string& needle) {
+  std::ifstream ifs(path);
+  if (!ifs) return false;
+  std::string line;
+  while (std::getline(ifs, line)) {
+    if (line.find(needle) != std::string::npos) return true;
+  }
+  return false;
 }
 
 std::string format_size(std::uint64_t bytes) {
@@ -115,16 +151,23 @@ std::string choose_local_export_dir() {
 constexpr std::uint32_t kColBg = 0x000000;
 constexpr std::uint32_t kColPanel = 0x0C0C0D;
 constexpr std::uint32_t kColBar = 0x0C0C0D;
+constexpr std::uint32_t kColBarHi = 0x131316;
+constexpr std::uint32_t kColSideHi = 0x101012;
 constexpr std::uint32_t kColCard = 0x181818;
+constexpr std::uint32_t kColCardHi = 0x1D1D20;
+constexpr std::uint32_t kColBtnHi = 0x1E1E21;
 constexpr std::uint32_t kColPressed = 0x262629;
 constexpr std::uint32_t kColBorder = 0x2A2E35;
 constexpr std::uint32_t kColText = 0xF8FAFC;
 constexpr std::uint32_t kColMuted = 0x94A3B8;
 constexpr std::uint32_t kColAccent = 0xE11D48;
+constexpr std::uint32_t kColAccentHi = 0xF02753;
 constexpr std::uint32_t kColSelBg = 0x240912;
+constexpr std::uint32_t kColSelEnd = 0x17080E;
 constexpr std::uint32_t kColFolder = 0xF8FAFC;
 constexpr std::uint32_t kColWarn = 0xF59E0B;
 constexpr std::uint32_t kColDanger = 0x991B1B;
+constexpr std::uint32_t kColDangerHi = 0xA91F1F;
 constexpr std::uint32_t kColBtn = 0x181818;
 constexpr int kWaveBars = 56;
 constexpr int kWaveHeight = 96;
@@ -157,14 +200,23 @@ lv_obj_t* make_btn(lv_obj_t* parent, const char* text, int w, int h,
                    std::uint32_t bg, lv_event_cb_t cb, void* user_data) {
   lv_obj_t* b = lv_button_create(parent);
   if (w > 0 && h > 0) lv_obj_set_size(b, w, h);
-  lv_obj_set_style_bg_color(b, lv_color_hex(bg), 0);
+  const std::uint32_t grad_top =
+      (bg == kColAccent) ? kColAccentHi
+      : (bg == kColDanger) ? kColDangerHi
+      : (bg == kColBtn || bg == kColCard) ? kColBtnHi
+      : bg;
+  lv_obj_set_style_bg_color(b, lv_color_hex(grad_top), 0);
+  lv_obj_set_style_bg_grad_color(b, lv_color_hex(bg), 0);
+  lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_VER, 0);
   lv_obj_set_style_bg_color(b, lv_color_hex(kColPressed), LV_STATE_PRESSED);
+  lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_NONE, LV_STATE_PRESSED);
   lv_obj_set_style_border_width(b, 1, 0);
-  lv_obj_set_style_border_color(b, lv_color_hex(kColBorder), 0);
+  lv_obj_set_style_border_color(
+      b, lv_color_hex(bg == kColAccent ? 0xFB486E : (bg == kColDanger ? 0xB91C1C : kColBorder)), 0);
   lv_obj_set_style_border_color(b, lv_color_hex(kColAccent), LV_STATE_PRESSED);
-  lv_obj_set_style_radius(b, 3, 0);
+  lv_obj_set_style_radius(b, 5, 0);
   lv_obj_set_style_shadow_width(b, 0, 0);
-  lv_obj_set_style_pad_hor(b, 8, 0);
+  lv_obj_set_style_pad_hor(b, 10, 0);
   lv_obj_set_style_pad_ver(b, 4, 0);
   if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, user_data);
   lv_obj_t* lbl = lv_label_create(b);
@@ -342,8 +394,101 @@ void AppUi::stop_worker() {
   preview_loading_ = false;
 }
 
+RemoteSource* AppUi::current_browse_source() const {
+  if (active_kind_ == SourceKind::Local) {
+    return local_source_.get();
+  }
+  if (!active_profile_id_.empty()) {
+    auto it = mounted_sources_.find(active_profile_id_);
+    if (it != mounted_sources_.end()) return it->second.get();
+  }
+  return nullptr;
+}
+
+std::string AppUi::boot_launcher_dir() const {
+  if (!state_.settings_path.empty()) {
+    fs::path parent = fs::path(state_.settings_path).parent_path();
+    if (!parent.empty()) return parent.string();
+  }
+  return fs::current_path().string();
+}
+
+void AppUi::probe_boot_persistence_state() {
+  std::error_code ec;
+  bool unit_present = fs::exists("/run/systemd/system/cratebridge-daemon.service", ec);
+  bool autorun_marked = false;
+  fs::path launcher_dir(boot_launcher_dir());
+  fs::path drive_root = launcher_dir.parent_path().parent_path();
+  if (!drive_root.empty()) {
+    autorun_marked = file_contains_text(drive_root / "autorun.sh", "# BEGIN CrateBridge");
+  }
+  boot_auto_mount_ = unit_present || autorun_marked;
+
+  bool save_found = false;
+  bool save_enabled = true;
+  for (const char* dropin : {
+           "/run/systemd/system/acvs.service.d/cratebridge.conf",
+           "/run/systemd/system/inmusic-mpc.service.d/cratebridge.conf"}) {
+    if (fs::exists(dropin, ec)) {
+      save_found = true;
+      save_enabled = file_contains_text(dropin, "CRATEBRIDGE_ALLOW_SAVE=1");
+      break;
+    }
+  }
+  if (save_found) {
+    boot_allow_save_ = save_enabled;
+  }
+#if CRATEBRIDGE_HAVE_LVGL
+  if (boot_auto_sw_) {
+    if (boot_auto_mount_) lv_obj_add_state(static_cast<lv_obj_t*>(boot_auto_sw_), LV_STATE_CHECKED);
+    else lv_obj_remove_state(static_cast<lv_obj_t*>(boot_auto_sw_), LV_STATE_CHECKED);
+  }
+  if (boot_save_sw_) {
+    if (boot_allow_save_) lv_obj_add_state(static_cast<lv_obj_t*>(boot_save_sw_), LV_STATE_CHECKED);
+    else lv_obj_remove_state(static_cast<lv_obj_t*>(boot_save_sw_), LV_STATE_CHECKED);
+  }
+#endif
+}
+
+void AppUi::apply_boot_persistence(bool enable_boot, bool allow_save) {
+  std::string ldir = boot_launcher_dir();
+  std::string cmd;
+  if (enable_boot) {
+    cmd = "sh " + shell_quote_single(ldir + "/startup-addin/install-addin.sh") +
+          " --install" + (allow_save ? "" : " --read-only") + " >/dev/null 2>&1";
+  } else {
+    cmd = "sh " + shell_quote_single(ldir + "/startup-addin/uninstall-addin.sh") +
+          " >/dev/null 2>&1";
+  }
+  set_mount_inline_msg(enable_boot ? "Applying Boot Auto-Mount..." : "Removing Boot Auto-Mount...", false);
+  enqueue_worker_task([this, cmd, enable_boot, allow_save]() {
+    int raw_rc = std::system(cmd.c_str());
+    int exit_rc = raw_rc;
+#ifndef _WIN32
+    if (raw_rc >= 0 && WIFEXITED(raw_rc)) exit_rc = WEXITSTATUS(raw_rc);
+#endif
+    post_ui_update([this, exit_rc, enable_boot, allow_save]() {
+      if (exit_rc == 0) {
+        boot_auto_mount_ = enable_boot;
+        boot_allow_save_ = allow_save;
+        set_mount_inline_msg(
+            enable_boot
+                ? (allow_save ? "Boot Auto-Mount enabled (Save ON)."
+                              : "Boot Auto-Mount enabled (Read-Only).")
+                : "Boot Auto-Mount disabled.",
+            false);
+      } else {
+        set_mount_inline_msg(
+            "Boot setting failed (rc=" + std::to_string(exit_rc) + ").", true);
+        probe_boot_persistence_state();
+      }
+    });
+  });
+}
+
 void AppUi::enqueue_web_refresh_ui() {
   post_ui_update([this]() {
+    rebuild_sidebar_mounts();
     rebuild_mount_list();
     update_top_bar();
     refresh_web_page();
@@ -360,6 +505,12 @@ void AppUi::enqueue_web_connect_profile(const std::string& profile_id) {
 void AppUi::enqueue_web_disconnect_profile() {
   post_ui_update([this]() {
     disconnect_active_mount();
+  });
+}
+
+void AppUi::enqueue_web_disconnect_profile_id(const std::string& profile_id) {
+  post_ui_update([this, profile_id]() {
+    disconnect_profile_by_id(profile_id);
   });
 }
 
@@ -397,6 +548,8 @@ bool AppUi::initialize(std::uint32_t width, std::uint32_t height) {
   }
 
   build_layout(width, height);
+  probe_boot_persistence_state();
+  rebuild_sidebar_mounts();
   update_top_bar();
   update_sidebar_highlight();
   update_transport_labels();
@@ -423,18 +576,20 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   const int kBotH = 104;
   const int kSideW = 192;
   const int kMidH = H - kTopH - kBotH;
-  const int kMainW = W - kSideW;
 
   lv_obj_t* scr = lv_screen_active();
   lv_obj_set_style_bg_color(scr, lv_color_hex(kColBg), 0);
   lv_obj_set_style_text_color(scr, lv_color_hex(kColText), 0);
   lv_obj_set_scrollable(scr, false);
 
-  // ---------------- TOP BAR (64 px) ----------------
+  // ---------------- TOP BAR (68 px) ----------------
+  const int kTopH2 = 68;
   lv_obj_t* top = lv_obj_create(scr);
-  lv_obj_set_size(top, W, kTopH);
+  lv_obj_set_size(top, W, kTopH2);
   lv_obj_align(top, LV_ALIGN_TOP_LEFT, 0, 0);
-  lv_obj_set_style_bg_color(top, lv_color_hex(kColBar), 0);
+  lv_obj_set_style_bg_color(top, lv_color_hex(kColBarHi), 0);
+  lv_obj_set_style_bg_grad_color(top, lv_color_hex(kColBar), 0);
+  lv_obj_set_style_bg_grad_dir(top, LV_GRAD_DIR_VER, 0);
   lv_obj_set_style_border_width(top, 1, 0);
   lv_obj_set_style_border_side(top, LV_BORDER_SIDE_BOTTOM, 0);
   lv_obj_set_style_border_color(top, lv_color_hex(kColBorder), 0);
@@ -448,7 +603,8 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
 
   // Single-line breadcrumb with explicit height so DOTS never wraps.
   lv_obj_t* bc = make_lbl(top, "Local /", kColMuted);
-  lv_obj_set_size(bc, 500, 20);
+  lv_obj_set_style_text_font(bc, &lv_font_montserrat_16, 0);
+  lv_obj_set_size(bc, 500, 22);
   lv_label_set_long_mode(bc, LV_LABEL_LONG_MODE_DOTS);
   lv_obj_align(bc, LV_ALIGN_LEFT_MID, 16, 15);
   breadcrumb_label_ = bc;
@@ -502,11 +658,14 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
       this);
   lv_obj_align(exit_btn, LV_ALIGN_RIGHT_MID, -12, 0);
 
-  // ---------------- LEFT SIDEBAR (192 px, 6 items; Kit Builder hidden) ----------------
+  // ---------------- LEFT SIDEBAR (214 px, dynamic per-mount buttons) ----------------
+  const int kSideW2 = 214;
   lv_obj_t* side = lv_obj_create(scr);
-  lv_obj_set_size(side, kSideW, kMidH);
-  lv_obj_align(side, LV_ALIGN_TOP_LEFT, 0, kTopH);
-  lv_obj_set_style_bg_color(side, lv_color_hex(kColPanel), 0);
+  lv_obj_set_size(side, kSideW2, kMidH - 4);
+  lv_obj_align(side, LV_ALIGN_TOP_LEFT, 0, kTopH2);
+  lv_obj_set_style_bg_color(side, lv_color_hex(kColSideHi), 0);
+  lv_obj_set_style_bg_grad_color(side, lv_color_hex(kColPanel), 0);
+  lv_obj_set_style_bg_grad_dir(side, LV_GRAD_DIR_VER, 0);
   lv_obj_set_style_border_width(side, 1, 0);
   lv_obj_set_style_border_side(side, LV_BORDER_SIDE_RIGHT, 0);
   lv_obj_set_style_border_color(side, lv_color_hex(kColBorder), 0);
@@ -514,19 +673,33 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_style_pad_all(side, 12, 0);
   lv_obj_set_flex_flow(side, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_style_pad_row(side, 8, 0);
-  lv_obj_set_scrollable(side, false);
+  lv_obj_set_scrollable(side, true);
+  lv_obj_set_scrollbar_mode(side, LV_SCROLLBAR_MODE_AUTO);
 
   auto add_side = [&](const char* label, lv_event_cb_t cb) -> void* {
-    return make_btn(side, label, kSideW - 24, 50, kColBtn, cb, this);
+    lv_obj_t* b = make_btn(side, label, kSideW2 - 24, 52, kColBtn, cb, this);
+    lv_obj_set_style_text_font(lv_obj_get_child(b, 0), &lv_font_montserrat_18, 0);
+    return b;
   };
   side_btn_local_ = add_side("Local Storage", [](lv_event_t* e) {
     static_cast<AppUi*>(lv_event_get_user_data(e))->select_source(SourceKind::Local);
   });
-  side_btn_smb_ = add_side("SMB2/3 Share", [](lv_event_t* e) {
-    static_cast<AppUi*>(lv_event_get_user_data(e))->select_source(SourceKind::Smb);
-  });
+
+  // Dynamic container for per-mount IP-free sidebar buttons.
+  lv_obj_t* mbox = lv_obj_create(side);
+  lv_obj_set_size(mbox, kSideW2 - 24, LV_SIZE_CONTENT);
+  lv_obj_set_style_bg_opa(mbox, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(mbox, 0, 0);
+  lv_obj_set_style_pad_all(mbox, 0, 0);
+  lv_obj_set_style_pad_row(mbox, 8, 0);
+  lv_obj_set_flex_flow(mbox, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_scrollable(mbox, false);
+  side_mounts_box_ = mbox;
+
   side_btn_mounts_ = add_side("Mounts / Vault", [](lv_event_t* e) {
-    static_cast<AppUi*>(lv_event_get_user_data(e))->set_screen(UiScreen::MountsVault);
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    self->probe_boot_persistence_state();
+    self->set_screen(UiScreen::MountsVault);
   });
   side_btn_web_ = add_side("Web Companion", [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
@@ -540,10 +713,12 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   });
 
   // ---------------- CENTER CONTAINERS ----------------
+  const int kMainW2 = W - kSideW2;
+  const int kMidH2 = H - kTopH2 - kBotH;
   auto make_center = [&]() {
     lv_obj_t* p = lv_obj_create(scr);
-    lv_obj_set_size(p, kMainW, kMidH);
-    lv_obj_align(p, LV_ALIGN_TOP_LEFT, kSideW, kTopH);
+    lv_obj_set_size(p, kMainW2, kMidH2);
+    lv_obj_align(p, LV_ALIGN_TOP_LEFT, kSideW2, kTopH2);
     lv_obj_set_style_bg_color(p, lv_color_hex(kColBg), 0);
     lv_obj_set_style_text_color(p, lv_color_hex(kColText), 0);
     lv_obj_set_style_border_width(p, 0, 0);
@@ -558,7 +733,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_scrollable(pb, false);
 
   lv_obj_t* brow_bar = lv_obj_create(pb);
-  lv_obj_set_size(brow_bar, kMainW - 24, 48);
+  lv_obj_set_size(brow_bar, kMainW2 - 24, 48);
   lv_obj_align(brow_bar, LV_ALIGN_TOP_LEFT, 0, 0);
   lv_obj_set_style_bg_opa(brow_bar, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(brow_bar, 0, 0);
@@ -602,12 +777,12 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
 
   // Clickable breadcrumb bar
   lv_obj_t* bc_bar = lv_obj_create(pb);
-  lv_obj_set_size(bc_bar, kMainW - 24, 36);
+  lv_obj_set_size(bc_bar, kMainW2 - 24, 40);
   lv_obj_align(bc_bar, LV_ALIGN_TOP_LEFT, 0, 56);
   lv_obj_set_style_bg_color(bc_bar, lv_color_hex(kColPanel), 0);
   lv_obj_set_style_border_width(bc_bar, 1, 0);
   lv_obj_set_style_border_color(bc_bar, lv_color_hex(kColBorder), 0);
-  lv_obj_set_style_radius(bc_bar, 3, 0);
+  lv_obj_set_style_radius(bc_bar, 5, 0);
   lv_obj_set_style_pad_hor(bc_bar, 6, 0);
   lv_obj_set_style_pad_ver(bc_bar, 3, 0);
   lv_obj_set_flex_flow(bc_bar, LV_FLEX_FLOW_ROW);
@@ -617,12 +792,12 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   browse_breadcrumb_bar_ = bc_bar;
 
   lv_obj_t* fl = lv_obj_create(pb);
-  lv_obj_set_size(fl, kMainW - 356, kMidH - 152);
-  lv_obj_align(fl, LV_ALIGN_TOP_LEFT, 0, 100);
+  lv_obj_set_size(fl, kMainW2 - 348, kMidH2 - 158);
+  lv_obj_align(fl, LV_ALIGN_TOP_LEFT, 0, 104);
   lv_obj_set_style_bg_color(fl, lv_color_hex(kColPanel), 0);
   lv_obj_set_style_border_width(fl, 1, 0);
   lv_obj_set_style_border_color(fl, lv_color_hex(kColBorder), 0);
-  lv_obj_set_style_radius(fl, 3, 0);
+  lv_obj_set_style_radius(fl, 6, 0);
   lv_obj_set_style_pad_all(fl, 8, 0);
   lv_obj_set_style_pad_row(fl, 6, 0);
   lv_obj_set_style_pad_column(fl, 8, 0);
@@ -632,28 +807,31 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
 
   // Right-hand inspector with peak-envelope waveform preview
   lv_obj_t* detail_card = lv_obj_create(pb);
-  lv_obj_set_size(detail_card, 320, kMidH - 152);
-  lv_obj_align(detail_card, LV_ALIGN_TOP_RIGHT, 0, 100);
-  lv_obj_set_style_bg_color(detail_card, lv_color_hex(kColPanel), 0);
+  lv_obj_set_size(detail_card, 312, kMidH2 - 158);
+  lv_obj_align(detail_card, LV_ALIGN_TOP_RIGHT, 0, 104);
+  lv_obj_set_style_bg_color(detail_card, lv_color_hex(0x141416), 0);
+  lv_obj_set_style_bg_grad_color(detail_card, lv_color_hex(kColPanel), 0);
+  lv_obj_set_style_bg_grad_dir(detail_card, LV_GRAD_DIR_VER, 0);
   lv_obj_set_style_border_width(detail_card, 1, 0);
   lv_obj_set_style_border_color(detail_card, lv_color_hex(kColBorder), 0);
-  lv_obj_set_style_radius(detail_card, 3, 0);
-  lv_obj_set_style_pad_all(detail_card, 12, 0);
+  lv_obj_set_style_radius(detail_card, 6, 0);
+  lv_obj_set_style_pad_all(detail_card, 14, 0);
   lv_obj_set_scrollable(detail_card, false);
 
   lv_obj_t* detail_lbl = make_lbl(detail_card, "Select a file or folder.", kColText);
-  lv_obj_set_width(detail_lbl, 294);
+  lv_obj_set_style_text_font(detail_lbl, &lv_font_montserrat_18, 0);
+  lv_obj_set_width(detail_lbl, 282);
   lv_label_set_long_mode(detail_lbl, LV_LABEL_LONG_MODE_WRAP);
   lv_obj_align(detail_lbl, LV_ALIGN_TOP_LEFT, 0, 0);
   file_detail_label_ = detail_lbl;
 
   lv_obj_t* wf = lv_obj_create(detail_card);
-  lv_obj_set_size(wf, 294, kWaveHeight + 16);
+  lv_obj_set_size(wf, 282, kWaveHeight + 16);
   lv_obj_align(wf, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-  lv_obj_set_style_bg_color(wf, lv_color_hex(kColPanel), 0);
+  lv_obj_set_style_bg_color(wf, lv_color_hex(kColBg), 0);
   lv_obj_set_style_border_width(wf, 1, 0);
   lv_obj_set_style_border_color(wf, lv_color_hex(kColBorder), 0);
-  lv_obj_set_style_radius(wf, 3, 0);
+  lv_obj_set_style_radius(wf, 5, 0);
   lv_obj_set_style_pad_hor(wf, 6, 0);
   lv_obj_set_style_pad_ver(wf, 8, 0);
   lv_obj_set_flex_flow(wf, LV_FLEX_FLOW_ROW);
@@ -674,12 +852,13 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   }
 
   lv_obj_t* st_lbl = make_lbl(pb, status_text_.empty() ? "Ready." : status_text_.c_str(), kColAccent);
-  lv_obj_set_size(st_lbl, kMainW - 24, 20);
+  lv_obj_set_style_text_font(st_lbl, &lv_font_montserrat_16, 0);
+  lv_obj_set_size(st_lbl, kMainW2 - 24, 22);
   lv_label_set_long_mode(st_lbl, LV_LABEL_LONG_MODE_DOTS);
   lv_obj_align(st_lbl, LV_ALIGN_BOTTOM_LEFT, 0, 0);
   status_label_ = st_lbl;
 
-  // 2) MOUNTS / VAULT PANEL (scrollable so tall keyboard never hides inputs)
+  // 2) MOUNTS / VAULT PANEL (compact form for expanded saved-mount list)
   lv_obj_t* pm = make_center();
   panel_mounts_ = pm;
   lv_obj_set_hidden(pm, true);
@@ -687,21 +866,24 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_scrollbar_mode(pm, LV_SCROLLBAR_MODE_AUTO);
 
   lv_obj_t* mhdr = make_lbl(pm, "MOUNTS & VAULT", kColText);
-  lv_obj_set_style_text_font(mhdr, &lv_font_montserrat_16, 0);
+  lv_obj_set_style_text_font(mhdr, &lv_font_montserrat_20, 0);
   lv_obj_align(mhdr, LV_ALIGN_TOP_LEFT, 0, 0);
 
   lv_obj_t* mform = lv_obj_create(pm);
-  lv_obj_set_size(mform, 540, 384);
+  lv_obj_set_size(mform, 560, 326);
   lv_obj_align(mform, LV_ALIGN_TOP_LEFT, 0, 30);
-  lv_obj_set_style_bg_color(mform, lv_color_hex(kColCard), 0);
+  lv_obj_set_style_bg_color(mform, lv_color_hex(kColCardHi), 0);
+  lv_obj_set_style_bg_grad_color(mform, lv_color_hex(kColCard), 0);
+  lv_obj_set_style_bg_grad_dir(mform, LV_GRAD_DIR_VER, 0);
   lv_obj_set_style_border_width(mform, 1, 0);
   lv_obj_set_style_border_color(mform, lv_color_hex(kColBorder), 0);
-  lv_obj_set_style_radius(mform, 3, 0);
+  lv_obj_set_style_radius(mform, 6, 0);
   lv_obj_set_style_text_color(mform, lv_color_hex(kColText), 0);
   lv_obj_set_style_pad_all(mform, 12, 0);
   lv_obj_set_scrollable(mform, false);
 
   lv_obj_t* ft = make_lbl(mform, "Add Mount Profile", kColAccent);
+  lv_obj_set_style_text_font(ft, &lv_font_montserrat_18, 0);
   lv_obj_align(ft, LV_ALIGN_TOP_LEFT, 0, -2);
   mount_form_title_ = ft;
 
@@ -711,24 +893,24 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     return l;
   };
 
-  make_field_lbl(mform, "Protocol", 0, 20);
+  make_field_lbl(mform, "Protocol", 0, 22);
   lv_obj_t* dd = lv_dropdown_create(mform);
   lv_dropdown_set_options(dd, "SMB2/3");
   lv_obj_set_style_bg_color(dd, lv_color_hex(kColPanel), 0);
   lv_obj_set_style_text_color(dd, lv_color_hex(kColText), 0);
   lv_obj_set_style_border_color(dd, lv_color_hex(kColBorder), 0);
-  lv_obj_set_style_radius(dd, 3, 0);
-  lv_obj_set_size(dd, 230, 40);
-  lv_obj_align(dd, LV_ALIGN_TOP_LEFT, 0, 38);
+  lv_obj_set_style_radius(dd, 4, 0);
+  lv_obj_set_size(dd, 180, 38);
+  lv_obj_align(dd, LV_ALIGN_TOP_LEFT, 0, 40);
   mount_kind_dd_ = dd;
 
   lv_obj_t* guest_lbl = make_lbl(mform, "Guest", kColText);
-  lv_obj_align(guest_lbl, LV_ALIGN_TOP_LEFT, 256, 48);
+  lv_obj_align(guest_lbl, LV_ALIGN_TOP_LEFT, 196, 48);
 
   lv_obj_t* gsw = lv_switch_create(mform);
   style_switch_crimson(gsw);
   lv_obj_remove_state(gsw, LV_STATE_CHECKED);
-  lv_obj_align(gsw, LV_ALIGN_TOP_LEFT, 320, 44);
+  lv_obj_align(gsw, LV_ALIGN_TOP_LEFT, 256, 44);
   lv_obj_add_event_cb(gsw, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     bool is_guest = lv_obj_has_state(static_cast<lv_obj_t*>(self->mount_guest_sw_), LV_STATE_CHECKED);
@@ -743,7 +925,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     style_textarea(ta);
     lv_textarea_set_placeholder_text(ta, ph);
     if (pass) lv_textarea_set_password_mode(ta, true);
-    lv_obj_set_size(ta, w, 40);
+    lv_obj_set_size(ta, w, 38);
     lv_obj_align(ta, LV_ALIGN_TOP_LEFT, x, y + 18);
     lv_obj_set_user_data(ta, reinterpret_cast<void*>(static_cast<std::uintptr_t>(ip_mode ? 1 : 0)));
     lv_obj_add_event_cb(ta, [](lv_event_t* e) {
@@ -756,12 +938,12 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     }, LV_EVENT_FOCUSED, this);
     return ta;
   };
-  mount_host_ta_ = make_ta(mform, "Host / IP", "NAS IP / hostname", 0, 84, 514, false, true);
-  mount_share_ta_ = make_ta(mform, "Share / Volume", "Samples", 0, 148, 266, false, false);
-  mount_subpath_ta_ = make_ta(mform, "Folder / Subpath", "optional", 278, 148, 236, false, false);
-  mount_user_ta_ = make_ta(mform, "Username", "username", 0, 212, 266, false, false);
-  mount_pass_ta_ = make_ta(mform, "Password", "blank keeps saved", 278, 212, 190, true, false);
-  lv_obj_t* mp_eye = make_btn(mform, LV_SYMBOL_EYE_CLOSE, 40, 40, kColPanel, [](lv_event_t* e) {
+  mount_host_ta_ = make_ta(mform, "Host / IP", "NAS IP / hostname", 0, 82, 534, false, true);
+  mount_share_ta_ = make_ta(mform, "Share / Volume", "Samples", 0, 142, 272, false, false);
+  mount_subpath_ta_ = make_ta(mform, "Folder / Subpath", "optional", 282, 142, 252, false, false);
+  mount_user_ta_ = make_ta(mform, "Username", "username", 0, 202, 272, false, false);
+  mount_pass_ta_ = make_ta(mform, "Password", "blank keeps saved", 282, 202, 204, true, false);
+  lv_obj_t* mp_eye = make_btn(mform, LV_SYMBOL_EYE_CLOSE, 42, 38, kColPanel, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     self->mount_pass_visible_ = !self->mount_pass_visible_;
     if (self->mount_pass_ta_) {
@@ -773,11 +955,11 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
                         self->mount_pass_visible_ ? LV_SYMBOL_EYE_OPEN : LV_SYMBOL_EYE_CLOSE);
     }
   }, this);
-  lv_obj_align(mp_eye, LV_ALIGN_TOP_LEFT, 474, 230);
+  lv_obj_align(mp_eye, LV_ALIGN_TOP_LEFT, 492, 220);
   mount_pass_eye_btn_ = mp_eye;
   mount_pass_eye_label_ = lv_obj_get_child(mp_eye, 0);
 
-  lv_obj_t* add_conn_btn = make_btn(mform, "Add & Connect", 210, 48, kColAccent, [](lv_event_t* e) {
+  lv_obj_t* add_conn_btn = make_btn(mform, "Add & Connect", 210, 44, kColAccent, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     self->hide_keyboard();
     self->clear_mount_inline_msg();
@@ -794,7 +976,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     p.guest = lv_obj_has_state(static_cast<lv_obj_t*>(self->mount_guest_sw_), LV_STATE_CHECKED);
     p.username = p.guest ? std::string{} : ta_text(self->mount_user_ta_);
     std::string typed_pass = p.guest ? std::string{} : ta_text(self->mount_pass_ta_);
-    p.label = p.host + "/" + p.share + (p.subpath.empty() ? "" : ("/" + p.subpath));
+    p.label = p.share + (p.subpath.empty() ? "" : ("/" + p.subpath));
 
     if (WebCompanionServer::is_duplicate_profile(self->state_.settings.profiles, p, self->editing_profile_id_)) {
       self->set_mount_inline_msg("Identical saved mount already exists.", true);
@@ -802,7 +984,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     }
 
     if (!self->editing_profile_id_.empty()) {
-      if (self->state_.health.connected_profile_id == self->editing_profile_id_) {
+      if (self->state_.health.is_profile_connected(self->editing_profile_id_)) {
         self->set_mount_inline_msg("Disconnect mount before editing.", true);
         return;
       }
@@ -824,6 +1006,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
       self->persist_settings();
       self->editing_profile_id_.clear();
       self->update_mount_form_mode();
+      self->rebuild_sidebar_mounts();
       self->rebuild_mount_list();
       self->set_mount_inline_msg("Profile updated.", false);
       self->connect_profile_by_id(p.id);
@@ -846,49 +1029,55 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     }
     self->state_.settings.profiles.push_back(p);
     self->persist_settings();
+    self->rebuild_sidebar_mounts();
     self->rebuild_mount_list();
     self->connect_profile_by_id(p.id);
   }, this);
   lv_obj_align(add_conn_btn, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+  lv_obj_set_style_text_font(lv_obj_get_child(add_conn_btn, 0), &lv_font_montserrat_18, 0);
   mount_save_btn_label_ = lv_obj_get_child(add_conn_btn, 0);
 
-  lv_obj_t* cancel_edit_btn = make_btn(mform, "Cancel Edit", 120, 48, kColPanel, [](lv_event_t* e) {
+  lv_obj_t* cancel_edit_btn = make_btn(mform, "Cancel Edit", 126, 44, kColPanel, [](lv_event_t* e) {
     static_cast<AppUi*>(lv_event_get_user_data(e))->cancel_profile_edit();
   }, this);
   lv_obj_align_to(cancel_edit_btn, add_conn_btn, LV_ALIGN_OUT_RIGHT_MID, 10, 0);
   lv_obj_set_hidden(cancel_edit_btn, true);
   mount_cancel_edit_btn_ = cancel_edit_btn;
 
+  // Expanded saved mounts list (232 px height -> comfortable room under Add Mount Profile)
   lv_obj_t* mlist = lv_obj_create(pm);
-  lv_obj_set_size(mlist, 540, 166);
-  lv_obj_align(mlist, LV_ALIGN_TOP_LEFT, 0, 422);
+  lv_obj_set_size(mlist, 560, 232);
+  lv_obj_align(mlist, LV_ALIGN_TOP_LEFT, 0, 366);
   lv_obj_set_style_bg_color(mlist, lv_color_hex(kColPanel), 0);
   lv_obj_set_style_border_width(mlist, 1, 0);
   lv_obj_set_style_border_color(mlist, lv_color_hex(kColBorder), 0);
-  lv_obj_set_style_radius(mlist, 3, 0);
+  lv_obj_set_style_radius(mlist, 6, 0);
   lv_obj_set_style_text_color(mlist, lv_color_hex(kColText), 0);
   lv_obj_set_style_pad_all(mlist, 8, 0);
-  lv_obj_set_style_pad_row(mlist, 6, 0);
+  lv_obj_set_style_pad_row(mlist, 8, 0);
   lv_obj_set_flex_flow(mlist, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_scrollbar_mode(mlist, LV_SCROLLBAR_MODE_AUTO);
   mount_list_ = mlist;
 
   // Vault card on right half of Mounts / Vault panel (no clutter blurbs).
+  const int kRightW = kMainW2 - 596;
   lv_obj_t* vcard = lv_obj_create(pm);
-  lv_obj_set_size(vcard, kMainW - 584, 558);
+  lv_obj_set_size(vcard, kRightW, 326);
   lv_obj_align(vcard, LV_ALIGN_TOP_RIGHT, 0, 30);
-  lv_obj_set_style_bg_color(vcard, lv_color_hex(kColCard), 0);
+  lv_obj_set_style_bg_color(vcard, lv_color_hex(kColCardHi), 0);
+  lv_obj_set_style_bg_grad_color(vcard, lv_color_hex(kColCard), 0);
+  lv_obj_set_style_bg_grad_dir(vcard, LV_GRAD_DIR_VER, 0);
   lv_obj_set_style_border_width(vcard, 1, 0);
   lv_obj_set_style_border_color(vcard, lv_color_hex(kColBorder), 0);
-  lv_obj_set_style_radius(vcard, 3, 0);
+  lv_obj_set_style_radius(vcard, 6, 0);
   lv_obj_set_style_text_color(vcard, lv_color_hex(kColText), 0);
-  lv_obj_set_style_pad_all(vcard, 12, 0);
+  lv_obj_set_style_pad_all(vcard, 14, 0);
   lv_obj_set_scrollable(vcard, false);
 
   lv_obj_t* vhdr = make_lbl(vcard, "Encrypted Credential Vault", kColText);
-  lv_obj_set_style_text_font(vhdr, &lv_font_montserrat_16, 0);
+  lv_obj_set_style_text_font(vhdr, &lv_font_montserrat_18, 0);
 
-  lv_obj_t* pin_ta = make_ta(vcard, "Vault PIN / passphrase", "PIN / passphrase", 0, 36, 238, true, false);
+  lv_obj_t* pin_ta = make_ta(vcard, "Vault PIN / passphrase", "PIN / passphrase", 0, 36, kRightW - 246, true, false);
   vault_pin_ta_ = pin_ta;
 
   lv_obj_t* vp_eye = make_btn(vcard, LV_SYMBOL_EYE_CLOSE, 40, 40, kColPanel, [](lv_event_t* e) {
@@ -968,14 +1157,70 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   const bool v_unlocked = svc_.vault && svc_.vault->is_unlocked();
   lv_obj_t* vs_lbl = make_lbl(vcard, v_unlocked ? "Vault: UNLOCKED" : "Vault: LOCKED",
                               v_unlocked ? kColText : kColMuted);
+  lv_obj_set_style_text_font(vs_lbl, &lv_font_montserrat_18, 0);
   lv_obj_align(vs_lbl, LV_ALIGN_TOP_LEFT, 0, 174);
   vault_status_label_ = vs_lbl;
 
   lv_obj_t* ms_lbl = make_lbl(vcard, "", kColWarn);
-  lv_obj_set_width(ms_lbl, kMainW - 616);
+  lv_obj_set_width(ms_lbl, kRightW - 28);
   lv_label_set_long_mode(ms_lbl, LV_LABEL_LONG_MODE_WRAP);
   lv_obj_align(ms_lbl, LV_ALIGN_TOP_LEFT, 0, 214);
   mount_status_label_ = ms_lbl;
+
+  // Boot Auto-Mount / Allow Save card below Vault (zero-SSH toggles, no clutter blurbs)
+  lv_obj_t* bcard = lv_obj_create(pm);
+  lv_obj_set_size(bcard, kRightW, 146);
+  lv_obj_align(bcard, LV_ALIGN_TOP_RIGHT, 0, 366);
+  lv_obj_set_style_bg_color(bcard, lv_color_hex(kColCardHi), 0);
+  lv_obj_set_style_bg_grad_color(bcard, lv_color_hex(kColCard), 0);
+  lv_obj_set_style_bg_grad_dir(bcard, LV_GRAD_DIR_VER, 0);
+  lv_obj_set_style_border_width(bcard, 1, 0);
+  lv_obj_set_style_border_color(bcard, lv_color_hex(kColBorder), 0);
+  lv_obj_set_style_radius(bcard, 6, 0);
+  lv_obj_set_style_pad_all(bcard, 14, 0);
+  lv_obj_set_scrollable(bcard, false);
+
+  lv_obj_t* ba_lbl = make_lbl(bcard, "Boot Auto-Mount", kColText);
+  lv_obj_set_style_text_font(ba_lbl, &lv_font_montserrat_18, 0);
+  lv_obj_align(ba_lbl, LV_ALIGN_TOP_LEFT, 0, 12);
+
+  lv_obj_t* ba_sw = lv_switch_create(bcard);
+  style_switch_crimson(ba_sw);
+  lv_obj_align(ba_sw, LV_ALIGN_TOP_RIGHT, 0, 8);
+  lv_obj_add_event_cb(ba_sw, [](lv_event_t* e) {
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    bool on = lv_obj_has_state(static_cast<lv_obj_t*>(self->boot_auto_sw_), LV_STATE_CHECKED);
+    self->apply_boot_persistence(on, self->boot_allow_save_);
+  }, LV_EVENT_VALUE_CHANGED, this);
+  boot_auto_sw_ = ba_sw;
+
+  lv_obj_t* bdiv = lv_obj_create(bcard);
+  lv_obj_set_size(bdiv, kRightW - 28, 1);
+  lv_obj_align(bdiv, LV_ALIGN_TOP_LEFT, 0, 58);
+  lv_obj_set_style_bg_color(bdiv, lv_color_hex(kColBorder), 0);
+  lv_obj_set_style_border_width(bdiv, 0, 0);
+  lv_obj_set_style_pad_all(bdiv, 0, 0);
+
+  lv_obj_t* bs_lbl = make_lbl(bcard, "Allow Save", kColText);
+  lv_obj_set_style_text_font(bs_lbl, &lv_font_montserrat_18, 0);
+  lv_obj_align(bs_lbl, LV_ALIGN_TOP_LEFT, 0, 74);
+
+  lv_obj_t* bs_sw = lv_switch_create(bcard);
+  style_switch_crimson(bs_sw);
+  lv_obj_add_state(bs_sw, LV_STATE_CHECKED);
+  lv_obj_align(bs_sw, LV_ALIGN_TOP_RIGHT, 0, 70);
+  lv_obj_add_event_cb(bs_sw, [](lv_event_t* e) {
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    bool save_on = lv_obj_has_state(static_cast<lv_obj_t*>(self->boot_save_sw_), LV_STATE_CHECKED);
+    self->boot_allow_save_ = save_on;
+    if (self->boot_auto_mount_) {
+      self->apply_boot_persistence(true, save_on);
+    } else {
+      self->set_mount_inline_msg(save_on ? "Allow Save set ON (applies when Boot Auto-Mount enabled)."
+                                         : "Allow Save set Read-Only.", false);
+    }
+  }, LV_EVENT_VALUE_CHANGED, this);
+  boot_save_sw_ = bs_sw;
 
   // 3) DEDICATED WEB COMPANION PANEL (clean, zero clutter blurbs)
   lv_obj_t* pw = make_center();
@@ -988,12 +1233,14 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_align(whdr, LV_ALIGN_TOP_LEFT, 0, 0);
 
   lv_obj_t* wcard = lv_obj_create(pw);
-  lv_obj_set_size(wcard, kMainW - 24, 210);
+  lv_obj_set_size(wcard, kMainW2 - 24, 210);
   lv_obj_align(wcard, LV_ALIGN_TOP_LEFT, 0, 44);
-  lv_obj_set_style_bg_color(wcard, lv_color_hex(kColCard), 0);
+  lv_obj_set_style_bg_color(wcard, lv_color_hex(kColCardHi), 0);
+  lv_obj_set_style_bg_grad_color(wcard, lv_color_hex(kColCard), 0);
+  lv_obj_set_style_bg_grad_dir(wcard, LV_GRAD_DIR_VER, 0);
   lv_obj_set_style_border_width(wcard, 1, 0);
   lv_obj_set_style_border_color(wcard, lv_color_hex(kColBorder), 0);
-  lv_obj_set_style_radius(wcard, 3, 0);
+  lv_obj_set_style_radius(wcard, 6, 0);
   lv_obj_set_style_pad_all(wcard, 16, 0);
   lv_obj_set_scrollable(wcard, false);
 
@@ -1061,34 +1308,38 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_align_to(probe_btn, ref_btn, LV_ALIGN_OUT_LEFT_MID, -8, 0);
 
   lv_obj_t* dtxt = make_lbl(pd, "", kColText);
-  lv_obj_set_width(dtxt, kMainW - 48);
+  lv_obj_set_width(dtxt, kMainW2 - 48);
   lv_label_set_long_mode(dtxt, LV_LABEL_LONG_MODE_WRAP);
   lv_obj_align(dtxt, LV_ALIGN_TOP_LEFT, 0, 52);
   diag_text_label_ = dtxt;
 
   lv_obj_t* dmidi_hdr = make_lbl(pd, "Live RawMIDI Monitor:", kColAccent);
+  lv_obj_set_style_text_font(dmidi_hdr, &lv_font_montserrat_18, 0);
   lv_obj_align(dmidi_hdr, LV_ALIGN_TOP_LEFT, 0, 260);
 
   lv_obj_t* dmidi = make_lbl(pd, "(none captured yet)", kColText);
-  lv_obj_set_width(dmidi, kMainW - 48);
+  lv_obj_set_width(dmidi, kMainW2 - 48);
   lv_label_set_long_mode(dmidi, LV_LABEL_LONG_MODE_WRAP);
-  lv_obj_align(dmidi, LV_ALIGN_TOP_LEFT, 0, 286);
+  lv_obj_align(dmidi, LV_ALIGN_TOP_LEFT, 0, 288);
   diag_midi_label_ = dmidi;
 
   lv_obj_t* dch_hdr = make_lbl(pd, "Mount Connection History:", kColAccent);
+  lv_obj_set_style_text_font(dch_hdr, &lv_font_montserrat_18, 0);
   lv_obj_align(dch_hdr, LV_ALIGN_TOP_LEFT, 0, 426);
 
   lv_obj_t* dch = make_lbl(pd, "(no connection attempts yet)", kColText);
-  lv_obj_set_width(dch, kMainW - 48);
+  lv_obj_set_width(dch, kMainW2 - 48);
   lv_label_set_long_mode(dch, LV_LABEL_LONG_MODE_WRAP);
-  lv_obj_align(dch, LV_ALIGN_TOP_LEFT, 0, 452);
+  lv_obj_align(dch, LV_ALIGN_TOP_LEFT, 0, 454);
   diag_conn_history_label_ = dch;
 
   // ---------------- BOTTOM TRANSPORT / PREVIEW BAR (104 px) ----------------
   lv_obj_t* bot = lv_obj_create(scr);
   lv_obj_set_size(bot, W, kBotH);
   lv_obj_align(bot, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-  lv_obj_set_style_bg_color(bot, lv_color_hex(kColBar), 0);
+  lv_obj_set_style_bg_color(bot, lv_color_hex(kColBarHi), 0);
+  lv_obj_set_style_bg_grad_color(bot, lv_color_hex(kColBar), 0);
+  lv_obj_set_style_bg_grad_dir(bot, LV_GRAD_DIR_VER, 0);
   lv_obj_set_style_border_width(bot, 1, 0);
   lv_obj_set_style_border_side(bot, LV_BORDER_SIDE_TOP, 0);
   lv_obj_set_style_border_color(bot, lv_color_hex(kColBorder), 0);
@@ -1464,18 +1715,63 @@ void AppUi::hide_overwrite_modal() {
 #endif
 }
 
+void AppUi::rebuild_sidebar_mounts() {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (!side_mounts_box_) return;
+  lv_obj_t* box = static_cast<lv_obj_t*>(side_mounts_box_);
+  lv_obj_clean(box);
+
+  for (const auto& p : state_.settings.profiles) {
+    if (p.kind != SourceKind::Smb) continue;
+    std::string btn_txt = format_profile_sidebar(p);
+    const bool is_conn = state_.health.is_profile_connected(p.id);
+    if (is_conn) btn_txt = LV_SYMBOL_USB " " + btn_txt;
+    lv_obj_t* b = make_btn(box, btn_txt.c_str(), 190, 52, kColBtn, [](lv_event_t* e) {
+      auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+      auto* target = static_cast<lv_obj_t*>(lv_event_get_target(e));
+      auto* id = static_cast<std::string*>(lv_obj_get_user_data(target));
+      if (self && id) self->select_mount_profile(*id);
+    }, this);
+    lv_obj_t* lbl = lv_obj_get_child(b, 0);
+    if (lbl) {
+      lv_obj_set_style_text_font(lbl, &lv_font_montserrat_18, 0);
+      lv_obj_set_width(lbl, 166);
+      lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_DOTS);
+    }
+    lv_obj_set_user_data(b, new std::string(p.id));
+    lv_obj_add_event_cb(b, [](lv_event_t* e) {
+      delete static_cast<std::string*>(
+          lv_obj_get_user_data(static_cast<lv_obj_t*>(lv_event_get_target(e))));
+    }, LV_EVENT_DELETE, nullptr);
+  }
+  update_sidebar_highlight();
+#endif
+}
+
 void AppUi::update_sidebar_highlight() {
 #if CRATEBRIDGE_HAVE_LVGL
   auto style_btn = [](void* ptr, bool active) {
     if (!ptr) return;
     lv_obj_t* b = static_cast<lv_obj_t*>(ptr);
-    lv_obj_set_style_bg_color(b, lv_color_hex(active ? kColSelBg : kColBtn), 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(active ? kColSelBg : kColBtnHi), 0);
+    lv_obj_set_style_bg_grad_color(b, lv_color_hex(active ? kColSelEnd : kColBtn), 0);
+    lv_obj_set_style_bg_grad_dir(b, active ? LV_GRAD_DIR_HOR : LV_GRAD_DIR_VER, 0);
     lv_obj_set_style_border_width(b, active ? 2 : 1, 0);
     lv_obj_set_style_border_color(b, lv_color_hex(active ? kColAccent : kColBorder), 0);
   };
   const bool in_browse = (active_screen_ == UiScreen::Browse);
   style_btn(side_btn_local_, in_browse && active_kind_ == SourceKind::Local);
-  style_btn(side_btn_smb_, in_browse && active_kind_ == SourceKind::Smb);
+  if (side_mounts_box_) {
+    lv_obj_t* box = static_cast<lv_obj_t*>(side_mounts_box_);
+    const std::uint32_t cnt = lv_obj_get_child_count(box);
+    for (std::uint32_t i = 0; i < cnt; ++i) {
+      lv_obj_t* b = lv_obj_get_child(box, static_cast<std::int32_t>(i));
+      auto* id = static_cast<std::string*>(lv_obj_get_user_data(b));
+      const bool active = in_browse && active_kind_ == SourceKind::Smb &&
+                          id && *id == active_profile_id_;
+      style_btn(b, active);
+    }
+  }
   style_btn(side_btn_mounts_, active_screen_ == UiScreen::MountsVault);
   style_btn(side_btn_web_, active_screen_ == UiScreen::WebCompanion);
   style_btn(side_btn_diag_, active_screen_ == UiScreen::Diagnostics);
@@ -1753,13 +2049,16 @@ void AppUi::rebuild_file_list() {
     } else {
       lv_obj_set_size(btn, lv_pct(100), 50);
     }
-    lv_obj_set_style_radius(btn, 3, 0);
+    lv_obj_set_style_radius(btn, 5, 0);
     lv_obj_set_style_shadow_width(btn, 0, 0);
-    lv_obj_set_style_border_width(btn, 1, 0);
+    lv_obj_set_style_border_width(btn, is_sel ? 2 : 1, 0);
     lv_obj_set_style_border_color(btn, lv_color_hex(is_sel ? kColAccent : kColBorder), 0);
-    lv_obj_set_style_bg_color(btn, lv_color_hex(is_sel ? kColSelBg : kColCard), 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(is_sel ? kColSelBg : 0x161618), 0);
+    lv_obj_set_style_bg_grad_color(btn, lv_color_hex(is_sel ? kColSelEnd : 0x121214), 0);
+    lv_obj_set_style_bg_grad_dir(btn, is_sel ? LV_GRAD_DIR_HOR : LV_GRAD_DIR_VER, 0);
     lv_obj_set_style_bg_color(btn, lv_color_hex(kColPressed), LV_STATE_PRESSED);
-    lv_obj_set_style_pad_hor(btn, 10, 0);
+    lv_obj_set_style_bg_grad_dir(btn, LV_GRAD_DIR_NONE, LV_STATE_PRESSED);
+    lv_obj_set_style_pad_hor(btn, 12, 0);
     lv_obj_set_style_pad_ver(btn, 6, 0);
 
     std::string meta = node_type_tag(n);
@@ -1776,20 +2075,23 @@ void AppUi::rebuild_file_list() {
       lv_obj_align(ml, LV_ALIGN_TOP_RIGHT, 0, 2);
 
       lv_obj_t* nl = make_lbl(btn, n.name.c_str(), kColText);
-      lv_obj_set_size(nl, 144, 20);
+      lv_obj_set_style_text_font(nl, &lv_font_montserrat_16, 0);
+      lv_obj_set_size(nl, 144, 22);
       lv_label_set_long_mode(nl, LV_LABEL_LONG_MODE_DOTS);
       lv_obj_align(nl, LV_ALIGN_BOTTOM_LEFT, 0, -2);
     } else {
       lv_obj_t* ic = make_lbl(btn, node_symbol(n, is_sel && is_playing_any), icon_col);
-      lv_obj_set_style_text_font(ic, &lv_font_montserrat_16, 0);
+      lv_obj_set_style_text_font(ic, &lv_font_montserrat_18, 0);
       lv_obj_align(ic, LV_ALIGN_LEFT_MID, 2, 0);
 
       lv_obj_t* nl = make_lbl(btn, n.name.c_str(), kColText);
-      lv_obj_set_size(nl, 510, 20);
+      lv_obj_set_style_text_font(nl, &lv_font_montserrat_18, 0);
+      lv_obj_set_size(nl, 480, 24);
       lv_label_set_long_mode(nl, LV_LABEL_LONG_MODE_DOTS);
       lv_obj_align(nl, LV_ALIGN_LEFT_MID, 34, 0);
 
       lv_obj_t* ml = make_lbl(btn, meta.c_str(), kColMuted);
+      lv_obj_set_style_text_font(ml, &lv_font_montserrat_16, 0);
       lv_obj_align(ml, LV_ALIGN_RIGHT_MID, -2, 0);
     }
 
@@ -1834,8 +2136,11 @@ void AppUi::update_file_selection_visuals() {
     lv_obj_t* btn = lv_obj_get_child(list, static_cast<std::int32_t>(i));
     if (!btn) continue;
     const bool is_sel = (static_cast<int>(i) == selected_index_);
+    lv_obj_set_style_border_width(btn, is_sel ? 2 : 1, 0);
     lv_obj_set_style_border_color(btn, lv_color_hex(is_sel ? kColAccent : kColBorder), 0);
-    lv_obj_set_style_bg_color(btn, lv_color_hex(is_sel ? kColSelBg : kColCard), 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(is_sel ? kColSelBg : 0x161618), 0);
+    lv_obj_set_style_bg_grad_color(btn, lv_color_hex(is_sel ? kColSelEnd : 0x121214), 0);
+    lv_obj_set_style_bg_grad_dir(btn, is_sel ? LV_GRAD_DIR_HOR : LV_GRAD_DIR_VER, 0);
     if (is_sel) sel_btn = btn;
   }
   if (sel_btn) {
@@ -1862,29 +2167,30 @@ void AppUi::rebuild_mount_list() {
 
   for (std::size_t i = 0; i < state_.settings.profiles.size(); ++i) {
     const auto& p = state_.settings.profiles[i];
-    const bool is_connected = (!state_.health.connected_profile_id.empty() &&
-                               state_.health.connected_profile_id == p.id);
+    const bool is_connected = state_.health.is_profile_connected(p.id);
 
     lv_obj_t* card = lv_obj_create(list);
-    lv_obj_set_size(card, lv_pct(100), 82);
+    lv_obj_set_size(card, lv_pct(100), 86);
     lv_obj_set_style_bg_color(card, lv_color_hex(is_connected ? kColSelBg : kColCard), 0);
-    lv_obj_set_style_border_width(card, 1, 0);
+    lv_obj_set_style_bg_grad_color(card, lv_color_hex(is_connected ? kColSelEnd : kColCard), 0);
+    lv_obj_set_style_bg_grad_dir(card, is_connected ? LV_GRAD_DIR_HOR : LV_GRAD_DIR_NONE, 0);
+    lv_obj_set_style_border_width(card, is_connected ? 2 : 1, 0);
     lv_obj_set_style_border_color(card, lv_color_hex(is_connected ? kColAccent : kColBorder), 0);
-    lv_obj_set_style_radius(card, 3, 0);
+    lv_obj_set_style_radius(card, 5, 0);
     lv_obj_set_style_pad_all(card, 8, 0);
     lv_obj_set_scrollable(card, false);
 
-    std::string hdr = "[" + to_string(p.kind) + "] " + p.host + "/" + p.share;
-    if (!p.subpath.empty()) hdr += "/" + p.subpath;
-    hdr += (p.guest ? " (guest)" : (" | " + p.username));
+    std::string disp = format_profile_display(p);
+    std::string hdr = "[SMB] " + disp + (p.guest ? " (guest)" : (" | " + p.username));
     if (is_connected) hdr += "  [Connected]";
     lv_obj_t* ml = make_lbl(card, hdr.c_str(), is_connected ? kColAccent : kColText);
-    lv_obj_set_size(ml, 490, 20);
+    lv_obj_set_style_text_font(ml, &lv_font_montserrat_16, 0);
+    lv_obj_set_size(ml, 510, 22);
     lv_label_set_long_mode(ml, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_align(ml, LV_ALIGN_TOP_LEFT, 2, 0);
 
     lv_obj_t* actions = lv_obj_create(card);
-    lv_obj_set_size(actions, 500, 36);
+    lv_obj_set_size(actions, 520, 38);
     lv_obj_align(actions, LV_ALIGN_BOTTOM_LEFT, 0, 0);
     lv_obj_set_style_bg_opa(actions, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(actions, 0, 0);
@@ -1902,9 +2208,13 @@ void AppUi::rebuild_mount_list() {
     };
 
     if (is_connected) {
-      make_btn(actions, "Disconnect", 116, 34, kColWarn, [](lv_event_t* e) {
-        static_cast<AppUi*>(lv_event_get_user_data(e))->disconnect_active_mount();
+      lv_obj_t* disc_b = make_btn(actions, "Disconnect", 118, 34, kColDanger, [](lv_event_t* e) {
+        auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+        auto* id = static_cast<std::string*>(
+            lv_obj_get_user_data(static_cast<lv_obj_t*>(lv_event_get_target(e))));
+        if (self && id) self->disconnect_profile_by_id(*id);
       }, this);
+      attach_id(disc_b, p.id);
     } else {
       lv_obj_t* conn_b = make_btn(actions, "Connect", 96, 34, kColAccent, [](lv_event_t* e) {
         auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
@@ -1956,7 +2266,22 @@ void AppUi::connect_profile_by_id(const std::string& profile_id) {
     set_mount_inline_msg("Saved profile not found.", true);
     return;
   }
+  // If already connected, simply switch to browsing it without reconnecting.
+  auto existing = mounted_sources_.find(profile_id);
+  if (existing != mounted_sources_.end() && existing->second) {
+    active_kind_ = it->kind;
+    active_profile_id_ = it->id;
+    current_source_label_ = format_profile_display(*it);
+    current_dir_id_ = clean_subpath(it->subpath);
+    update_top_bar();
+    rebuild_breadcrumb_bar();
+    update_sidebar_highlight();
+    set_screen(UiScreen::Browse);
+    refresh_listing();
+    return;
+  }
   SourceProfile p = *it;
+  std::string disp_label = format_profile_display(p);
   std::string typed;
 #if CRATEBRIDGE_HAVE_LVGL
   typed = ta_text(mount_pass_ta_);
@@ -1971,16 +2296,16 @@ void AppUi::connect_profile_by_id(const std::string& profile_id) {
   if (!src) {
     std::string msg = "Backend unavailable: " + to_string(p.kind);
     set_mount_inline_msg(msg, true);
-    record_conn_history(to_string(p.kind) + " " + p.label + " -> FAILED: " + msg);
+    record_conn_history(to_string(p.kind) + " " + disp_label + " -> FAILED: " + msg);
     return;
   }
   clear_mount_inline_msg();
-  set_status_text("Connecting to " + p.label + "...");
+  set_status_text("Connecting to " + disp_label + "...");
   auto* raw_src = src.release();
   std::string start_subpath = clean_subpath(p.subpath);
-  enqueue_worker_task([this, raw_src, p, creds, start_subpath]() {
+  enqueue_worker_task([this, raw_src, p, disp_label, creds, start_subpath]() {
     Error err = raw_src->connect(p, creds);
-    post_ui_update([this, raw_src, p, err, start_subpath]() {
+    post_ui_update([this, raw_src, p, disp_label, err, start_subpath]() {
       if (!err.ok()) {
         delete raw_src;
         std::string msg = (err.code == ErrorCode::Smb1Refused)
@@ -1988,18 +2313,19 @@ void AppUi::connect_profile_by_id(const std::string& profile_id) {
                               : ("Connect failed: " + err.message);
         set_mount_inline_msg(msg, true);
         set_status_text(msg);
-        record_conn_history(to_string(p.kind) + " " + p.label + " -> FAILED: " + err.message);
+        record_conn_history(to_string(p.kind) + " " + disp_label + " -> FAILED: " + err.message);
         return;
       }
-      active_source_.reset(raw_src);
+      // Keep all previously connected mounts alive simultaneously.
+      mounted_sources_[p.id].reset(raw_src);
+      state_.health.mark_profile_connected(p.id);
       active_kind_ = p.kind;
-      state_.health.connected_profile_id = p.id;
-      current_source_label_ = p.host + "/" + p.share;
+      active_profile_id_ = p.id;
+      current_source_label_ = disp_label;
       current_dir_id_ = start_subpath;
       clear_mount_inline_msg();
-      record_conn_history(to_string(p.kind) + " " + current_source_label_ +
-                          (start_subpath.empty() ? "" : ("/" + start_subpath)) +
-                          " -> Connected");
+      record_conn_history(to_string(p.kind) + " " + disp_label + " -> Connected");
+      rebuild_sidebar_mounts();
       rebuild_mount_list();
       update_top_bar();
       rebuild_breadcrumb_bar();
@@ -2010,29 +2336,52 @@ void AppUi::connect_profile_by_id(const std::string& profile_id) {
   });
 }
 
-void AppUi::disconnect_active_mount() {
-  if (state_.health.connected_profile_id.empty()) return;
-  std::string prev_label = current_source_label_;
-  if (svc_.player) svc_.player->stop();
-  active_source_.reset();
-  state_.health.connected_profile_id.clear();
-  entries_.clear();
-  selected_index_ = -1;
-  current_dir_id_.clear();
-  current_source_label_ = to_string(active_kind_) + " (disconnected)";
-  record_conn_history(prev_label + " -> Disconnected");
+void AppUi::disconnect_profile_by_id(const std::string& profile_id) {
+  if (profile_id.empty()) return;
+  auto it = mounted_sources_.find(profile_id);
+  if (it == mounted_sources_.end() && !state_.health.is_profile_connected(profile_id)) {
+    return;
+  }
+  std::string disp_label = profile_id;
+  auto pit = std::find_if(state_.settings.profiles.begin(), state_.settings.profiles.end(),
+                          [&](const SourceProfile& sp) { return sp.id == profile_id; });
+  if (pit != state_.settings.profiles.end()) {
+    disp_label = format_profile_display(*pit);
+  }
+  if (active_profile_id_ == profile_id && svc_.player) {
+    svc_.player->stop();
+  }
+  if (it != mounted_sources_.end()) {
+    mounted_sources_.erase(it);
+  }
+  state_.health.mark_profile_disconnected(profile_id);
+  if (active_profile_id_ == profile_id) {
+    active_profile_id_.clear();
+    entries_.clear();
+    selected_index_ = -1;
+    current_dir_id_.clear();
+    current_source_label_ = disp_label + " (disconnected)";
+    rebuild_file_list();
+    rebuild_waveform();
+  }
+  record_conn_history(disp_label + " -> Disconnected");
   clear_mount_inline_msg();
-  set_status_text("Disconnected: " + prev_label);
+  set_status_text("Disconnected: " + disp_label);
+  rebuild_sidebar_mounts();
   rebuild_mount_list();
   update_top_bar();
   rebuild_breadcrumb_bar();
-  rebuild_file_list();
-  rebuild_waveform();
+}
+
+void AppUi::disconnect_active_mount() {
+  std::string target = !active_profile_id_.empty()
+                           ? active_profile_id_
+                           : state_.health.connected_profile_id;
+  disconnect_profile_by_id(target);
 }
 
 void AppUi::edit_profile_by_id(const std::string& profile_id) {
-  if (!state_.health.connected_profile_id.empty() &&
-      state_.health.connected_profile_id == profile_id) {
+  if (state_.health.is_profile_connected(profile_id)) {
     set_mount_inline_msg("Disconnect mount before editing.", true);
     return;
   }
@@ -2061,8 +2410,7 @@ void AppUi::edit_profile_by_id(const std::string& profile_id) {
 }
 
 void AppUi::duplicate_profile_by_id(const std::string& profile_id) {
-  if (!state_.health.connected_profile_id.empty() &&
-      state_.health.connected_profile_id == profile_id) {
+  if (state_.health.is_profile_connected(profile_id)) {
     set_mount_inline_msg("Disconnect mount before duplicating.", true);
     return;
   }
@@ -2098,8 +2446,7 @@ void AppUi::duplicate_profile_by_id(const std::string& profile_id) {
 }
 
 void AppUi::delete_profile_by_id(const std::string& profile_id) {
-  if (!state_.health.connected_profile_id.empty() &&
-      state_.health.connected_profile_id == profile_id) {
+  if (state_.health.is_profile_connected(profile_id)) {
     set_mount_inline_msg("Disconnect mount before deleting.", true);
     return;
   }
@@ -2117,6 +2464,7 @@ void AppUi::delete_profile_by_id(const std::string& profile_id) {
   state_.settings.profiles.erase(it);
   persist_settings();
   set_mount_inline_msg("Removed profile: " + removed_lbl, false);
+  rebuild_sidebar_mounts();
   rebuild_mount_list();
 }
 
@@ -2135,6 +2483,16 @@ void AppUi::cancel_profile_edit() {
   update_mount_form_mode();
 }
 
+void AppUi::select_mount_profile(const std::string& profile_id) {
+  auto it = std::find_if(state_.settings.profiles.begin(), state_.settings.profiles.end(),
+                         [&](const SourceProfile& sp) { return sp.id == profile_id; });
+  if (it == state_.settings.profiles.end()) {
+    set_screen(UiScreen::MountsVault);
+    return;
+  }
+  connect_profile_by_id(profile_id);
+}
+
 void AppUi::select_source(SourceKind kind) {
   active_kind_ = kind;
   set_screen(UiScreen::Browse);
@@ -2144,12 +2502,7 @@ void AppUi::select_source(SourceKind kind) {
   entries_.clear();
 
   if (kind == SourceKind::Local) {
-    // Always clear stale network breadcrumb & source immediately.
-    if (active_source_ && active_source_->kind() != SourceKind::Local) {
-      active_source_.reset();
-      state_.health.connected_profile_id.clear();
-      rebuild_mount_list();
-    }
+    // Switching to Local keeps all connected SMB mounts alive.
     current_source_label_ = "Local";
     auto drives = LocalSource::discover_drives();
     for (const auto& d : drives) {
@@ -2166,14 +2519,13 @@ void AppUi::select_source(SourceKind kind) {
     return;
   }
 
-  if (active_source_ && active_source_->kind() == kind &&
-      active_source_->auth_state() == AuthState::Ready) {
+  RemoteSource* src = current_browse_source();
+  if (src && src->kind() == kind && src->auth_state() == AuthState::Ready) {
     update_top_bar();
     rebuild_breadcrumb_bar();
     refresh_listing();
     return;
   }
-  active_source_.reset();
   current_source_label_ = to_string(kind) + " (not connected)";
   update_top_bar();
   rebuild_breadcrumb_bar();
@@ -2198,18 +2550,20 @@ void AppUi::open_local_drive(const std::string& mount_path, const std::string& l
     rebuild_breadcrumb_bar();
     return;
   }
-  active_source_ = std::move(local);
+  local_source_ = std::move(local);
   active_kind_ = SourceKind::Local;
+  update_sidebar_highlight();
   update_top_bar();
   rebuild_breadcrumb_bar();
   refresh_listing();
 }
 
 void AppUi::refresh_listing() {
-  if (!active_source_) return;
+  RemoteSource* src = current_browse_source();
+  if (!src) return;
   Node target{current_dir_id_, current_dir_id_, "", NodeKind::Directory};
-  enqueue_worker_task([this, target]() {
-    auto lr = active_source_->list(target, ListOptions{state_.settings.show_hidden, 0, 200});
+  enqueue_worker_task([this, src, target]() {
+    auto lr = src->list(target, ListOptions{state_.settings.show_hidden, 0, 200});
     post_ui_update([this, lr]() {
       if (!lr.ok()) {
         set_status_text("List error: " + lr.error.message);
@@ -2224,7 +2578,7 @@ void AppUi::refresh_listing() {
 }
 
 void AppUi::navigate_to_dir(const std::string& dir_id) {
-  if (!active_source_) return;
+  if (!current_browse_source()) return;
   current_dir_id_ = clean_subpath(dir_id);
   update_top_bar();
   rebuild_breadcrumb_bar();
@@ -2232,14 +2586,14 @@ void AppUi::navigate_to_dir(const std::string& dir_id) {
 }
 
 void AppUi::navigate_up() {
-  if (!active_source_ || current_dir_id_.empty()) return;
+  if (!current_browse_source() || current_dir_id_.empty()) return;
   auto slash = current_dir_id_.find_last_of('/');
   std::string parent = (slash == std::string::npos) ? "" : current_dir_id_.substr(0, slash);
   navigate_to_dir(parent);
 }
 
 void AppUi::open_selected() {
-  if (!active_source_ || selected_index_ < 0 ||
+  if (!current_browse_source() || selected_index_ < 0 ||
       static_cast<std::size_t>(selected_index_) >= entries_.size()) {
     return;
   }
@@ -2263,7 +2617,8 @@ void AppUi::trigger_preview_play_stop() {
     set_status_text("Stopped.");
     return;
   }
-  if (!active_source_) return;
+  RemoteSource* src = current_browse_source();
+  if (!src) return;
   if (selected_index_ < 0 || static_cast<std::size_t>(selected_index_) >= entries_.size()) {
     set_status_text("Select an audio sample to preview.");
     return;
@@ -2278,9 +2633,9 @@ void AppUi::trigger_preview_play_stop() {
   preview_loading_ = true;
   update_transport_labels();
   set_status_text("Loading: " + n.name + "...");
-  enqueue_worker_task([this, n, ws]() {
+  enqueue_worker_task([this, src, n, ws]() {
     Error err = svc_.player->load_and_prepare(
-        *active_source_, n, ws, 0.0, {},
+        *src, n, ws, 0.0, {},
         [this](const std::string& st) {
           post_ui_update([this, st]() { show_warp_indicator(st, false); });
         });
@@ -2317,7 +2672,8 @@ void AppUi::trigger_preview_play_stop() {
 }
 
 void AppUi::trigger_copy_selected() {
-  if (!svc_.transfers || !active_source_ || selected_index_ < 0 ||
+  RemoteSource* src = current_browse_source();
+  if (!svc_.transfers || !src || selected_index_ < 0 ||
       static_cast<std::size_t>(selected_index_) >= entries_.size()) {
     set_status_text("Select a file to copy/import.");
     return;
@@ -2325,8 +2681,8 @@ void AppUi::trigger_copy_selected() {
   Node n = entries_[static_cast<std::size_t>(selected_index_)];
   std::string dst = choose_local_export_dir();
   svc_.transfers->enqueue_copy(n, dst);
-  enqueue_worker_task([this, dst]() {
-    svc_.transfers->run_all_copies(*active_source_, ClashPolicy::RenameIncoming);
+  enqueue_worker_task([this, src, dst]() {
+    svc_.transfers->run_all_copies(*src, ClashPolicy::RenameIncoming);
     post_ui_update([this, dst]() {
       set_status_text("Copied to " + dst);
     });
@@ -2334,8 +2690,9 @@ void AppUi::trigger_copy_selected() {
 }
 
 void AppUi::trigger_network_save_selected(bool confirmed_overwrite) {
-  if (!active_source_ ||
-      !has_capability(active_source_->capabilities(), CapabilityFlags::SaveWithOverwrite)) {
+  RemoteSource* src = current_browse_source();
+  if (!src ||
+      !has_capability(src->capabilities(), CapabilityFlags::SaveWithOverwrite)) {
     set_status_text("Network Save requires an SMB2/3 mount.");
     return;
   }
@@ -2348,7 +2705,7 @@ void AppUi::trigger_network_save_selected(bool confirmed_overwrite) {
     pending_save_filename_ = n.name;
     pending_save_bytes_.clear();
     if (n.kind == NodeKind::File && n.size > 0 && n.size <= 16ull * 1024ull * 1024ull) {
-      auto r = active_source_->read_range(n, 0, static_cast<std::size_t>(n.size));
+      auto r = src->read_range(n, 0, static_cast<std::size_t>(n.size));
       if (r.ok()) pending_save_bytes_ = std::move(r.value);
     }
     show_overwrite_modal(pending_save_filename_);
@@ -2357,8 +2714,8 @@ void AppUi::trigger_network_save_selected(bool confirmed_overwrite) {
   Node dir{current_dir_id_, current_dir_id_, "", NodeKind::Directory};
   std::string fname = pending_save_filename_;
   auto bytes = pending_save_bytes_;
-  enqueue_worker_task([this, dir, fname, bytes]() {
-    Error err = TransferQueue::network_save(*active_source_, dir, fname, bytes, true);
+  enqueue_worker_task([this, src, dir, fname, bytes]() {
+    Error err = TransferQueue::network_save(*src, dir, fname, bytes, true);
     post_ui_update([this, err, fname]() {
       set_status_text(err.ok() ? ("Saved: " + fname)
                                : ("Save failed: " + err.message));
@@ -2367,20 +2724,21 @@ void AppUi::trigger_network_save_selected(bool confirmed_overwrite) {
 }
 
 void AppUi::trigger_inspect_selected() {
-  if (!active_source_ || selected_index_ < 0 ||
+  RemoteSource* src = current_browse_source();
+  if (!src || selected_index_ < 0 ||
       static_cast<std::size_t>(selected_index_) >= entries_.size()) {
     return;
   }
   Node n = entries_[static_cast<std::size_t>(selected_index_)];
-  enqueue_worker_task([this, n]() {
-    auto insp = MpcInspector::inspect(*active_source_, n);
+  enqueue_worker_task([this, src, n]() {
+    auto insp = MpcInspector::inspect(*src, n);
     if (!insp.ok()) {
       post_ui_update([this, insp]() {
         set_status_text("Inspect failed: " + insp.error.message);
       });
       return;
     }
-    auto dep = DependencyResolver::resolve(*active_source_, n, insp.value);
+    auto dep = DependencyResolver::resolve(*src, n, insp.value);
     std::ostringstream os;
     os << "Type: " << to_string(insp.value.kind) << "\n";
     if (!insp.value.title.empty()) os << "Title: " << insp.value.title << "\n";
@@ -2391,7 +2749,7 @@ void AppUi::trigger_inspect_selected() {
 
     bool updated_target = false;
     if (insp.value.kind == MpcFileKind::Project) {
-      auto raw = active_source_->read_range(n, 0, static_cast<std::size_t>(
+      auto raw = src->read_range(n, 0, static_cast<std::size_t>(
           std::min<std::uint64_t>(n.size > 0 ? n.size : 65536, 262144)));
       if (raw.ok()) {
         std::string txt(raw.value.begin(), raw.value.end());
@@ -2575,7 +2933,7 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
 void AppUi::shutdown() {
   stop_worker();
   side_btn_local_ = nullptr;
-  side_btn_smb_ = nullptr;
+  side_mounts_box_ = nullptr;
   side_btn_mounts_ = nullptr;
   side_btn_web_ = nullptr;
   side_btn_diag_ = nullptr;
@@ -2613,6 +2971,8 @@ void AppUi::shutdown() {
   vault_pin_eye_label_ = nullptr;
   vault_auto_sw_ = nullptr;
   vault_status_label_ = nullptr;
+  boot_auto_sw_ = nullptr;
+  boot_save_sw_ = nullptr;
   web_status_label_ = nullptr;
   web_url_label_ = nullptr;
   web_lan_label_ = nullptr;

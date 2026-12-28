@@ -25,6 +25,7 @@ struct WebCallbacks {
   std::function<void()> on_profiles_changed;
   std::function<void(const std::string& profile_id)> on_connect_profile;
   std::function<void()> on_disconnect_profile;
+  std::function<void(const std::string& profile_id)> on_disconnect_profile_id;
   std::function<void()> on_vault_changed;
 };
 
