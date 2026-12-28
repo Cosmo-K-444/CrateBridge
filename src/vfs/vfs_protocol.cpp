@@ -218,11 +218,10 @@ bool is_favorites_path(const std::string& norm_rel) {
 }
 
 bool is_favorites_root_write_blocked(const std::string& norm_rel) {
-  if (!is_favorites_path(norm_rel)) return false;
-  if (norm_rel == kFavoritesFolderName) return true;
-  // Block creating/modifying directly at Favorites/<mount_name> virtual root.
-  std::string rest = norm_rel.substr(std::strlen(kFavoritesFolderName) + 1);
-  return rest.find('/') == std::string::npos;
+  // Only block creating/modifying directly at the virtual Favorites/ root itself.
+  // Flattened single-item file favorites (Favorites/<item>) resolve in daemon_main.cpp
+  // so they remain overwritable while virtual Group folders still return EROFS.
+  return norm_rel == kFavoritesFolderName;
 }
 
 std::string sanitize_favorites_segment(const std::string& raw) {
@@ -239,6 +238,13 @@ std::string sanitize_favorites_segment(const std::string& raw) {
   while (!out.empty() && (out.back() == ' ' || out.back() == '.')) out.pop_back();
   if (out == "." || out == "..") return "";
   return out;
+}
+
+std::string normalize_favorites_mount_label(const std::string& raw_label) {
+  std::string clean = sanitize_favorites_segment(raw_label);
+  std::string low = to_lower(clean);
+  if (low == "storage") return "User";
+  return clean;
 }
 
 std::string make_unique_favorites_name(const std::string& raw_name,
@@ -291,7 +297,7 @@ std::string format_mtab_entry(const std::string& dev_node,
   };
   const char* rw = allow_save ? "rw" : "ro";
   return escape_mnt(dev_node) + " " + escape_mnt(mountpoint) + " exfat " +
-         rw + ",nosuid,nodev,relatime,fmask=0000,dmask=0000 0 0\n";
+         rw + ",nosuid,nodev,noexec,relatime,nosymfollow,fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro 0 0\n";
 }
 
 std::vector<std::uint8_t> encode_vfs_frame(const VfsFrame& frame) {

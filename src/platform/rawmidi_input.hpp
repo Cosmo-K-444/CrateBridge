@@ -57,6 +57,7 @@ class RawMidiInput {
   std::vector<MappedEvent> feed_bytes_from(const std::string& port_id,
                                            const std::uint8_t* data,
                                            std::size_t len);
+  static void coalesce_qlink_events(std::vector<MappedEvent>& events);
 
   // Recent unmapped MIDI messages for the Diagnostics view.
   std::vector<std::string> recent_unmapped(std::size_t max_count = 16) const;
@@ -71,6 +72,9 @@ class RawMidiInput {
     std::size_t data_pos = 0;
     bool in_sysex = false;
     std::vector<std::uint8_t> sysex_buf;
+    int last_qlink_cc[4] = {-1, -1, -1, -1};
+    std::int64_t last_cc_log_ms = 0;
+    std::int64_t last_private_log_ms = 0;
   };
 
   void push_unmapped(const std::string& entry);
@@ -80,7 +84,7 @@ class RawMidiInput {
 
   std::vector<RawMidiPortInfo> discovered_ports_;
   std::vector<PortState> open_ports_;
-  PortState test_port_{nullptr, "test", "test", 0, {0, 0}, 0, false, {}};
+  PortState test_port_{nullptr, "test", "test", 0, {0, 0}, 0, false, {}, {-1, -1, -1, -1}, 0, 0};
   bool shift_held_ = false;
   std::atomic<std::uint64_t> bytes_rx_{0};
   std::atomic<std::uint64_t> msgs_rx_{0};

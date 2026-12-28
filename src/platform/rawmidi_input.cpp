@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <iomanip>
 #include <sstream>
 
@@ -22,7 +23,55 @@ std::string hex_byte(std::uint8_t b) {
   return ss.str();
 }
 
+std::int64_t steady_now_ms() {
+  using namespace std::chrono;
+  return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+bool is_qlink_adjust_action(ControlAction a) {
+  return a == ControlAction::AdjustSeekOffset ||
+         a == ControlAction::AdjustTargetBpm ||
+         a == ControlAction::AdjustPitchSemi ||
+         a == ControlAction::AdjustPreviewVol;
+}
+
 }  // namespace
+
+void RawMidiInput::coalesce_qlink_events(std::vector<MappedEvent>& events) {
+  if (events.size() < 2) return;
+  std::vector<MappedEvent> out;
+  out.reserve(events.size());
+  int last_idx[4] = {-1, -1, -1, -1};
+  auto slot_for = [](ControlAction a) -> int {
+    switch (a) {
+      case ControlAction::AdjustSeekOffset: return 0;
+      case ControlAction::AdjustTargetBpm: return 1;
+      case ControlAction::AdjustPitchSemi: return 2;
+      case ControlAction::AdjustPreviewVol: return 3;
+      default: return -1;
+    }
+  };
+  for (const auto& ev : events) {
+    int s = slot_for(ev.action);
+    if (s >= 0 && last_idx[s] >= 0) {
+      out[static_cast<std::size_t>(last_idx[s])].value += ev.value;
+      continue;
+    }
+    if (s >= 0) {
+      last_idx[s] = static_cast<int>(out.size());
+    } else if (ev.action == ControlAction::QLinkTouch) {
+      // Preserve ordering relative to touch/release boundaries.
+      for (int& idx : last_idx) idx = -1;
+    }
+    out.push_back(ev);
+  }
+  out.erase(std::remove_if(out.begin(), out.end(),
+                           [](const MappedEvent& ev) {
+                             return is_qlink_adjust_action(ev.action) && ev.value == 0;
+                           }),
+            out.end());
+  events.swap(out);
+}
 
 RawMidiInput::~RawMidiInput() { close(); }
 
@@ -296,25 +345,55 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
     if (msg_type == 0x90u && d2 > 0u && d1 >= 36u && d1 <= 51u) {
       events.push_back(ControlMap::map(HardwareControlId::Pad,
                                        static_cast<int>(d1 - 36u), shift_held_));
+    } else if (d1 >= 84u && d1 <= 87u &&
+               ((msg_type == 0x90u && d2 > 0u) || msg_type == 0x80u ||
+                (msg_type == 0x90u && d2 == 0u))) {
+      int qidx = static_cast<int>(d1 - 84u);
+      bool touched = (msg_type == 0x90u && d2 > 0u);
+      // Reset delta tracker on touch/release so pickup from current UI value never jumps.
+      ps.last_qlink_cc[qidx] = -1;
+      events.push_back(ControlMap::map(HardwareControlId::QLinkTouch,
+                                       (qidx << 1) | (touched ? 1 : 0), shift_held_));
     } else if (msg_type == 0xB0u && d1 == 100u && (d2 == 1u || d2 == 127u)) {
       int delta = (d2 == 1u) ? 1 : -1;
       events.push_back(ControlMap::map(HardwareControlId::DataEncoderTurn, delta, shift_held_));
     } else if (msg_type == 0x90u && d1 == 111u && d2 == 127u) {
       events.push_back(ControlMap::map(HardwareControlId::DataEncoderPush, 1, shift_held_));
     } else if (msg_type == 0xB0u && d1 >= 16u && d1 <= 19u) {
-      {
+      const std::int64_t now_ms = steady_now_ms();
+      if (now_ms - ps.last_cc_log_ms >= 250) {
+        ps.last_cc_log_ms = now_ms;
         std::ostringstream ss;
         ss << "[" << ps.device_id << "] CC" << static_cast<int>(d1)
            << " d2=" << static_cast<int>(d2) << " (0x" << hex_byte(d2) << ")";
         Logger::instance().log(LogLevel::Debug, "rawmidi", ss.str());
       }
-      int raw_delta = (d2 >= 64u) ? (static_cast<int>(d2) - 128) : static_cast<int>(d2);
-      // Conservative clamp on Q-Link 1 (Seek) until raw hardware bytes confirm abs vs rel.
-      int delta = (d1 == 16u) ? std::clamp(raw_delta, -2, 2) : raw_delta;
-      HardwareControlId cid = static_cast<HardwareControlId>(
-          static_cast<int>(HardwareControlId::QLink1) + static_cast<int>(d1 - 16u));
-      events.push_back(ControlMap::map(cid, delta, shift_held_));
+      int qidx = static_cast<int>(d1 - 16u);
+      if (ps.last_qlink_cc[qidx] < 0) {
+        // Seed on first CC after touch/release with zero delta (no jump).
+        ps.last_qlink_cc[qidx] = static_cast<int>(d2);
+      } else {
+        int delta = static_cast<int>(d2) - ps.last_qlink_cc[qidx];
+        ps.last_qlink_cc[qidx] = static_cast<int>(d2);
+        if (delta != 0) {
+          HardwareControlId cid = static_cast<HardwareControlId>(
+              static_cast<int>(HardwareControlId::QLink1) + qidx);
+          events.push_back(ControlMap::map(cid, delta, shift_held_));
+        }
+      }
     } else {
+      bool is_private = (ps.device_id == "hw:1,0,1") ||
+                        (ps.name.find("Private") != std::string::npos);
+      if (is_private && msg_type == 0xB0u) {
+        const std::int64_t now_ms = steady_now_ms();
+        if (now_ms - ps.last_private_log_ms >= 250) {
+          ps.last_private_log_ms = now_ms;
+          std::ostringstream ss;
+          ss << "[" << ps.device_id << "] priv CC" << static_cast<int>(d1)
+             << " d2=" << static_cast<int>(d2) << " (0x" << hex_byte(d2) << ")";
+          Logger::instance().log(LogLevel::Debug, "rawmidi", ss.str());
+        }
+      }
       std::ostringstream ss;
       ss << "[" << ps.device_id << "] status=0x" << hex_byte(ps.running_status)
          << " d1=" << static_cast<int>(d1);
@@ -367,6 +446,7 @@ std::vector<MappedEvent> RawMidiInput::poll_events() {
       }
     }
   }
+  coalesce_qlink_events(out);
   return out;
 #else
   return {};

@@ -57,6 +57,9 @@ MappedEvent ControlMap::map(HardwareControlId control, int value, bool shift) {
     case HardwareControlId::QLink4:
       ev.action = ControlAction::AdjustPreviewVol;
       break;
+    case HardwareControlId::QLinkTouch:
+      ev.action = ControlAction::QLinkTouch;
+      break;
   }
   return ev;
 }

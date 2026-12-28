@@ -900,7 +900,20 @@ bool AppUi::initialize(std::uint32_t width, std::uint32_t height) {
   web_bind_lan_ = state_.settings.web_allow_lan;
   if (svc_.player) {
     svc_.player->set_volume(preview_volume_);
+    svc_.player->set_loop(state_.settings.preview_loop);
   }
+  last_ui_warp_on_ = -1;
+  last_ui_low_conf_ = -1;
+  last_ui_bpm_ = -999;
+  last_ui_pitch_ = -999;
+  last_ui_vol_pct_ = -999;
+  last_ui_playing_ = -1;
+  last_ui_loop_ = -1;
+  last_ql_seek_pct_ = -999;
+  last_ql_bpm_ = -999;
+  last_ql_pitch_ = -999;
+  last_ql_vol_pct_ = -999;
+  last_ql_warp_on_ = -1;
   std::uint32_t buf_rows = std::min<std::uint32_t>(height, 40u);
   framebuffer_.assign(static_cast<std::size_t>(width) * buf_rows * 4u, 0);
 
@@ -1166,10 +1179,6 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     self->rebuild_file_list();
   }, this);
   browse_view_btn_label_ = lv_obj_get_child(view_btn, 0);
-  lv_obj_t* ql_btn = make_btn(brow_bar, "Q-Links", 104, 46, kColBtn, [](lv_event_t* e) {
-    static_cast<AppUi*>(lv_event_get_user_data(e))->toggle_qlink_overlay();
-  }, this);
-  qlink_btn_ = ql_btn;
 
   // Clickable breadcrumb bar
   lv_obj_t* bc_bar = lv_obj_create(pb);
@@ -1489,7 +1498,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     if (!err.ok()) {
       if (on) lv_obj_remove_state(static_cast<lv_obj_t*>(self->vault_auto_sw_), LV_STATE_CHECKED);
       else lv_obj_add_state(static_cast<lv_obj_t*>(self->vault_auto_sw_), LV_STATE_CHECKED);
-      self->set_status_text("Auto-unlock error: " + err.message);
+      self->show_error_status("Auto-unlock error: " + err.message);
       self->set_mount_inline_msg("Auto-unlock failed: " + err.message, true);
       self->update_top_bar();
       return;
@@ -1627,7 +1636,9 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     if (!self->svc_.rawmidi) return;
     Error err = self->svc_.rawmidi->send_identity_inquiry();
-    self->set_status_text(err.ok() ? "MIDI Inquiry sent." : ("Probe failed: " + err.message));
+    if (!err.ok()) {
+      self->show_error_status("Probe failed: " + err.message);
+    }
     self->refresh_diagnostics();
   }, this);
   lv_obj_align_to(probe_btn, ref_btn, LV_ALIGN_OUT_LEFT_MID, -8, 0);
@@ -1672,13 +1683,34 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_style_pad_all(bot, 12, 0);
   lv_obj_set_scrollable(bot, false);
 
-  lv_obj_t* play_b = make_btn(bot, "Play", 126, 52, kColAccent, [](lv_event_t* e) {
+  lv_obj_t* play_b = make_btn(bot, "Play", 108, 52, kColAccent, [](lv_event_t* e) {
     static_cast<AppUi*>(lv_event_get_user_data(e))->trigger_preview_play_stop();
   }, this);
   lv_obj_align(play_b, LV_ALIGN_LEFT_MID, 0, 0);
   play_btn_label_ = lv_obj_get_child(play_b, 0);
 
-  lv_obj_t* wb = make_btn(bot, "Warp: OFF", 156, 52, kColBtn, [](lv_event_t* e) {
+  lv_obj_t* loop_sw = lv_switch_create(bot);
+  style_switch_crimson(loop_sw);
+  lv_obj_set_size(loop_sw, 52, 28);
+  if (state_.settings.preview_loop) lv_obj_add_state(loop_sw, LV_STATE_CHECKED);
+  else lv_obj_remove_state(loop_sw, LV_STATE_CHECKED);
+  lv_obj_align(loop_sw, LV_ALIGN_LEFT_MID, 122, -6);
+  lv_obj_add_event_cb(loop_sw, [](lv_event_t* e) {
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    bool on = lv_obj_has_state(static_cast<lv_obj_t*>(lv_event_get_target(e)), LV_STATE_CHECKED);
+    self->state_.settings.preview_loop = on;
+    if (self->svc_.player) self->svc_.player->set_loop(on);
+    self->persist_settings();
+  }, LV_EVENT_VALUE_CHANGED, this);
+  loop_sw_ = loop_sw;
+
+  lv_obj_t* loop_lbl = make_lbl(bot, "Loop", kColMuted);
+  lv_obj_set_style_text_font(loop_lbl, &lv_font_montserrat_14, 0);
+  lv_obj_set_width(loop_lbl, 64);
+  lv_obj_set_style_text_align(loop_lbl, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_align(loop_lbl, LV_ALIGN_LEFT_MID, 116, 22);
+
+  lv_obj_t* wb = make_btn(bot, "Warp: OFF", 138, 52, kColBtn, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     // Signalsmith-only toggle: Warp: OFF <-> Warp: ON.
     bool next = !self->state_.settings.warp.bpm_warp_enabled;
@@ -1689,7 +1721,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     self->set_encoder_focus(EncoderFocus::Warp);
     self->on_live_warp_param_changed(false);
   }, this);
-  lv_obj_align(wb, LV_ALIGN_LEFT_MID, 140, 0);
+  lv_obj_align(wb, LV_ALIGN_LEFT_MID, 196, 0);
   warp_btn_ = wb;
   warp_btn_label_ = lv_obj_get_child(wb, 0);
 
@@ -1717,7 +1749,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   };
 
   lv_obj_t* bpm_arc = make_knob(
-      344, 40, 220, static_cast<int>(state_.settings.warp.target_bpm + 0.5), "BPM",
+      366, 40, 220, static_cast<int>(state_.settings.warp.target_bpm + 0.5), "BPM",
       [](lv_event_t* e) {
         auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
         auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
@@ -1741,7 +1773,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   bpm_focus_obj_ = bpm_arc;
 
   lv_obj_t* pitch_arc = make_knob(
-      472, -12, 12, pitch_override_semitones_, "Pitch",
+      482, -12, 12, pitch_override_semitones_, "Pitch",
       [](lv_event_t* e) {
         auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
         auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
@@ -1755,7 +1787,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   pitch_focus_obj_ = pitch_arc;
 
   lv_obj_t* vol_arc = make_knob(
-      600, 0, 100, static_cast<int>(kDefaultPreviewVolume * 100.0f), "Vol",
+      598, 0, 100, static_cast<int>(kDefaultPreviewVolume * 100.0f), "Vol",
       [](lv_event_t* e) {
         auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
         auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
@@ -2004,7 +2036,10 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_scrollable(ql_bd, false);
   lv_obj_set_hidden(ql_bd, true);
   lv_obj_add_event_cb(ql_bd, [](lv_event_t* e) {
-    static_cast<AppUi*>(lv_event_get_user_data(e))->set_qlink_overlay_visible(false);
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    self->qlink_touched_mask_ = 0;
+    self->qlink_hide_due_ms_ = 0;
+    self->set_qlink_overlay_visible(false);
   }, LV_EVENT_CLICKED, this);
   qlink_backdrop_ = ql_bd;
 
@@ -2738,6 +2773,9 @@ void AppUi::hide_exit_copy_guard_modal() {
 
 void AppUi::set_qlink_overlay_visible(bool visible) {
   qlink_overlay_visible_ = visible;
+  if (!visible) {
+    qlink_hide_due_ms_ = 0;
+  }
 #if CRATEBRIDGE_HAVE_LVGL
   if (qlink_backdrop_) {
     lv_obj_set_hidden(static_cast<lv_obj_t*>(qlink_backdrop_), !visible);
@@ -2746,10 +2784,6 @@ void AppUi::set_qlink_overlay_visible(bool visible) {
   if (qlink_overlay_) {
     lv_obj_set_hidden(static_cast<lv_obj_t*>(qlink_overlay_), !visible);
     if (visible) lv_obj_move_foreground(static_cast<lv_obj_t*>(qlink_overlay_));
-  }
-  if (qlink_btn_) {
-    lv_obj_set_style_border_color(static_cast<lv_obj_t*>(qlink_btn_),
-                                  lv_color_hex(visible ? kColAccent : kColBorder), 0);
   }
 #endif
   if (visible) update_qlink_overlay();
@@ -2974,62 +3008,94 @@ void AppUi::update_encoder_focus_styles() {
 void AppUi::update_transport_labels() {
 #if CRATEBRIDGE_HAVE_LVGL
   const bool warp_on = state_.settings.warp.bpm_warp_enabled;
-  if (warp_btn_label_) {
-    const bool low_conf =
-        warp_on && svc_.player && svc_.player->has_loaded_audio() &&
-        svc_.player->sample_info().bpm_source != ValueSource::ManualOverride &&
-        (svc_.player->sample_info().bpm <= 0.0 ||
-         svc_.player->sample_info().bpm_confidence < kLowConfidenceThreshold);
+  const bool low_conf =
+      warp_on && svc_.player && svc_.player->has_loaded_audio() &&
+      svc_.player->sample_info().bpm_source != ValueSource::ManualOverride &&
+      (svc_.player->sample_info().bpm <= 0.0 ||
+       svc_.player->sample_info().bpm_confidence < kLowConfidenceThreshold);
+  const int warp_on_i = warp_on ? 1 : 0;
+  const int low_conf_i = low_conf ? 1 : 0;
 
-    const char* txt = "Warp: OFF";
-    std::uint32_t bg = kColBtn;
-    if (warp_on) {
-      txt = low_conf ? "Warp: ON (low)" : "Warp: ON";
-      bg = low_conf ? kColWarn : kColAccent;
+  if (warp_on_i != last_ui_warp_on_ || low_conf_i != last_ui_low_conf_) {
+    last_ui_warp_on_ = warp_on_i;
+    last_ui_low_conf_ = low_conf_i;
+    if (warp_btn_label_) {
+      const char* txt = "Warp: OFF";
+      std::uint32_t bg = kColBtn;
+      if (warp_on) {
+        txt = low_conf ? "Warp: ON (low)" : "Warp: ON";
+        bg = low_conf ? kColWarn : kColAccent;
+      }
+      lv_label_set_text(static_cast<lv_obj_t*>(warp_btn_label_), txt);
+      if (warp_btn_) {
+        lv_obj_set_style_bg_color(static_cast<lv_obj_t*>(warp_btn_), lv_color_hex(bg), 0);
+        lv_obj_set_style_bg_grad_dir(static_cast<lv_obj_t*>(warp_btn_), LV_GRAD_DIR_NONE, 0);
+      }
     }
-    lv_label_set_text(static_cast<lv_obj_t*>(warp_btn_label_), txt);
-    if (warp_btn_) {
-      lv_obj_set_style_bg_color(static_cast<lv_obj_t*>(warp_btn_), lv_color_hex(bg), 0);
-      lv_obj_set_style_bg_grad_dir(static_cast<lv_obj_t*>(warp_btn_), LV_GRAD_DIR_NONE, 0);
+    if (bpm_arc_) {
+      lv_obj_t* a = static_cast<lv_obj_t*>(bpm_arc_);
+      lv_obj_set_disabled(a, !warp_on);
+      lv_obj_set_style_opa(a, warp_on ? LV_OPA_COVER : LV_OPA_40, 0);
+    }
+    if (pitch_arc_) {
+      lv_obj_t* a = static_cast<lv_obj_t*>(pitch_arc_);
+      lv_obj_set_disabled(a, !warp_on);
+      lv_obj_set_style_opa(a, warp_on ? LV_OPA_COVER : LV_OPA_40, 0);
     }
   }
-  if (bpm_arc_) {
-    lv_obj_t* a = static_cast<lv_obj_t*>(bpm_arc_);
-    lv_arc_set_value(a, static_cast<std::int32_t>(std::clamp(state_.settings.warp.target_bpm, 40.0, 220.0) + 0.5));
-    lv_obj_set_disabled(a, !warp_on);
-    lv_obj_set_style_opa(a, warp_on ? LV_OPA_COVER : LV_OPA_40, 0);
+  const int bpm_i = static_cast<int>(std::clamp(state_.settings.warp.target_bpm, 40.0, 220.0) + 0.5);
+  if (bpm_i != last_ui_bpm_) {
+    last_ui_bpm_ = bpm_i;
+    if (bpm_arc_) {
+      lv_arc_set_value(static_cast<lv_obj_t*>(bpm_arc_), bpm_i);
+    }
+    if (bpm_label_) {
+      char buf[16];
+      std::snprintf(buf, sizeof(buf), "%d", bpm_i);
+      lv_label_set_text(static_cast<lv_obj_t*>(bpm_label_), buf);
+    }
   }
-  if (bpm_label_) {
-    char buf[16];
-    std::snprintf(buf, sizeof(buf), "%.0f", state_.settings.warp.target_bpm);
-    lv_label_set_text(static_cast<lv_obj_t*>(bpm_label_), buf);
+  const int pitch_i = std::clamp(pitch_override_semitones_, -12, 12);
+  if (pitch_i != last_ui_pitch_) {
+    last_ui_pitch_ = pitch_i;
+    if (pitch_arc_) {
+      lv_arc_set_value(static_cast<lv_obj_t*>(pitch_arc_), pitch_i);
+    }
+    if (pitch_label_) {
+      char buf[16];
+      std::snprintf(buf, sizeof(buf), "%+d", pitch_i);
+      lv_label_set_text(static_cast<lv_obj_t*>(pitch_label_), buf);
+    }
   }
-  if (pitch_arc_) {
-    lv_obj_t* a = static_cast<lv_obj_t*>(pitch_arc_);
-    lv_arc_set_value(a, static_cast<std::int32_t>(std::clamp(pitch_override_semitones_, -12, 12)));
-    lv_obj_set_disabled(a, !warp_on);
-    lv_obj_set_style_opa(a, warp_on ? LV_OPA_COVER : LV_OPA_40, 0);
+  const int vol_pct = static_cast<int>(std::clamp(preview_volume_, 0.0f, 1.0f) * 100.0f + 0.5f);
+  if (vol_pct != last_ui_vol_pct_) {
+    last_ui_vol_pct_ = vol_pct;
+    if (vol_arc_) {
+      lv_arc_set_value(static_cast<lv_obj_t*>(vol_arc_), vol_pct);
+    }
+    if (vol_label_) {
+      char buf[16];
+      std::snprintf(buf, sizeof(buf), "%d%%", vol_pct);
+      lv_label_set_text(static_cast<lv_obj_t*>(vol_label_), buf);
+    }
   }
-  if (pitch_label_) {
-    char buf[16];
-    std::snprintf(buf, sizeof(buf), "%+d", pitch_override_semitones_);
-    lv_label_set_text(static_cast<lv_obj_t*>(pitch_label_), buf);
+  const int loop_i = state_.settings.preview_loop ? 1 : 0;
+  if (loop_i != last_ui_loop_) {
+    last_ui_loop_ = loop_i;
+    if (loop_sw_) {
+      lv_obj_t* sw = static_cast<lv_obj_t*>(loop_sw_);
+      if (state_.settings.preview_loop) lv_obj_add_state(sw, LV_STATE_CHECKED);
+      else lv_obj_remove_state(sw, LV_STATE_CHECKED);
+    }
   }
-  if (vol_arc_) {
-    lv_arc_set_value(static_cast<lv_obj_t*>(vol_arc_),
-                     static_cast<std::int32_t>(std::clamp(preview_volume_, 0.0f, 1.0f) * 100.0f + 0.5f));
-  }
-  if (vol_label_) {
-    char buf[16];
-    std::snprintf(buf, sizeof(buf), "%d%%",
-                  static_cast<int>(std::clamp(preview_volume_, 0.0f, 1.0f) * 100.0f + 0.5f));
-    lv_label_set_text(static_cast<lv_obj_t*>(vol_label_), buf);
-  }
-  if (play_btn_label_) {
-    bool active = preview_loading_ || playback_starting_ ||
-                  (svc_.player && svc_.player->is_playing());
-    lv_label_set_text(static_cast<lv_obj_t*>(play_btn_label_),
-                      active ? "Stop" : "Play");
+  const bool active = preview_loading_ || playback_starting_ ||
+                      (svc_.player && svc_.player->is_playing());
+  const int active_i = active ? 1 : 0;
+  if (active_i != last_ui_playing_) {
+    last_ui_playing_ = active_i;
+    if (play_btn_label_) {
+      lv_label_set_text(static_cast<lv_obj_t*>(play_btn_label_), active ? "Stop" : "Play");
+    }
   }
 #endif
   update_qlink_overlay();
@@ -3037,55 +3103,82 @@ void AppUi::update_transport_labels() {
 
 void AppUi::update_qlink_overlay() {
 #if CRATEBRIDGE_HAVE_LVGL
-  if (!qlink_overlay_) return;
+  if (!qlink_overlay_ || !qlink_overlay_visible_) return;
   const bool warp_on = state_.settings.warp.bpm_warp_enabled;
+  const int warp_on_i = warp_on ? 1 : 0;
   float live_seek = seek_ratio_;
-  if (svc_.player && svc_.player->is_playing() && svc_.player->metadata().duration_sec > 0.0) {
+  if (!pending_seek_apply_ && svc_.player && svc_.player->is_playing() &&
+      svc_.player->metadata().duration_sec > 0.0) {
     live_seek = static_cast<float>(std::clamp(svc_.player->position_ratio(), 0.0, 1.0));
   }
-  if (qlink_seek_arc_) {
-    lv_arc_set_value(static_cast<lv_obj_t*>(qlink_seek_arc_),
-                     static_cast<std::int32_t>(live_seek * 100.0f + 0.5f));
+  const int seek_pct = static_cast<int>(live_seek * 100.0f + 0.5f);
+  if (seek_pct != last_ql_seek_pct_) {
+    last_ql_seek_pct_ = seek_pct;
+    if (qlink_seek_arc_) {
+      lv_arc_set_value(static_cast<lv_obj_t*>(qlink_seek_arc_), seek_pct);
+    }
+    if (qlink_seek_val_) {
+      char buf[16];
+      std::snprintf(buf, sizeof(buf), "%d%%", seek_pct);
+      lv_label_set_text(static_cast<lv_obj_t*>(qlink_seek_val_), buf);
+    }
   }
-  if (qlink_seek_val_) {
-    char buf[16];
-    std::snprintf(buf, sizeof(buf), "%d%%", static_cast<int>(live_seek * 100.0f + 0.5f));
-    lv_label_set_text(static_cast<lv_obj_t*>(qlink_seek_val_), buf);
+  if (warp_on_i != last_ql_warp_on_) {
+    last_ql_warp_on_ = warp_on_i;
+    if (qlink_bpm_arc_) {
+      lv_obj_t* a = static_cast<lv_obj_t*>(qlink_bpm_arc_);
+      lv_obj_set_disabled(a, !warp_on);
+      lv_obj_set_style_opa(a, warp_on ? LV_OPA_COVER : LV_OPA_40, 0);
+    }
+    if (qlink_bpm_val_) {
+      lv_obj_set_style_opa(static_cast<lv_obj_t*>(qlink_bpm_val_),
+                           warp_on ? LV_OPA_COVER : LV_OPA_40, 0);
+    }
+    if (qlink_pitch_arc_) {
+      lv_obj_t* a = static_cast<lv_obj_t*>(qlink_pitch_arc_);
+      lv_obj_set_disabled(a, !warp_on);
+      lv_obj_set_style_opa(a, warp_on ? LV_OPA_COVER : LV_OPA_40, 0);
+    }
+    if (qlink_pitch_val_) {
+      lv_obj_set_style_opa(static_cast<lv_obj_t*>(qlink_pitch_val_),
+                           warp_on ? LV_OPA_COVER : LV_OPA_40, 0);
+    }
   }
-  if (qlink_bpm_arc_) {
-    lv_obj_t* a = static_cast<lv_obj_t*>(qlink_bpm_arc_);
-    lv_arc_set_value(a, static_cast<std::int32_t>(
-                            std::clamp(state_.settings.warp.target_bpm, 40.0, 220.0) + 0.5));
-    lv_obj_set_disabled(a, !warp_on);
-    lv_obj_set_style_opa(a, warp_on ? LV_OPA_COVER : LV_OPA_40, 0);
+  const int bpm_i = static_cast<int>(std::clamp(state_.settings.warp.target_bpm, 40.0, 220.0) + 0.5);
+  if (bpm_i != last_ql_bpm_) {
+    last_ql_bpm_ = bpm_i;
+    if (qlink_bpm_arc_) {
+      lv_arc_set_value(static_cast<lv_obj_t*>(qlink_bpm_arc_), bpm_i);
+    }
+    if (qlink_bpm_val_) {
+      char buf[16];
+      std::snprintf(buf, sizeof(buf), "%d", bpm_i);
+      lv_label_set_text(static_cast<lv_obj_t*>(qlink_bpm_val_), buf);
+    }
   }
-  if (qlink_bpm_val_) {
-    char buf[16];
-    std::snprintf(buf, sizeof(buf), "%.0f", state_.settings.warp.target_bpm);
-    lv_label_set_text(static_cast<lv_obj_t*>(qlink_bpm_val_), buf);
-    lv_obj_set_style_opa(static_cast<lv_obj_t*>(qlink_bpm_val_), warp_on ? LV_OPA_COVER : LV_OPA_40, 0);
+  const int pitch_i = std::clamp(pitch_override_semitones_, -12, 12);
+  if (pitch_i != last_ql_pitch_) {
+    last_ql_pitch_ = pitch_i;
+    if (qlink_pitch_arc_) {
+      lv_arc_set_value(static_cast<lv_obj_t*>(qlink_pitch_arc_), pitch_i);
+    }
+    if (qlink_pitch_val_) {
+      char buf[16];
+      std::snprintf(buf, sizeof(buf), "%+d st", pitch_i);
+      lv_label_set_text(static_cast<lv_obj_t*>(qlink_pitch_val_), buf);
+    }
   }
-  if (qlink_pitch_arc_) {
-    lv_obj_t* a = static_cast<lv_obj_t*>(qlink_pitch_arc_);
-    lv_arc_set_value(a, static_cast<std::int32_t>(std::clamp(pitch_override_semitones_, -12, 12)));
-    lv_obj_set_disabled(a, !warp_on);
-    lv_obj_set_style_opa(a, warp_on ? LV_OPA_COVER : LV_OPA_40, 0);
-  }
-  if (qlink_pitch_val_) {
-    char buf[16];
-    std::snprintf(buf, sizeof(buf), "%+d st", pitch_override_semitones_);
-    lv_label_set_text(static_cast<lv_obj_t*>(qlink_pitch_val_), buf);
-    lv_obj_set_style_opa(static_cast<lv_obj_t*>(qlink_pitch_val_), warp_on ? LV_OPA_COVER : LV_OPA_40, 0);
-  }
-  if (qlink_vol_arc_) {
-    lv_arc_set_value(static_cast<lv_obj_t*>(qlink_vol_arc_),
-                     static_cast<std::int32_t>(std::clamp(preview_volume_, 0.0f, 1.0f) * 100.0f + 0.5f));
-  }
-  if (qlink_vol_val_) {
-    char buf[16];
-    std::snprintf(buf, sizeof(buf), "%d%%",
-                  static_cast<int>(std::clamp(preview_volume_, 0.0f, 1.0f) * 100.0f + 0.5f));
-    lv_label_set_text(static_cast<lv_obj_t*>(qlink_vol_val_), buf);
+  const int vol_pct = static_cast<int>(std::clamp(preview_volume_, 0.0f, 1.0f) * 100.0f + 0.5f);
+  if (vol_pct != last_ql_vol_pct_) {
+    last_ql_vol_pct_ = vol_pct;
+    if (qlink_vol_arc_) {
+      lv_arc_set_value(static_cast<lv_obj_t*>(qlink_vol_arc_), vol_pct);
+    }
+    if (qlink_vol_val_) {
+      char buf[16];
+      std::snprintf(buf, sizeof(buf), "%d%%", vol_pct);
+      lv_label_set_text(static_cast<lv_obj_t*>(qlink_vol_val_), buf);
+    }
   }
 #endif
 }
@@ -4020,7 +4113,6 @@ void AppUi::connect_profile_by_id(const std::string& profile_id) {
     return;
   }
   clear_mount_inline_msg();
-  set_status_text("Connecting to " + disp_label + "...");
   auto* raw_src = src.release();
   std::string start_subpath = clean_subpath(p.subpath);
   enqueue_worker_task([this, raw_src, p, disp_label, creds, start_subpath]() {
@@ -4032,7 +4124,7 @@ void AppUi::connect_profile_by_id(const std::string& profile_id) {
                               ? "REFUSED: SMB1-only server. SMB2/3 required."
                               : ("Connect failed: " + err.message);
         set_mount_inline_msg(msg, true);
-        set_status_text(msg);
+        show_error_status(msg);
         record_conn_history(to_string(p.kind) + " " + disp_label + " -> FAILED: " + err.message);
         return;
       }
@@ -4065,7 +4157,7 @@ void AppUi::connect_profile_by_id(const std::string& profile_id) {
       rebuild_mount_list();
       update_top_bar();
       rebuild_breadcrumb_bar();
-      set_status_text("Connected: " + current_source_label_);
+      clear_stale_error_status();
       set_screen(UiScreen::Browse);
       refresh_listing();
     });
@@ -4103,7 +4195,6 @@ void AppUi::disconnect_profile_by_id(const std::string& profile_id) {
   }
   record_conn_history(disp_label + " -> Disconnected");
   clear_mount_inline_msg();
-  set_status_text("Disconnected: " + disp_label);
   rebuild_sidebar_mounts();
   rebuild_mount_list();
   update_top_bar();
@@ -4253,7 +4344,6 @@ void AppUi::select_source(SourceKind kind) {
     update_top_bar();
     rebuild_breadcrumb_bar();
     rebuild_file_list();
-    set_status_text("No local drives discovered.");
     return;
   }
 
@@ -4268,7 +4358,6 @@ void AppUi::select_source(SourceKind kind) {
   update_top_bar();
   rebuild_breadcrumb_bar();
   rebuild_file_list();
-  set_status_text("Open 'Mounts / Vault' to connect " + to_string(kind) + ".");
 }
 
 void AppUi::open_local_drive(const std::string& mount_path, const std::string& label) {
@@ -4300,7 +4389,7 @@ void AppUi::open_local_drive(const std::string& mount_path, const std::string& l
   prof.label = label;
   Error ce = local->connect(prof, {});
   if (!ce.ok()) {
-    set_status_text("Local open failed: " + ce.message);
+    show_error_status("Local open failed: " + ce.message);
     update_top_bar();
     rebuild_breadcrumb_bar();
     return;
@@ -4330,7 +4419,7 @@ void AppUi::refresh_listing() {
     auto lr = src->list(target, ListOptions{state_.settings.show_hidden, 0, 500});
     post_ui_update([this, lr]() {
       if (!lr.ok()) {
-        set_status_text("List error: " + lr.error.message);
+        show_error_status("List error: " + lr.error.message);
         return;
       }
       entries_ = std::move(lr.value.entries);
@@ -4382,7 +4471,7 @@ void AppUi::refresh_listing() {
           is_audio_node(entries_[static_cast<std::size_t>(target_sel)])) {
         select_and_autoplay_row(target_sel, true, true);
       }
-      set_status_text(current_source_label_ + " (" + std::to_string(entries_.size()) + " items)");
+      clear_stale_error_status();
     });
   });
 }
@@ -4422,18 +4511,15 @@ void AppUi::trigger_preview_play_stop() {
     preview_loading_ = false;
     update_transport_labels();
     invalidate_waveform_for_node(loaded_waveform_node_id_);
-    set_status_text("Stopped.");
     return;
   }
   RemoteSource* src = current_browse_source();
   if (!src) return;
   if (selected_index_ < 0 || static_cast<std::size_t>(selected_index_) >= entries_.size()) {
-    set_status_text("Select an audio sample to preview.");
     return;
   }
   Node n = entries_[static_cast<std::size_t>(selected_index_)];
   if (!is_audio_node(n)) {
-    set_status_text("Selected file is not audio.");
     return;
   }
   std::string skey = current_source_cache_key();
@@ -4442,14 +4528,9 @@ void AppUi::trigger_preview_play_stop() {
   svc_.player->clear_stop_request();
   preview_loading_ = true;
   update_transport_labels();
-  set_status_text("Loading: " + n.name + "...");
   enqueue_worker_task([this, src, skey, n, ws, manual_pitch]() {
     Error err = svc_.player->load_and_prepare(
-        *src, n, ws, 0.0, {},
-        [this](const std::string& st) {
-          post_ui_update([this, st]() { show_warp_indicator(st, false); });
-        },
-        manual_pitch);
+        *src, n, ws, 0.0, {}, nullptr, manual_pitch);
     if (err.ok() && !svc_.player->stop_requested()) {
       // Cache compact metadata + 128 waveform peaks for instant row display.
       std::string ck = make_peak_cache_key(skey, n);
@@ -4475,12 +4556,8 @@ void AppUi::trigger_preview_play_stop() {
         loaded_waveform_node_id_ = n.id;
         last_playhead_px_ = -1;
         sync_transport_from_sample(svc_.player->metadata(), svc_.player->sample_info());
-        const auto& wr = svc_.player->warp_readout();
-        if (wr.skipped_low_confidence) {
-          show_warp_indicator("Low confidence - BPM kept unwarped.", false);
-        } else {
-          show_warp_indicator("", false);
-        }
+        show_warp_indicator("", false);
+        clear_stale_error_status();
         start_audio_playback(last_stopped_ratio_);
         update_transport_labels();
         invalidate_waveform_for_node(n.id);
@@ -4490,9 +4567,7 @@ void AppUi::trigger_preview_play_stop() {
     post_ui_update([this, err]() {
       preview_loading_ = false;
       if (!err.ok() && err.code != ErrorCode::Cancelled) {
-        set_status_text("Preview failed: " + err.message);
-      } else if (svc_.player->stop_requested()) {
-        set_status_text("Stopped.");
+        show_error_status("Preview failed: " + err.message);
       }
       update_transport_labels();
     });
@@ -4501,18 +4576,15 @@ void AppUi::trigger_preview_play_stop() {
 
 void AppUi::open_copy_destination_picker() {
   if (viewing_favorites_) {
-    set_status_text("Open the item first to copy.");
     return;
   }
   RemoteSource* src = current_browse_source();
   if (!src || selected_index_ < 0 ||
       static_cast<std::size_t>(selected_index_) >= entries_.size()) {
-    set_status_text("Select a file to copy.");
     return;
   }
   const Node& n = entries_[static_cast<std::size_t>(selected_index_)];
   if (n.kind != NodeKind::File) {
-    set_status_text("Select a file (not a folder) to copy.");
     return;
   }
   pending_copy_node_ = n;
@@ -4525,7 +4597,6 @@ void AppUi::start_copy_to_destination(bool is_local, const std::string& dest_id,
                                       const std::string& dest_subpath) {
   RemoteSource* src = current_browse_source();
   if (!src || pending_copy_node_.name.empty()) {
-    set_status_text("No source file selected.");
     return;
   }
   Node n = pending_copy_node_;
@@ -4564,7 +4635,7 @@ void AppUi::start_copy_to_destination(bool is_local, const std::string& dest_id,
   // Remote SMB destination
   auto it = mounted_sources_.find(dest_id);
   if (it == mounted_sources_.end() || !it->second) {
-    set_status_text("Destination mount is no longer connected.");
+    show_error_status("Destination mount is no longer connected.");
     return;
   }
   RemoteSource* dst_src = it->second.get();
@@ -4685,13 +4756,13 @@ void AppUi::pump_next_copy_job() {
       if (err.ok()) {
         ++copy_done_;
         show_warp_indicator("", false);
-        set_status_text("Copied " + job.node.name + " -> " + job.dest_label);
+        show_transient_status("Copied " + job.node.name + " -> " + job.dest_label);
       } else if (err.code == ErrorCode::Cancelled) {
         ++copy_failed_;
-        set_status_text("Copy cancelled: " + job.node.name);
+        show_transient_status("Copy cancelled: " + job.node.name);
       } else {
         ++copy_failed_;
-        set_status_text("Copy failed: " + err.message);
+        show_error_status("Copy failed: " + err.message);
       }
       pump_next_copy_job();
     });
@@ -4702,7 +4773,6 @@ void AppUi::trigger_copy_selected() {
   RemoteSource* src = current_browse_source();
   if (!svc_.transfers || !src || selected_index_ < 0 ||
       static_cast<std::size_t>(selected_index_) >= entries_.size()) {
-    set_status_text("Select a file to copy.");
     return;
   }
   Node n = entries_[static_cast<std::size_t>(selected_index_)];
@@ -4711,7 +4781,7 @@ void AppUi::trigger_copy_selected() {
   enqueue_worker_task([this, src, dst]() {
     svc_.transfers->run_all_copies(*src, ClashPolicy::RenameIncoming);
     post_ui_update([this, dst]() {
-      set_status_text("Copied to " + dst);
+      show_transient_status("Copied to " + dst);
     });
   });
 }
@@ -4731,15 +4801,15 @@ void AppUi::trigger_add_selected_to_kit() {
 
 void AppUi::trigger_screenshot() {
   if (!svc_.display) {
-    set_status_text("Screenshot failed: no display backend.");
+    show_error_status("Screenshot failed: no display backend.");
     return;
   }
   auto res = capture_drm_screenshot(*svc_.display, state_.settings.screenshot_dir);
   if (res.ok()) {
-    set_status_text("Saved screenshot: " + res.value);
-    show_warp_indicator("Screenshot saved: " + res.value, offer_signalsmith_switch_);
+    show_warp_indicator("", offer_signalsmith_switch_);
+    show_transient_status("Screenshot saved: " + res.value);
   } else {
-    set_status_text("Screenshot failed: " + res.error.message);
+    show_error_status("Screenshot failed: " + res.error.message);
   }
 }
 
@@ -4875,6 +4945,41 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
     }
   }
 
+  // Flush coalesced/dirty Q-Link and transport UI updates at most once per tick.
+  if (transport_ui_dirty_) {
+    transport_ui_dirty_ = false;
+    update_transport_labels();
+  } else if (qlink_overlay_dirty_) {
+    qlink_overlay_dirty_ = false;
+    update_qlink_overlay();
+  }
+  if (waveform_seek_dirty_) {
+    waveform_seek_dirty_ = false;
+    if (!loaded_waveform_node_id_.empty()) {
+      invalidate_waveform_for_node(loaded_waveform_node_id_);
+    }
+  }
+  // Throttle live audio seek() during Q-Link sweeps (~50 ms) with final-position snap.
+  if (pending_seek_apply_ && (ui_clock_ms_ - last_seek_apply_ms_) >= 50u) {
+    pending_seek_apply_ = false;
+    last_seek_apply_ms_ = ui_clock_ms_;
+    if (svc_.player && svc_.player->metadata().duration_sec > 0.0) {
+      svc_.player->seek(static_cast<double>(pending_seek_ratio_) *
+                        svc_.player->metadata().duration_sec);
+    }
+  }
+  // Auto-hide Q-Link overlay 2 seconds after all capacitive-touch knobs are released.
+  if (qlink_overlay_visible_ && qlink_touched_mask_ == 0 &&
+      qlink_hide_due_ms_ != 0 && ui_clock_ms_ >= qlink_hide_due_ms_) {
+    qlink_hide_due_ms_ = 0;
+    set_qlink_overlay_visible(false);
+  }
+  // Auto-clear transient bottom-bar confirmations (~3 s).
+  if (status_clear_due_ms_ != 0 && ui_clock_ms_ >= status_clear_due_ms_) {
+    status_clear_due_ms_ = 0;
+    set_status_text("");
+  }
+
   // Keep Play/Stop button synced to audio_thread_ playing_ edge transition.
   const bool now_playing = svc_.player && svc_.player->is_playing();
   if (now_playing) playback_starting_ = false;
@@ -4969,6 +5074,7 @@ void AppUi::shutdown() {
   diag_midi_label_ = nullptr;
   diag_conn_history_label_ = nullptr;
   play_btn_label_ = nullptr;
+  loop_sw_ = nullptr;
   warp_btn_ = nullptr;
   warp_btn_label_ = nullptr;
   bpm_label_ = nullptr;
@@ -4992,7 +5098,6 @@ void AppUi::shutdown() {
   modal_copy_overwrite_label_ = nullptr;
   modal_exit_copy_guard_ = nullptr;
   modal_exit_copy_guard_label_ = nullptr;
-  qlink_btn_ = nullptr;
   qlink_backdrop_ = nullptr;
   qlink_overlay_ = nullptr;
   qlink_seek_arc_ = nullptr;
@@ -5008,6 +5113,7 @@ void AppUi::shutdown() {
 }
 
 void AppUi::set_status_text(const std::string& text) {
+  if (status_text_ == text) return;
   status_text_ = text;
 #if CRATEBRIDGE_HAVE_LVGL
   if (status_label_) {
@@ -5016,10 +5122,31 @@ void AppUi::set_status_text(const std::string& text) {
 #endif
 }
 
+void AppUi::show_transient_status(const std::string& text, std::uint32_t ttl_ms) {
+  status_is_error_ = false;
+  status_clear_due_ms_ = (ttl_ms > 0) ? (ui_clock_ms_ + ttl_ms) : 0;
+  set_status_text(text);
+}
+
+void AppUi::show_error_status(const std::string& text) {
+  status_is_error_ = true;
+  status_clear_due_ms_ = 0;
+  set_status_text(text);
+}
+
+void AppUi::clear_stale_error_status() {
+  if (status_is_error_) {
+    status_is_error_ = false;
+    status_clear_due_ms_ = 0;
+    set_status_text("");
+  }
+}
+
 void AppUi::show_warp_indicator(const std::string& text,
                                 bool offer_signalsmith_switch) {
-  warp_indicator_ = text;
   offer_signalsmith_switch_ = offer_signalsmith_switch;
+  if (warp_indicator_ == text) return;
+  warp_indicator_ = text;
 #if CRATEBRIDGE_HAVE_LVGL
   if (warp_label_) {
     lv_label_set_text(static_cast<lv_obj_t*>(warp_label_), warp_indicator_.c_str());
@@ -5031,13 +5158,8 @@ void AppUi::apply_manual_switch_to_signalsmith() {
   if (!offer_signalsmith_switch_) return;
   state_.settings.warp.engine = "signalsmith";
   offer_signalsmith_switch_ = false;
-  warp_indicator_ = "Switched to Signalsmith Stretch (manual)";
+  show_warp_indicator("", false);
   update_top_bar();
-#if CRATEBRIDGE_HAVE_LVGL
-  if (warp_label_) {
-    lv_label_set_text(static_cast<lv_obj_t*>(warp_label_), warp_indicator_.c_str());
-  }
-#endif
 }
 
 void AppUi::handle_control_event(const MappedEvent& ev) {
@@ -5106,33 +5228,68 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
         select_and_autoplay_row(ev.value, true, true);
       }
       break;
+    case ControlAction::QLinkTouch: {
+      const int qidx = (ev.value >> 1) & 0x3;
+      const bool touched = (ev.value & 1) != 0;
+      if (touched) {
+        qlink_touched_mask_ |= static_cast<std::uint8_t>(1u << qidx);
+        qlink_hide_due_ms_ = 0;
+        if (!qlink_overlay_visible_) {
+          set_qlink_overlay_visible(true);
+        }
+      } else {
+        qlink_touched_mask_ &= static_cast<std::uint8_t>(~(1u << qidx));
+        if (qlink_touched_mask_ == 0 && qlink_overlay_visible_) {
+          qlink_hide_due_ms_ = ui_clock_ms_ + 2000u;
+        }
+      }
+      break;
+    }
     case ControlAction::AdjustPreviewVol:
-      preview_volume_ = std::clamp(preview_volume_ + static_cast<float>(ev.value) * 0.05f, 0.0f, 1.0f);
+      preview_volume_ = std::clamp(preview_volume_ + static_cast<float>(ev.value) * (1.0f / 127.0f),
+                                   0.0f, 1.0f);
       if (svc_.player) svc_.player->set_volume(preview_volume_);
-      update_transport_labels();
+      if (!qlink_overlay_visible_) set_qlink_overlay_visible(true);
+      if (qlink_touched_mask_ == 0) qlink_hide_due_ms_ = ui_clock_ms_ + 2000u;
+      transport_ui_dirty_ = true;
+      qlink_overlay_dirty_ = true;
       break;
     case ControlAction::AdjustSeekOffset: {
-      // Conservative clamp until raw Q-Link 1 hardware bytes confirm abs vs rel.
-      int step = std::clamp(ev.value, -2, 2);
-      seek_ratio_ = std::clamp(seek_ratio_ + static_cast<float>(step) * 0.02f, 0.0f, 1.0f);
+      seek_ratio_ = std::clamp(seek_ratio_ + static_cast<float>(ev.value) * (1.0f / 127.0f),
+                               0.0f, 1.0f);
       last_stopped_ratio_ = static_cast<double>(seek_ratio_);
-      if (svc_.player && svc_.player->metadata().duration_sec > 0.0) {
-        svc_.player->seek(static_cast<double>(seek_ratio_) * svc_.player->metadata().duration_sec);
-        invalidate_waveform_for_node(loaded_waveform_node_id_);
-      }
-      update_qlink_overlay();
+      pending_seek_ratio_ = seek_ratio_;
+      pending_seek_apply_ = true;
+      waveform_seek_dirty_ = true;
+      if (!qlink_overlay_visible_) set_qlink_overlay_visible(true);
+      if (qlink_touched_mask_ == 0) qlink_hide_due_ms_ = ui_clock_ms_ + 2000u;
+      qlink_overlay_dirty_ = true;
       break;
     }
     case ControlAction::AdjustTargetBpm:
       if (!state_.settings.warp.bpm_warp_enabled) break;
       state_.settings.warp.target_bpm =
-          std::clamp(state_.settings.warp.target_bpm + ev.value, 40.0, 220.0);
-      on_live_warp_param_changed(false);
+          std::clamp(state_.settings.warp.target_bpm + static_cast<double>(ev.value), 40.0, 220.0);
+      if (svc_.player) {
+        svc_.player->set_live_warp(state_.settings.warp,
+                                   static_cast<double>(pitch_override_semitones_));
+      }
+      if (!qlink_overlay_visible_) set_qlink_overlay_visible(true);
+      if (qlink_touched_mask_ == 0) qlink_hide_due_ms_ = ui_clock_ms_ + 2000u;
+      transport_ui_dirty_ = true;
+      qlink_overlay_dirty_ = true;
       break;
     case ControlAction::AdjustPitchSemi:
       if (!state_.settings.warp.bpm_warp_enabled) break;
       pitch_override_semitones_ = std::clamp(pitch_override_semitones_ + ev.value, -12, 12);
-      on_live_warp_param_changed(true);
+      if (svc_.player) {
+        svc_.player->set_live_warp(state_.settings.warp,
+                                   static_cast<double>(pitch_override_semitones_));
+      }
+      if (!qlink_overlay_visible_) set_qlink_overlay_visible(true);
+      if (qlink_touched_mask_ == 0) qlink_hide_due_ms_ = ui_clock_ms_ + 2000u;
+      transport_ui_dirty_ = true;
+      qlink_overlay_dirty_ = true;
       break;
     default:
       break;

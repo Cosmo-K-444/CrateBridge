@@ -434,6 +434,8 @@ void test_vault_controls_ui_web_and_kit_builder() {
   CHECK(ControlMap::map(HardwareControlId::QLink2, 1, false).action == ControlAction::AdjustTargetBpm);
   CHECK(ControlMap::map(HardwareControlId::QLink3, 1, false).action == ControlAction::AdjustPitchSemi);
   CHECK(ControlMap::map(HardwareControlId::QLink4, 1, false).action == ControlAction::AdjustPreviewVol);
+  CHECK(ControlMap::map(HardwareControlId::QLinkTouch, (2 << 1) | 1, false).action == ControlAction::QLinkTouch);
+  CHECK(ControlMap::map(HardwareControlId::QLinkTouch, (2 << 1) | 1, false).value == 5);
   CHECK(ControlMap::mpc_one_g2_profile().ram_gb == 4);
   CHECK(ControlMap::mpc_live_iii_profile().ram_gb == 8);
 
@@ -443,14 +445,36 @@ void test_vault_controls_ui_web_and_kit_builder() {
   CHECK(ui.initialize(1280, 800));
   ui.tick(16);
   CHECK(!ui.qlink_overlay_visible());
-  ui.toggle_qlink_overlay();
+  // Capacitive touch Notes 84-87: multi-touch holds overlay open, 2s grace after last release.
+  ui.handle_control_event(MappedEvent{ControlAction::QLinkTouch, (0 << 1) | 1, false});
+  ui.handle_control_event(MappedEvent{ControlAction::QLinkTouch, (1 << 1) | 1, false});
   CHECK(ui.qlink_overlay_visible());
-  ui.set_qlink_overlay_visible(false);
-  CHECK(!ui.qlink_overlay_visible());
-  // Conservative seek clamping on AdjustSeekOffset event.
+  ui.handle_control_event(MappedEvent{ControlAction::QLinkTouch, (0 << 1) | 0, false});
+  ui.tick(2500);
+  CHECK(ui.qlink_overlay_visible());  // knob 1 still held
+  ui.handle_control_event(MappedEvent{ControlAction::QLinkTouch, (1 << 1) | 0, false});
+  ui.tick(1500);
+  CHECK(ui.qlink_overlay_visible());  // inside 2s hold window
+  ui.tick(600);
+  CHECK(!ui.qlink_overlay_visible());  // hidden after 2s
+  // Endless relative seek/vol deltas update state immediately (LVGL flushes on tick).
   float seek_before = ui.seek_ratio();
-  ui.handle_control_event(MappedEvent{ControlAction::AdjustSeekOffset, 50, false});
-  CHECK(std::fabs((ui.seek_ratio() - seek_before) - 0.04f) < 0.001f);
+  ui.handle_control_event(MappedEvent{ControlAction::AdjustSeekOffset, 10, false});
+  CHECK(std::fabs((ui.seek_ratio() - seek_before) - (10.0f / 127.0f)) < 0.002f);
+  ui.set_qlink_overlay_visible(false);
+  // Transient status auto-clears after ~3s; error persists until cleared by next success.
+  ui.show_transient_status("Screenshot saved: test.png", 3000);
+  CHECK(ui.status_text() == "Screenshot saved: test.png");
+  ui.tick(2900);
+  CHECK(!ui.status_text().empty());
+  ui.tick(200);
+  CHECK(ui.status_text().empty());
+  ui.show_error_status("List error: timeout");
+  ui.tick(5000);
+  CHECK(ui.status_text() == "List error: timeout");
+  ui.clear_stale_error_status();
+  CHECK(ui.status_text().empty());
+  CHECK(!ui.preview_loop());
   CHECK(!ui.has_active_or_queued_copies());
   CHECK(!ui.exit_requested());
   ui.request_exit();
@@ -486,26 +510,53 @@ void test_vault_controls_ui_web_and_kit_builder() {
   auto midi_evs = midi.feed_bytes(pad_msg, sizeof(pad_msg));
   CHECK(midi_evs.size() == 1 && midi_evs[0].action == ControlAction::TriggerPad &&
         midi_evs[0].value == 2);
-  const std::uint8_t cc_msg[] = {0xB0, 18, 127};  // Q-Link 3 (Pitch) delta = -1
-  auto cc_evs = midi.feed_bytes(cc_msg, sizeof(cc_msg));
-  CHECK(cc_evs.size() == 1 && cc_evs[0].action == ControlAction::AdjustPitchSemi &&
-        cc_evs[0].value == -1);
-  const std::uint8_t cc_bpm[] = {0xB0, 17, 1};  // Q-Link 2 (BPM) delta = +1
+  // Q-Link capacitive touch Notes 84-87 + delta-from-last-CC tracking (zero jump on pickup).
+  const std::uint8_t ql_touch_0[] = {0x90, 84, 127};
+  auto t0 = midi.feed_bytes(ql_touch_0, sizeof(ql_touch_0));
+  CHECK(t0.size() == 1 && t0[0].action == ControlAction::QLinkTouch && t0[0].value == 1);
+  const std::uint8_t cc_s_seed[] = {0xB0, 16, 40};  // first CC seeds -> no jump event
+  CHECK(midi.feed_bytes(cc_s_seed, sizeof(cc_s_seed)).empty());
+  const std::uint8_t cc_s_up[] = {0xB0, 16, 43};  // +3 delta
+  auto s_up = midi.feed_bytes(cc_s_up, sizeof(cc_s_up));
+  CHECK(s_up.size() == 1 && s_up[0].action == ControlAction::AdjustSeekOffset && s_up[0].value == 3);
+  const std::uint8_t cc_s_dn[] = {0xB0, 16, 41};  // -2 delta
+  auto s_dn = midi.feed_bytes(cc_s_dn, sizeof(cc_s_dn));
+  CHECK(s_dn.size() == 1 && s_dn[0].action == ControlAction::AdjustSeekOffset && s_dn[0].value == -2);
+  const std::uint8_t ql_rel_0[] = {0x80, 84, 0};  // Note Off release resets seed
+  auto r0 = midi.feed_bytes(ql_rel_0, sizeof(ql_rel_0));
+  CHECK(r0.size() == 1 && r0[0].action == ControlAction::QLinkTouch && r0[0].value == 0);
+  const std::uint8_t ql_rel_1[] = {0x90, 85, 0};  // Note On vel 0 = release
+  auto r1 = midi.feed_bytes(ql_rel_1, sizeof(ql_rel_1));
+  CHECK(r1.size() == 1 && r1[0].action == ControlAction::QLinkTouch && r1[0].value == ((1 << 1) | 0));
+  const std::uint8_t cc_bpm_seed[] = {0xB0, 17, 10};
+  CHECK(midi.feed_bytes(cc_bpm_seed, sizeof(cc_bpm_seed)).empty());
+  const std::uint8_t cc_bpm[] = {0xB0, 17, 11};
   auto cc_bpm_evs = midi.feed_bytes(cc_bpm, sizeof(cc_bpm));
   CHECK(cc_bpm_evs.size() == 1 && cc_bpm_evs[0].action == ControlAction::AdjustTargetBpm &&
         cc_bpm_evs[0].value == 1);
-  const std::uint8_t cc_vol[] = {0xB0, 19, 1};  // Q-Link 4 (Vol) delta = +1
+  const std::uint8_t cc_pitch_seed[] = {0xB0, 18, 20};
+  CHECK(midi.feed_bytes(cc_pitch_seed, sizeof(cc_pitch_seed)).empty());
+  const std::uint8_t cc_msg[] = {0xB0, 18, 19};
+  auto cc_evs = midi.feed_bytes(cc_msg, sizeof(cc_msg));
+  CHECK(cc_evs.size() == 1 && cc_evs[0].action == ControlAction::AdjustPitchSemi &&
+        cc_evs[0].value == -1);
+  const std::uint8_t cc_vol_seed[] = {0xB0, 19, 30};
+  CHECK(midi.feed_bytes(cc_vol_seed, sizeof(cc_vol_seed)).empty());
+  const std::uint8_t cc_vol[] = {0xB0, 19, 31};
   auto cc_vol_evs = midi.feed_bytes(cc_vol, sizeof(cc_vol));
   CHECK(cc_vol_evs.size() == 1 && cc_vol_evs[0].action == ControlAction::AdjustPreviewVol &&
         cc_vol_evs[0].value == 1);
-  const std::uint8_t cc_seek_hi[] = {0xB0, 16, 40};  // Q-Link 1 clamped to +2
-  auto cc_seek_hi_evs = midi.feed_bytes(cc_seek_hi, sizeof(cc_seek_hi));
-  CHECK(cc_seek_hi_evs.size() == 1 && cc_seek_hi_evs[0].action == ControlAction::AdjustSeekOffset &&
-        cc_seek_hi_evs[0].value == 2);
-  const std::uint8_t cc_seek_lo[] = {0xB0, 16, 80};  // Q-Link 1 raw -48 clamped to -2
-  auto cc_seek_lo_evs = midi.feed_bytes(cc_seek_lo, sizeof(cc_seek_lo));
-  CHECK(cc_seek_lo_evs.size() == 1 && cc_seek_lo_evs[0].action == ControlAction::AdjustSeekOffset &&
-        cc_seek_lo_evs[0].value == -2);
+  // Coalescing merges consecutive deltas for the same knob and drops zero-sum events.
+  {
+    std::vector<MappedEvent> batch = {
+        {ControlAction::AdjustSeekOffset, 2, false},
+        {ControlAction::AdjustSeekOffset, 5, false},
+        {ControlAction::AdjustPreviewVol, 1, false},
+        {ControlAction::AdjustPreviewVol, -1, false},
+    };
+    RawMidiInput::coalesce_qlink_events(batch);
+    CHECK(batch.size() == 1 && batch[0].action == ControlAction::AdjustSeekOffset && batch[0].value == 7);
+  }
   const std::uint8_t unmapped_msg[] = {0xB0, 99, 42};
   CHECK(midi.feed_bytes(unmapped_msg, sizeof(unmapped_msg)).empty());
   CHECK(!midi.recent_unmapped(4).empty());
@@ -608,10 +659,12 @@ void test_vault_controls_ui_web_and_kit_builder() {
         true, "local:/storage", "", "/storage", "MPC Documents/Projects", "Projects", true});
     saved.browse_spots["smb:smb-pw-1"] = BrowseSpot{"drums/kicks", 3, 240};
     saved.browse_spots["local:/storage"] = BrowseSpot{"MPC Documents", 1, 96};
+    saved.preview_loop = true;
     std::string spath = (tmp / "settings.json").string();
     CHECK(saved.save_to_file(spath).ok());
     auto loaded = AppSettings::load_from_file(spath);
     CHECK(loaded.ok() && loaded.value.profiles.size() == 1);
+    CHECK(loaded.value.preview_loop);
     CHECK(loaded.value.profiles[0].share == "milhouse");
     CHECK(loaded.value.profiles[0].subpath == "mpc");
     CHECK(loaded.value.favorites.size() == 2);
@@ -771,9 +824,13 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(!vfs::is_favorites_path("Favorites2/a"));
     CHECK(!vfs::is_favorites_path("StudioNAS/Favorites"));
     CHECK(vfs::is_favorites_root_write_blocked("Favorites"));
-    CHECK(vfs::is_favorites_root_write_blocked("Favorites/StudioNAS"));
+    CHECK(!vfs::is_favorites_root_write_blocked("Favorites/StudioNAS"));
+    CHECK(!vfs::is_favorites_root_write_blocked("Favorites/kick.wav"));
     CHECK(!vfs::is_favorites_root_write_blocked("Favorites/StudioNAS/kick.wav"));
     CHECK(!vfs::is_favorites_root_write_blocked("Favorites/StudioNAS/Drums/new.wav"));
+    CHECK(vfs::normalize_favorites_mount_label("storage") == "User");
+    CHECK(vfs::normalize_favorites_mount_label("Storage") == "User");
+    CHECK(vfs::normalize_favorites_mount_label("StudioNAS") == "StudioNAS");
     CHECK(vfs::sanitize_favorites_segment("  ../Bad:Name*  ") == "_Bad_Name_");
     CHECK(vfs::sanitize_favorites_segment("..") == "");
     {
@@ -797,9 +854,9 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(!vfs::is_mounts_table_path("/etc/fstab"));
     CHECK(!vfs::is_mounts_table_path(nullptr));
     std::string mtab_rw = vfs::format_mtab_entry("/dev/cratebridge_1", "/media/CrateBridge/My Mount", true);
-    CHECK(mtab_rw.find("/media/CrateBridge/My\\040Mount exfat rw,") != std::string::npos);
+    CHECK(mtab_rw.find("/media/CrateBridge/My\\040Mount exfat rw,nosuid,nodev,noexec,relatime,nosymfollow,fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro 0 0") != std::string::npos);
     std::string mtab_ro = vfs::format_mtab_entry("/dev/cratebridge_1", "/media/CrateBridge/NAS", false);
-    CHECK(mtab_ro.find("/media/CrateBridge/NAS exfat ro,") != std::string::npos);
+    CHECK(mtab_ro.find("/media/CrateBridge/NAS exfat ro,nosuid,nodev,noexec,relatime,nosymfollow,fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro 0 0") != std::string::npos);
 
     vfs::VfsFrame f{R"({"op":"write_stage"})", {1, 2, 3, 4}};
     auto wire = vfs::encode_vfs_frame(f);

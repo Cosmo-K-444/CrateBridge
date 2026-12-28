@@ -91,6 +91,11 @@ class AppUi {
   void toggle_qlink_overlay();
 
   void set_status_text(const std::string& text);
+  void show_transient_status(const std::string& text, std::uint32_t ttl_ms = 3000u);
+  void show_error_status(const std::string& text);
+  void clear_stale_error_status();
+  std::string status_text() const { return status_text_; }
+  bool preview_loop() const { return state_.settings.preview_loop; }
   void show_warp_indicator(const std::string& text, bool offer_signalsmith_switch);
   void apply_manual_switch_to_signalsmith();
   void handle_control_event(const MappedEvent& ev);
@@ -330,7 +335,30 @@ class AppUi {
   std::atomic<bool> copy_cancel_requested_{false};
   bool exit_after_copies_ = false;
   bool qlink_overlay_visible_ = false;
+  std::uint8_t qlink_touched_mask_ = 0;
+  std::uint32_t qlink_hide_due_ms_ = 0;
+  std::uint32_t status_clear_due_ms_ = 0;
+  bool status_is_error_ = false;
+  bool transport_ui_dirty_ = false;
+  bool qlink_overlay_dirty_ = false;
+  bool waveform_seek_dirty_ = false;
+  bool pending_seek_apply_ = false;
+  float pending_seek_ratio_ = 0.0f;
+  std::uint32_t last_seek_apply_ms_ = 0;
   std::uint32_t last_copy_progress_ui_ms_ = 0;
+  // Dirty-check caches so LVGL never redraws unchanged transport/overlay widgets.
+  int last_ui_warp_on_ = -1;
+  int last_ui_low_conf_ = -1;
+  int last_ui_bpm_ = -999;
+  int last_ui_pitch_ = -999;
+  int last_ui_vol_pct_ = -999;
+  int last_ui_playing_ = -1;
+  int last_ui_loop_ = -1;
+  int last_ql_seek_pct_ = -999;
+  int last_ql_bpm_ = -999;
+  int last_ql_pitch_ = -999;
+  int last_ql_vol_pct_ = -999;
+  int last_ql_warp_on_ = -1;
 
   // Lightweight inline waveform peak + metadata cache (~1.1 KB/file, capped).
   mutable std::mutex peak_mutex_;
@@ -429,6 +457,7 @@ class AppUi {
   void* diag_midi_label_ = nullptr;
   void* diag_conn_history_label_ = nullptr;
   void* play_btn_label_ = nullptr;
+  void* loop_sw_ = nullptr;
   void* warp_btn_ = nullptr;
   void* warp_btn_label_ = nullptr;
   void* bpm_label_ = nullptr;
@@ -455,7 +484,6 @@ class AppUi {
   void* modal_copy_overwrite_label_ = nullptr;
   void* modal_exit_copy_guard_ = nullptr;
   void* modal_exit_copy_guard_label_ = nullptr;
-  void* qlink_btn_ = nullptr;
   void* qlink_backdrop_ = nullptr;
   void* qlink_overlay_ = nullptr;
   void* qlink_seek_arc_ = nullptr;

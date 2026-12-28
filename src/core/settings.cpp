@@ -27,6 +27,7 @@ Error AppSettings::save_to_file(const std::string& path) const {
   j["web_companion_enabled"] = web_companion_enabled;
   j["web_allow_lan"] = web_allow_lan;
   j["vault_dont_ask_again"] = vault_dont_ask_again;
+  j["preview_loop"] = preview_loop;
   j["warp"] = {
       {"bpm_warp_enabled", warp.bpm_warp_enabled},
       {"pitch_warp_enabled", warp.pitch_warp_enabled},
@@ -108,6 +109,7 @@ Result<AppSettings> AppSettings::load_from_file(const std::string& path) {
   s.web_companion_enabled = j.value("web_companion_enabled", true);
   s.web_allow_lan = j.value("web_allow_lan", false);
   s.vault_dont_ask_again = j.value("vault_dont_ask_again", false);
+  s.preview_loop = j.value("preview_loop", false);
 
   if (j.contains("warp") && j["warp"].is_object()) {
     const auto& w = j["warp"];

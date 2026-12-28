@@ -306,6 +306,8 @@ struct DaemonContext {
   std::map<std::string, std::size_t> by_folder;
   std::vector<FavoriteGroup> favorite_groups;
   std::map<std::string, std::size_t> fav_group_by_folder;
+  std::vector<FavoriteItem> favorite_flat_items;
+  std::map<std::string, std::size_t> fav_flat_by_name;
   std::uint64_t favorites_gen = 1;
   bool has_settings_mtime = false;
   fs::file_time_type settings_mtime{};
@@ -401,65 +403,120 @@ struct DaemonContext {
   void build_favorites_table() {
     favorite_groups.clear();
     fav_group_by_folder.clear();
-    std::vector<std::string> used_groups;
-    std::map<std::string, std::size_t> key_to_group;
+    favorite_flat_items.clear();
+    fav_flat_by_name.clear();
+
+    struct PendingFav {
+      cratebridge::FavoriteEntry entry;
+      std::size_t smb_idx = static_cast<std::size_t>(-1);
+      bool is_local = false;
+      std::string group_key;
+      std::string mount_label;
+    };
+    std::map<std::string, std::vector<PendingFav>> by_mount;
+    std::vector<std::string> group_order;
 
     for (const auto& f : state.settings.favorites) {
       if (f.name.empty() || f.node_id.empty()) continue;
-      std::string group_key;
-      std::string raw_mount;
-      std::size_t smb_idx = static_cast<std::size_t>(-1);
+      PendingFav pf;
+      pf.entry = f;
+      pf.is_local = f.is_local;
       if (f.is_local) {
         if (f.local_root.empty()) continue;
-        group_key = "local:" + f.local_root;
-        raw_mount = fs::path(f.local_root).filename().string();
+        pf.group_key = "local:" + f.local_root;
+        std::string raw_mount = (f.local_root == "/storage")
+                                    ? std::string("User")
+                                    : fs::path(f.local_root).filename().string();
         if (raw_mount.empty()) raw_mount = "local";
+        pf.mount_label = cratebridge::vfs::normalize_favorites_mount_label(raw_mount);
+        if (pf.mount_label.empty()) pf.mount_label = "local";
       } else {
         if (f.profile_id.empty()) continue;
-        group_key = "smb:" + f.profile_id;
+        pf.group_key = "smb:" + f.profile_id;
         for (std::size_t i = 0; i < mounts.size(); ++i) {
           if (mounts[i].profile.id == f.profile_id) {
-            smb_idx = i;
-            raw_mount = mounts[i].folder_name;
+            pf.smb_idx = i;
+            pf.mount_label = cratebridge::vfs::normalize_favorites_mount_label(
+                mounts[i].folder_name);
             break;
           }
         }
-        if (smb_idx == static_cast<std::size_t>(-1)) {
+        if (pf.smb_idx == static_cast<std::size_t>(-1)) {
           continue;  // Skip favorites referencing removed/unknown SMB profile.
         }
       }
-
-      std::size_t gidx = 0;
-      auto git = key_to_group.find(group_key);
-      if (git == key_to_group.end()) {
-        std::string gfolder = cratebridge::vfs::make_unique_favorites_name(
-            raw_mount, used_groups, false);
-        used_groups.push_back(gfolder);
-        FavoriteGroup fg;
-        fg.folder_name = gfolder;
-        gidx = favorite_groups.size();
-        key_to_group[group_key] = gidx;
-        fav_group_by_folder[gfolder] = gidx;
-        favorite_groups.push_back(std::move(fg));
-      } else {
-        gidx = git->second;
+      if (by_mount.find(pf.group_key) == by_mount.end()) {
+        group_order.push_back(pf.group_key);
       }
+      by_mount[pf.group_key].push_back(std::move(pf));
+    }
 
-      FavoriteGroup& fg = favorite_groups[gidx];
+    // Pre-count single-item mount base names to detect flattening collisions.
+    std::map<std::string, std::size_t> single_name_counts;
+    for (const auto& gkey : group_order) {
+      const auto& list = by_mount[gkey];
+      if (list.size() == 1) {
+        std::string base = cratebridge::vfs::sanitize_favorites_segment(list[0].entry.name);
+        if (base.empty()) base = "item";
+        ++single_name_counts[base];
+      }
+    }
+
+    std::vector<std::string> used_top_names;
+
+    // 1. Mounts with 2+ favorites stay inside Favorites/<mount_name>/<item>.
+    for (const auto& gkey : group_order) {
+      const auto& list = by_mount[gkey];
+      if (list.size() < 2) continue;
+      std::string gfolder = cratebridge::vfs::make_unique_favorites_name(
+          list[0].mount_label, used_top_names, false);
+      used_top_names.push_back(gfolder);
+      FavoriteGroup fg;
+      fg.folder_name = gfolder;
       std::vector<std::string> existing_names;
-      existing_names.reserve(fg.items.size());
-      for (const auto& it : fg.items) existing_names.push_back(it.display_name);
+      existing_names.reserve(list.size());
+      for (const auto& pf : list) {
+        std::string dname = cratebridge::vfs::make_unique_favorites_name(
+            pf.entry.name, existing_names, !pf.entry.is_dir);
+        existing_names.push_back(dname);
+        FavoriteItem fi;
+        fi.display_name = dname;
+        fi.entry = pf.entry;
+        fi.smb_mount_idx = pf.smb_idx;
+        fi.is_local = pf.is_local;
+        fg.by_item[dname] = fg.items.size();
+        fg.items.push_back(std::move(fi));
+      }
+      fav_group_by_folder[gfolder] = favorite_groups.size();
+      favorite_groups.push_back(std::move(fg));
+    }
 
+    // 2. Single-item mounts flatten directly to Favorites/<item> (prefixing
+    //    "<mount_label> - <item>" on collision between flattened items or groups).
+    for (const auto& gkey : group_order) {
+      const auto& list = by_mount[gkey];
+      if (list.size() != 1) continue;
+      const auto& pf = list[0];
+      std::string base = cratebridge::vfs::sanitize_favorites_segment(pf.entry.name);
+      if (base.empty()) base = "item";
+      bool collides = (single_name_counts[base] > 1) ||
+                      (fav_group_by_folder.find(base) != fav_group_by_folder.end());
+      std::string raw_flat = collides ? (pf.mount_label + " - " + base) : base;
       std::string dname = cratebridge::vfs::make_unique_favorites_name(
-          f.name, existing_names, !f.is_dir);
+          raw_flat, used_top_names, !pf.entry.is_dir);
+      used_top_names.push_back(dname);
       FavoriteItem fi;
       fi.display_name = dname;
-      fi.entry = f;
-      fi.smb_mount_idx = smb_idx;
-      fi.is_local = f.is_local;
-      fg.by_item[dname] = fg.items.size();
-      fg.items.push_back(std::move(fi));
+      fi.entry = pf.entry;
+      fi.smb_mount_idx = pf.smb_idx;
+      fi.is_local = pf.is_local;
+      fav_flat_by_name[dname] = favorite_flat_items.size();
+      favorite_flat_items.push_back(std::move(fi));
     }
+  }
+
+  bool has_any_favorites() const {
+    return !favorite_groups.empty() || !favorite_flat_items.empty();
   }
 
   ResolvedFavorite resolve_favorite(const std::string& norm_path) {
@@ -471,8 +528,18 @@ struct DaemonContext {
     }
     std::string rest = norm_path.substr(std::strlen(cratebridge::vfs::kFavoritesFolderName) + 1);
     auto s1 = rest.find('/');
-    std::string gname = (s1 == std::string::npos) ? rest : rest.substr(0, s1);
-    auto git = fav_group_by_folder.find(gname);
+    std::string head = (s1 == std::string::npos) ? rest : rest.substr(0, s1);
+
+    // Check flattened single-item favorites first.
+    auto fit = fav_flat_by_name.find(head);
+    if (fit != fav_flat_by_name.end()) {
+      res.kind = ResolvedFavorite::Kind::Item;
+      res.item = &favorite_flat_items[fit->second];
+      res.sub_rel = (s1 == std::string::npos) ? std::string{} : rest.substr(s1 + 1);
+      return res;
+    }
+
+    auto git = fav_group_by_folder.find(head);
     if (git == fav_group_by_folder.end()) return res;
     FavoriteGroup* fg = &favorite_groups[git->second];
     if (s1 == std::string::npos) {
@@ -733,7 +800,7 @@ void handle_client(int client_fd, DaemonContext& ctx) {
                        {"subpath", m.profile.subpath},
                        {"profile_id", m.profile.id}});
       }
-      if (!ctx.favorite_groups.empty()) {
+      if (ctx.has_any_favorites()) {
         ctx.meta_put(cratebridge::vfs::kFavoritesFolderName, true, 0, 0);
         arr.push_back({{"name", cratebridge::vfs::kFavoritesFolderName},
                        {"is_dir", true},
@@ -751,6 +818,22 @@ void handle_client(int client_fd, DaemonContext& ctx) {
           std::string child_rel = std::string(cratebridge::vfs::kFavoritesFolderName) + "/" + fg.folder_name;
           ctx.meta_put(child_rel, true, 0, 0);
           arr.push_back({{"name", fg.folder_name}, {"is_dir", true}, {"size", 0}, {"mtime", 0}});
+        }
+        for (const auto& fi : ctx.favorite_flat_items) {
+          std::string child_rel = std::string(cratebridge::vfs::kFavoritesFolderName) + "/" + fi.display_name;
+          std::uint64_t fsz = 0;
+          std::int64_t fmt = 0;
+          if (!fi.entry.is_dir && fi.is_local) {
+            auto lp = ctx.resolve_local_fav_path(fi, "");
+            std::error_code ec;
+            if (lp.ok() && fs::exists(lp.value, ec)) {
+              fsz = static_cast<std::uint64_t>(fs::file_size(lp.value, ec));
+              fmt = file_time_to_unix_sec(fs::last_write_time(lp.value, ec));
+            }
+          }
+          ctx.meta_put(child_rel, fi.entry.is_dir, fi.entry.is_dir ? 0 : fsz, fmt);
+          arr.push_back({{"name", fi.display_name}, {"is_dir", fi.entry.is_dir},
+                         {"size", fsz}, {"mtime", fmt}});
         }
         send_reply({{"ok", true}, {"entries", arr}});
         return;

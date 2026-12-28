@@ -1400,14 +1400,9 @@ bool dbus_append_synthetic_object(LibDbusApi& a, DbusIterBuf* root_arr,
               dbus_append_prop_variant_aay(a, &props, "DeviceLinks", {}) &&
               dbus_append_prop_variant_u64(a, &props, "DeviceNumber", md.dev_number) &&
               dbus_append_prop_variant_bool(a, &props, "HintIgnore", 0) &&
-              dbus_append_prop_variant_bool(a, &props, "HintSystem", 0) &&
-              dbus_append_prop_variant_bool(a, &props, "HintAuto", 1) &&
+              dbus_append_prop_variant_string(a, &props, "Media", "") &&
               dbus_append_prop_variant_bool(a, &props, "ReadOnly", ro_flag) &&
               dbus_append_prop_variant_bool(a, &props, "Removable", 1) &&
-              dbus_append_prop_variant_bool(a, &props, "Ejectable", 1) &&
-              dbus_append_prop_variant_string(a, &props, "IdType",
-                                              cratebridge::vfs::kSyntheticDriveFsType) &&
-              dbus_append_prop_variant_string(a, &props, "IdUsage", "filesystem") &&
               dbus_append_prop_variant_u64(a, &props, "Size", 107374182400ULL) &&
               dbus_append_prop_variant_string(a, &props, "ConnectionBus", "usb");
     if (!a.iter_close_container(&ie, &props)) ok = false;
@@ -1651,13 +1646,9 @@ bool sdbus_append_synthetic_object(SdBusApi& a, void* dst, const MountDescriptor
       !sdbus_append_prop_aay(a, dst, "DeviceLinks", {}) ||
       !sdbus_append_prop_t(a, dst, "DeviceNumber", md.dev_number) ||
       !sdbus_append_prop_b(a, dst, "HintIgnore", 0) ||
-      !sdbus_append_prop_b(a, dst, "HintSystem", 0) ||
-      !sdbus_append_prop_b(a, dst, "HintAuto", 1) ||
+      !sdbus_append_prop_s(a, dst, "Media", "") ||
       !sdbus_append_prop_b(a, dst, "ReadOnly", ro_flag) ||
       !sdbus_append_prop_b(a, dst, "Removable", 1) ||
-      !sdbus_append_prop_b(a, dst, "Ejectable", 1) ||
-      !sdbus_append_prop_s(a, dst, "IdType", cratebridge::vfs::kSyntheticDriveFsType) ||
-      !sdbus_append_prop_s(a, dst, "IdUsage", "filesystem") ||
       !sdbus_append_prop_t(a, dst, "Size", 107374182400ULL) ||
       !sdbus_append_prop_s(a, dst, "ConnectionBus", "usb") ||
       a.msg_close_container(dst) < 0 ||
@@ -1744,9 +1735,10 @@ std::atomic<std::uint64_t> g_mounts_seq{0};
 std::vector<SyntheticMntEnt> build_synthetic_mnt_entries() {
   std::vector<SyntheticMntEnt> out;
   auto mounts = dbus_hook::query_daemon_mounts();
-  const std::string opts = allow_save_enabled()
-                               ? "rw,nosuid,nodev,relatime,fmask=0000,dmask=0000"
-                               : "ro,nosuid,nodev,relatime,fmask=0000,dmask=0000";
+  const std::string opts =
+      allow_save_enabled()
+          ? "rw,nosuid,nodev,noexec,relatime,nosymfollow,fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro"
+          : "ro,nosuid,nodev,noexec,relatime,nosymfollow,fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro";
   out.reserve(mounts.size());
   for (const auto& md : mounts) {
     out.push_back(SyntheticMntEnt{

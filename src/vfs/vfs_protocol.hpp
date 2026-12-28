@@ -58,6 +58,7 @@ std::string format_mount_folder_name(const std::string& label,
 bool is_favorites_path(const std::string& norm_rel);
 bool is_favorites_root_write_blocked(const std::string& norm_rel);
 std::string sanitize_favorites_segment(const std::string& raw);
+std::string normalize_favorites_mount_label(const std::string& raw_label);
 std::string make_unique_favorites_name(const std::string& raw_name,
                                        const std::vector<std::string>& existing,
                                        bool preserve_ext = false);
