@@ -22,6 +22,7 @@
 #define LV_USE_BUTTON 1
 #define LV_USE_LIST 1
 #define LV_USE_SLIDER 1
+#define LV_USE_ARC 1
 #define LV_USE_SWITCH 1
 #define LV_USE_KEYBOARD 1
 #define LV_USE_TEXTAREA 1

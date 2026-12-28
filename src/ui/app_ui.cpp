@@ -315,10 +315,27 @@ void style_switch_crimson(lv_obj_t* sw) {
   lv_obj_set_style_bg_color(sw, lv_color_hex(kColCard), LV_PART_MAIN);
   lv_obj_set_style_border_width(sw, 1, LV_PART_MAIN);
   lv_obj_set_style_border_color(sw, lv_color_hex(kColBorder), LV_PART_MAIN);
-  lv_obj_set_style_radius(sw, 3, LV_PART_MAIN);
+  lv_obj_set_style_radius(sw, LV_RADIUS_CIRCLE, LV_PART_MAIN);
   lv_obj_set_style_bg_color(sw, lv_color_hex(kColAccent), LV_PART_INDICATOR | LV_STATE_CHECKED);
+  lv_obj_set_style_radius(sw, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
   lv_obj_set_style_bg_color(sw, lv_color_hex(kColText), LV_PART_KNOB);
-  lv_obj_set_style_radius(sw, 2, LV_PART_KNOB);
+  lv_obj_set_style_radius(sw, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+}
+
+void style_knob_arc(lv_obj_t* arc) {
+  lv_arc_set_bg_angles(arc, 135, 45);
+  lv_obj_set_style_arc_width(arc, 6, LV_PART_MAIN);
+  lv_obj_set_style_arc_color(arc, lv_color_hex(kColBorder), LV_PART_MAIN);
+  lv_obj_set_style_arc_rounded(arc, true, LV_PART_MAIN);
+  lv_obj_set_style_arc_width(arc, 6, LV_PART_INDICATOR);
+  lv_obj_set_style_arc_color(arc, lv_color_hex(kColAccent), LV_PART_INDICATOR);
+  lv_obj_set_style_arc_rounded(arc, true, LV_PART_INDICATOR);
+  lv_obj_set_style_bg_color(arc, lv_color_hex(kColText), LV_PART_KNOB);
+  lv_obj_set_style_border_width(arc, 2, LV_PART_KNOB);
+  lv_obj_set_style_border_color(arc, lv_color_hex(kColAccent), LV_PART_KNOB);
+  lv_obj_set_style_radius(arc, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+  lv_obj_set_style_pad_all(arc, 2, LV_PART_KNOB);
+  lv_obj_set_ext_click_area(arc, 8);
 }
 
 void drm_flush_cb(lv_display_t* disp, const lv_area_t* area, std::uint8_t* px_map) {
@@ -546,9 +563,12 @@ void AppUi::start_audio_playback(double start_ratio) {
   svc_.player->clear_stop_request();
   svc_.player->set_volume(preview_volume_);
   svc_.player->set_live_warp(state_.settings.warp, static_cast<double>(pitch_override_semitones_));
+  playback_starting_ = true;
   audio_thread_ = std::thread([this, start_ratio]() {
     svc_.player->play_from_ratio(start_ratio);
     post_ui_update([this]() {
+      playback_starting_ = false;
+      last_is_playing_ = false;
       update_transport_labels();
       invalidate_waveform_for_node(loaded_waveform_node_id_);
     });
@@ -556,23 +576,36 @@ void AppUi::start_audio_playback(double start_ratio) {
 }
 
 void AppUi::stop_audio_playback() {
+  if (svc_.player && svc_.player->metadata().duration_sec > 0.0) {
+    last_stopped_ratio_ = svc_.player->position_ratio();
+  }
+  playback_starting_ = false;
   if (svc_.player) {
     svc_.player->stop();
   }
   if (audio_thread_.joinable()) {
     audio_thread_.join();
   }
+  last_is_playing_ = false;
 }
 
 void AppUi::on_live_warp_param_changed(bool pitch_touched) {
-  if (pitch_touched && pitch_override_semitones_ != 0 &&
-      !state_.settings.warp.pitch_warp_enabled) {
-    // Auto-enable pitch warp so tapping Pitch never feels dead when Warp is OFF.
-    state_.settings.warp.pitch_warp_enabled = true;
-  }
+  (void)pitch_touched;
+  // Locked rule: BPM & Pitch are tied to Warp — no auto-pitch-warp when Warp is OFF.
   if (svc_.player) {
     svc_.player->set_live_warp(state_.settings.warp,
                                static_cast<double>(pitch_override_semitones_));
+  }
+  update_transport_labels();
+}
+
+void AppUi::sync_transport_from_sample(const AudioMetadata&, const SampleMusicalInfo& info) {
+  if (info.bpm > 0.0) {
+    state_.settings.warp.target_bpm = std::clamp(info.bpm, 40.0, 220.0);
+  }
+  pitch_override_semitones_ = 0;
+  if (svc_.player) {
+    svc_.player->set_live_warp(state_.settings.warp, 0.0);
   }
   update_transport_labels();
 }
@@ -1059,9 +1092,9 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_scroll_dir(bc_bar, LV_DIR_HOR);
   browse_breadcrumb_bar_ = bc_bar;
 
-  // Full-width virtualized file browser (right-side inspector & separate waveform removed).
+  // Full-width virtualized file browser expanded cleanly down to bottom bar.
   lv_obj_t* fl = lv_obj_create(pb);
-  lv_obj_set_size(fl, kMainW2 - 24, kMidH2 - 144);
+  lv_obj_set_size(fl, kMainW2 - 24, kMidH2 - 116);
   lv_obj_align(fl, LV_ALIGN_TOP_LEFT, 0, 104);
   lv_obj_set_style_bg_color(fl, lv_color_hex(kColPanel), 0);
   lv_obj_set_style_border_width(fl, 1, 0);
@@ -1076,13 +1109,6 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   }, LV_EVENT_SCROLL, this);
   file_list_ = fl;
   init_virtual_row_pool();
-
-  lv_obj_t* st_lbl = make_lbl(pb, status_text_.empty() ? "Ready." : status_text_.c_str(), kColAccent);
-  lv_obj_set_style_text_font(st_lbl, &lv_font_montserrat_16, 0);
-  lv_obj_set_size(st_lbl, kMainW2 - 24, 22);
-  lv_label_set_long_mode(st_lbl, LV_LABEL_LONG_MODE_DOTS);
-  lv_obj_align(st_lbl, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-  status_label_ = st_lbl;
 
   // 2) MOUNTS / VAULT PANEL (compact form for expanded saved-mount list)
   lv_obj_t* pm = make_center();
@@ -1551,13 +1577,13 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_style_pad_all(bot, 12, 0);
   lv_obj_set_scrollable(bot, false);
 
-  lv_obj_t* play_b = make_btn(bot, "Play", 124, 48, kColAccent, [](lv_event_t* e) {
+  lv_obj_t* play_b = make_btn(bot, "Play", 126, 52, kColAccent, [](lv_event_t* e) {
     static_cast<AppUi*>(lv_event_get_user_data(e))->trigger_preview_play_stop();
   }, this);
-  lv_obj_align(play_b, LV_ALIGN_TOP_LEFT, 0, 0);
+  lv_obj_align(play_b, LV_ALIGN_LEFT_MID, 0, 0);
   play_btn_label_ = lv_obj_get_child(play_b, 0);
 
-  lv_obj_t* wb = make_btn(bot, "Warp: OFF", 162, 48, kColBtn, [](lv_event_t* e) {
+  lv_obj_t* wb = make_btn(bot, "Warp: OFF", 156, 52, kColBtn, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     // Signalsmith-only toggle: Warp: OFF <-> Warp: ON.
     bool next = !self->state_.settings.warp.bpm_warp_enabled;
@@ -1568,101 +1594,131 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     self->set_encoder_focus(EncoderFocus::Warp);
     self->on_live_warp_param_changed(false);
   }, this);
-  lv_obj_align(wb, LV_ALIGN_TOP_LEFT, 136, 0);
+  lv_obj_align(wb, LV_ALIGN_LEFT_MID, 140, 0);
   warp_btn_ = wb;
   warp_btn_label_ = lv_obj_get_child(wb, 0);
 
-  lv_obj_t* bl = make_lbl(bot, "BPM: 120", kColText);
-  lv_obj_set_width(bl, 92);
-  lv_obj_align(bl, LV_ALIGN_TOP_LEFT, 316, 15);
-  lv_obj_set_clickable(bl, true);
-  lv_obj_add_event_cb(bl, [](lv_event_t* e) {
+  auto make_knob = [&](int x, int min_v, int max_v, int init_v, const char* title,
+                       lv_event_cb_t cb, void** out_val_lbl) -> lv_obj_t* {
+    lv_obj_t* arc = lv_arc_create(bot);
+    style_knob_arc(arc);
+    lv_obj_set_size(arc, 62, 62);
+    lv_arc_set_range(arc, min_v, max_v);
+    lv_arc_set_value(arc, init_v);
+    lv_obj_align(arc, LV_ALIGN_LEFT_MID, x, -6);
+    lv_obj_add_event_cb(arc, cb, LV_EVENT_VALUE_CHANGED, this);
+
+    lv_obj_t* vlbl = make_lbl(arc, "", kColText);
+    lv_obj_set_style_text_font(vlbl, &lv_font_montserrat_14, 0);
+    lv_obj_center(vlbl);
+    if (out_val_lbl) *out_val_lbl = vlbl;
+
+    lv_obj_t* tlbl = make_lbl(bot, title, kColMuted);
+    lv_obj_set_style_text_font(tlbl, &lv_font_montserrat_14, 0);
+    lv_obj_set_width(tlbl, 72);
+    lv_obj_set_style_text_align(tlbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(tlbl, LV_ALIGN_LEFT_MID, x - 5, 31);
+    return arc;
+  };
+
+  lv_obj_t* bpm_arc = make_knob(
+      344, 40, 220, static_cast<int>(state_.settings.warp.target_bpm + 0.5), "BPM",
+      [](lv_event_t* e) {
+        auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+        auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
+        if (!self->state_.settings.warp.bpm_warp_enabled) return;
+        self->state_.settings.warp.target_bpm = static_cast<double>(lv_arc_get_value(a));
+        self->set_encoder_focus(EncoderFocus::Bpm);
+        self->on_live_warp_param_changed(false);
+      },
+      &bpm_label_);
+  lv_obj_add_event_cb(bpm_arc, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     self->set_encoder_focus(EncoderFocus::Bpm);
-  }, LV_EVENT_CLICKED, this);
-  bpm_label_ = bl;
-  bpm_focus_obj_ = bl;
-  lv_obj_t* bpm_m = make_btn(bot, "-", 50, 46, kColBtn, [](lv_event_t* e) {
-    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-    self->state_.settings.warp.target_bpm = std::max(40.0, self->state_.settings.warp.target_bpm - 1.0);
-    self->set_encoder_focus(EncoderFocus::Bpm);
-    self->on_live_warp_param_changed(false);
-  }, this);
-  lv_obj_set_ext_click_area(bpm_m, 10);
-  lv_obj_align(bpm_m, LV_ALIGN_TOP_LEFT, 412, 1);
-  lv_obj_t* bpm_p = make_btn(bot, "+", 50, 46, kColBtn, [](lv_event_t* e) {
-    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-    self->state_.settings.warp.target_bpm = std::min(220.0, self->state_.settings.warp.target_bpm + 1.0);
-    self->set_encoder_focus(EncoderFocus::Bpm);
-    self->on_live_warp_param_changed(false);
-  }, this);
-  lv_obj_set_ext_click_area(bpm_p, 10);
-  lv_obj_align(bpm_p, LV_ALIGN_TOP_LEFT, 468, 1);
-
-  lv_obj_t* pl = make_lbl(bot, "Pitch: +0 st", kColText);
-  lv_obj_set_width(pl, 108);
-  lv_obj_align(pl, LV_ALIGN_TOP_LEFT, 536, 15);
-  lv_obj_set_clickable(pl, true);
-  lv_obj_add_event_cb(pl, [](lv_event_t* e) {
-    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-    self->set_encoder_focus(EncoderFocus::Pitch);
-  }, LV_EVENT_CLICKED, this);
-  pitch_label_ = pl;
-  pitch_focus_obj_ = pl;
-  lv_obj_t* pit_m = make_btn(bot, "-", 50, 46, kColBtn, [](lv_event_t* e) {
-    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-    self->pitch_override_semitones_ = std::max(-12, self->pitch_override_semitones_ - 1);
-    self->set_encoder_focus(EncoderFocus::Pitch);
-    self->on_live_warp_param_changed(true);
-  }, this);
-  lv_obj_set_ext_click_area(pit_m, 10);
-  lv_obj_align(pit_m, LV_ALIGN_TOP_LEFT, 648, 1);
-  lv_obj_t* pit_p = make_btn(bot, "+", 50, 46, kColBtn, [](lv_event_t* e) {
-    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-    self->pitch_override_semitones_ = std::min(12, self->pitch_override_semitones_ + 1);
-    self->set_encoder_focus(EncoderFocus::Pitch);
-    self->on_live_warp_param_changed(true);
-  }, this);
-  lv_obj_set_ext_click_area(pit_p, 10);
-  lv_obj_align(pit_p, LV_ALIGN_TOP_LEFT, 704, 1);
-
-  lv_obj_t* vl = make_lbl(bot, "Vol", kColText);
-  lv_obj_set_width(vl, 38);
-  lv_obj_align(vl, LV_ALIGN_TOP_LEFT, 774, 15);
-  lv_obj_set_clickable(vl, true);
-  lv_obj_add_event_cb(vl, [](lv_event_t* e) {
-    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-    self->set_encoder_focus(EncoderFocus::Vol);
-  }, LV_EVENT_CLICKED, this);
-  vol_focus_obj_ = vl;
-  lv_obj_t* vs = lv_slider_create(bot);
-  style_slider_crimson(vs);
-  lv_obj_set_size(vs, 420, 22);
-  lv_obj_set_ext_click_area(vs, 16);
-  lv_slider_set_range(vs, 0, 100);
-  lv_slider_set_value(vs, static_cast<std::int32_t>(kDefaultPreviewVolume * 100.0f), LV_ANIM_OFF);
-  lv_obj_align(vs, LV_ALIGN_TOP_LEFT, 820, 13);
-  lv_obj_add_event_cb(vs, [](lv_event_t* e) {
-    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-    self->preview_volume_ = static_cast<float>(lv_slider_get_value(static_cast<lv_obj_t*>(self->vol_slider_))) / 100.0f;
-    self->set_encoder_focus(EncoderFocus::Vol);
-    if (self->svc_.player) self->svc_.player->set_volume(self->preview_volume_);
-  }, LV_EVENT_VALUE_CHANGED, this);
-  vol_slider_ = vs;
-  update_encoder_focus_styles();
-
-  lv_obj_t* warp_bot_lbl = make_lbl(bot, warp_indicator_.c_str(), kColWarn);
-  lv_obj_set_size(warp_bot_lbl, W - 32, 20);
-  lv_label_set_long_mode(warp_bot_lbl, LV_LABEL_LONG_MODE_DOTS);
-  lv_obj_set_clickable(warp_bot_lbl, true);
-  lv_obj_add_event_cb(warp_bot_lbl, [](lv_event_t* e) {
-    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-    if (self && self->offer_signalsmith_switch_) {
-      self->apply_manual_switch_to_signalsmith();
+    if ((self->ui_clock_ms_ - self->last_bpm_tap_ms_) < 450u) {
+      self->last_bpm_tap_ms_ = 0;
+      self->open_bpm_dialog();
+    } else {
+      self->last_bpm_tap_ms_ = self->ui_clock_ms_;
     }
   }, LV_EVENT_CLICKED, this);
-  lv_obj_align(warp_bot_lbl, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+  bpm_arc_ = bpm_arc;
+  bpm_focus_obj_ = bpm_arc;
+
+  lv_obj_t* pitch_arc = make_knob(
+      472, -12, 12, pitch_override_semitones_, "Pitch",
+      [](lv_event_t* e) {
+        auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+        auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
+        if (!self->state_.settings.warp.bpm_warp_enabled) return;
+        self->pitch_override_semitones_ = static_cast<int>(lv_arc_get_value(a));
+        self->set_encoder_focus(EncoderFocus::Pitch);
+        self->on_live_warp_param_changed(true);
+      },
+      &pitch_label_);
+  pitch_arc_ = pitch_arc;
+  pitch_focus_obj_ = pitch_arc;
+
+  lv_obj_t* vol_arc = make_knob(
+      600, 0, 100, static_cast<int>(kDefaultPreviewVolume * 100.0f), "Vol",
+      [](lv_event_t* e) {
+        auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+        auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
+        self->preview_volume_ = static_cast<float>(lv_arc_get_value(a)) / 100.0f;
+        self->set_encoder_focus(EncoderFocus::Vol);
+        if (self->svc_.player) self->svc_.player->set_volume(self->preview_volume_);
+        self->update_transport_labels();
+      },
+      &vol_label_);
+  vol_arc_ = vol_arc;
+  vol_focus_obj_ = vol_arc;
+  update_encoder_focus_styles();
+
+  // Toast / error / low-confidence line (cleanly beside knobs, zero overlap).
+  lv_obj_t* warp_bot_lbl = make_lbl(bot, warp_indicator_.c_str(), kColWarn);
+  lv_obj_set_size(warp_bot_lbl, W - 720, 44);
+  lv_label_set_long_mode(warp_bot_lbl, LV_LABEL_LONG_MODE_WRAP);
+  lv_obj_align(warp_bot_lbl, LV_ALIGN_RIGHT_MID, -4, 0);
   warp_label_ = warp_bot_lbl;
+
+  // ---------------- MANUAL NUMERIC BPM ENTRY MODAL ----------------
+  lv_obj_t* bmod = lv_obj_create(scr);
+  lv_obj_set_size(bmod, 380, 180);
+  lv_obj_align(bmod, LV_ALIGN_TOP_MID, 0, 110);
+  lv_obj_set_style_bg_color(bmod, lv_color_hex(kColCard), 0);
+  lv_obj_set_style_border_width(bmod, 2, 0);
+  lv_obj_set_style_border_color(bmod, lv_color_hex(kColAccent), 0);
+  lv_obj_set_style_radius(bmod, 5, 0);
+  lv_obj_set_style_pad_all(bmod, 14, 0);
+  lv_obj_set_scrollable(bmod, false);
+  lv_obj_set_hidden(bmod, true);
+  modal_bpm_ = bmod;
+
+  lv_obj_t* bm_hdr = make_lbl(bmod, "Set BPM (40-220)", kColText);
+  lv_obj_set_style_text_font(bm_hdr, &lv_font_montserrat_18, 0);
+  lv_obj_align(bm_hdr, LV_ALIGN_TOP_LEFT, 0, 0);
+
+  lv_obj_t* bm_ta = lv_textarea_create(bmod);
+  style_textarea(bm_ta);
+  lv_obj_set_size(bm_ta, 348, 42);
+  lv_obj_align(bm_ta, LV_ALIGN_TOP_LEFT, 0, 34);
+  lv_obj_add_event_cb(bm_ta, [](lv_event_t* e) {
+    if (lv_event_get_code(e) == LV_EVENT_FOCUSED) {
+      auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+      self->show_keyboard_for(lv_event_get_target(e), true);
+    }
+  }, LV_EVENT_FOCUSED, this);
+  modal_bpm_ta_ = bm_ta;
+
+  lv_obj_t* bm_cancel = make_btn(bmod, "Cancel", 120, 44, kColPanel, [](lv_event_t* e) {
+    static_cast<AppUi*>(lv_event_get_user_data(e))->close_bpm_dialog();
+  }, this);
+  lv_obj_align(bm_cancel, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+
+  lv_obj_t* bm_ok = make_btn(bmod, "Apply", 120, 44, kColAccent, [](lv_event_t* e) {
+    static_cast<AppUi*>(lv_event_get_user_data(e))->apply_bpm_dialog();
+  }, this);
+  lv_obj_align(bm_ok, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
 
   // ---------------- COPY DESTINATION PICKER MODAL ----------------
   lv_obj_t* cd = lv_obj_create(scr);
@@ -2202,17 +2258,17 @@ void AppUi::update_encoder_focus_styles() {
 
 void AppUi::update_transport_labels() {
 #if CRATEBRIDGE_HAVE_LVGL
+  const bool warp_on = state_.settings.warp.bpm_warp_enabled;
   if (warp_btn_label_) {
-    const bool bpm_on = state_.settings.warp.bpm_warp_enabled;
     const bool low_conf =
-        bpm_on && svc_.player && svc_.player->has_loaded_audio() &&
+        warp_on && svc_.player && svc_.player->has_loaded_audio() &&
         svc_.player->sample_info().bpm_source != ValueSource::ManualOverride &&
         (svc_.player->sample_info().bpm <= 0.0 ||
          svc_.player->sample_info().bpm_confidence < kLowConfidenceThreshold);
 
     const char* txt = "Warp: OFF";
     std::uint32_t bg = kColBtn;
-    if (bpm_on) {
+    if (warp_on) {
       txt = low_conf ? "Warp: ON (low)" : "Warp: ON";
       bg = low_conf ? kColWarn : kColAccent;
     }
@@ -2222,22 +2278,78 @@ void AppUi::update_transport_labels() {
       lv_obj_set_style_bg_grad_dir(static_cast<lv_obj_t*>(warp_btn_), LV_GRAD_DIR_NONE, 0);
     }
   }
+  if (bpm_arc_) {
+    lv_obj_t* a = static_cast<lv_obj_t*>(bpm_arc_);
+    lv_arc_set_value(a, static_cast<std::int32_t>(std::clamp(state_.settings.warp.target_bpm, 40.0, 220.0) + 0.5));
+    lv_obj_set_disabled(a, !warp_on);
+    lv_obj_set_style_opa(a, warp_on ? LV_OPA_COVER : LV_OPA_40, 0);
+  }
   if (bpm_label_) {
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "BPM: %.0f", state_.settings.warp.target_bpm);
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%.0f", state_.settings.warp.target_bpm);
     lv_label_set_text(static_cast<lv_obj_t*>(bpm_label_), buf);
   }
+  if (pitch_arc_) {
+    lv_obj_t* a = static_cast<lv_obj_t*>(pitch_arc_);
+    lv_arc_set_value(a, static_cast<std::int32_t>(std::clamp(pitch_override_semitones_, -12, 12)));
+    lv_obj_set_disabled(a, !warp_on);
+    lv_obj_set_style_opa(a, warp_on ? LV_OPA_COVER : LV_OPA_40, 0);
+  }
   if (pitch_label_) {
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "Pitch: %+d st", pitch_override_semitones_);
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%+d", pitch_override_semitones_);
     lv_label_set_text(static_cast<lv_obj_t*>(pitch_label_), buf);
   }
+  if (vol_arc_) {
+    lv_arc_set_value(static_cast<lv_obj_t*>(vol_arc_),
+                     static_cast<std::int32_t>(std::clamp(preview_volume_, 0.0f, 1.0f) * 100.0f + 0.5f));
+  }
+  if (vol_label_) {
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%d%%",
+                  static_cast<int>(std::clamp(preview_volume_, 0.0f, 1.0f) * 100.0f + 0.5f));
+    lv_label_set_text(static_cast<lv_obj_t*>(vol_label_), buf);
+  }
   if (play_btn_label_) {
-    bool active = preview_loading_ || (svc_.player && svc_.player->is_playing());
+    bool active = preview_loading_ || playback_starting_ ||
+                  (svc_.player && svc_.player->is_playing());
     lv_label_set_text(static_cast<lv_obj_t*>(play_btn_label_),
                       active ? "Stop" : "Play");
   }
 #endif
+}
+
+void AppUi::open_bpm_dialog() {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (!modal_bpm_ || !modal_bpm_ta_) return;
+  char buf[16];
+  std::snprintf(buf, sizeof(buf), "%.0f", state_.settings.warp.target_bpm);
+  lv_textarea_set_text(static_cast<lv_obj_t*>(modal_bpm_ta_), buf);
+  lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_bpm_), false);
+  lv_obj_move_foreground(static_cast<lv_obj_t*>(modal_bpm_));
+  show_keyboard_for(modal_bpm_ta_, true);
+#endif
+}
+
+void AppUi::close_bpm_dialog() {
+  hide_keyboard();
+#if CRATEBRIDGE_HAVE_LVGL
+  if (modal_bpm_) {
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_bpm_), true);
+  }
+#endif
+}
+
+void AppUi::apply_bpm_dialog() {
+#if CRATEBRIDGE_HAVE_LVGL
+  std::string txt = ta_text(modal_bpm_ta_);
+  double val = std::atof(txt.c_str());
+  if (val >= 40.0 && val <= 220.0) {
+    state_.settings.warp.target_bpm = val;
+    on_live_warp_param_changed(false);
+  }
+#endif
+  close_bpm_dialog();
 }
 
 std::string AppUi::format_selected_inspect_line() const {
@@ -2298,16 +2410,29 @@ void AppUi::init_virtual_row_pool() {
                   (self->ui_clock_ms_ - self->last_tap_tick_ms_) < 450u);
       self->last_tap_index_ = static_cast<std::uint32_t>(idx);
       self->last_tap_tick_ms_ = self->ui_clock_ms_;
-      self->selected_index_ = idx;
       self->set_encoder_focus(EncoderFocus::BrowseList);
-      self->compute_row_layout();
-      self->update_virtual_rows();
 
       const Node& n = self->entries_[static_cast<std::size_t>(idx)];
-      if (is_mpc_node(n)) {
+      if (is_audio_node(n)) {
+        // Unified rule: tapping any unselected audio row selects, dims old row, and auto-plays.
+        const bool was_sel = (self->selected_index_ == idx);
+        if (!was_sel) {
+          self->select_and_autoplay_row(idx, true, true);
+        } else if (dbl) {
+          self->select_and_autoplay_row(idx, true, true);
+        }
+      } else if (is_mpc_node(n)) {
+        self->selected_index_ = idx;
+        self->compute_row_layout();
+        self->update_virtual_rows();
         self->trigger_inspect_selected();
-      } else if (dbl && (n.kind == NodeKind::Directory || n.kind == NodeKind::Root)) {
-        self->open_selected();
+      } else {
+        self->selected_index_ = idx;
+        self->compute_row_layout();
+        self->update_virtual_rows();
+        if (dbl && (n.kind == NodeKind::Directory || n.kind == NodeKind::Root)) {
+          self->open_selected();
+        }
       }
     }, LV_EVENT_CLICKED, this);
 
@@ -2348,8 +2473,8 @@ void AppUi::init_virtual_row_pool() {
     lv_obj_set_style_radius(wf, 3, 0);
     lv_obj_set_style_pad_all(wf, 0, 0);
     lv_obj_set_scrollable(wf, false);
-    lv_obj_set_gesture_bubble(wf, false);
-    lv_obj_set_scroll_chain_ver(wf, false);
+    lv_obj_set_gesture_bubble(wf, true);
+    lv_obj_set_scroll_chain_ver(wf, true);
     lv_obj_set_hidden(wf, true);
     lv_obj_set_user_data(wf, reinterpret_cast<void*>(static_cast<std::uintptr_t>(slot_i)));
 
@@ -2433,27 +2558,86 @@ void AppUi::init_virtual_row_pool() {
       }
     }, LV_EVENT_DRAW_MAIN, this);
 
-    // Direct tap-to-seek on the selected row's waveform strip.
-    auto seek_cb = [](lv_event_t* e) {
+    // Waveform gesture discrimination:
+    //  - Vertical drag -> let parent file_list_ scroll naturally.
+    //  - Horizontal drag on selected row's waveform -> scrub playhead (no encoder focus steal).
+    //  - Clean tap -> select + auto-play if unselected, else seek playhead.
+    auto wf_touch_cb = [](lv_event_t* e) {
       auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
       auto* strip = static_cast<lv_obj_t*>(lv_event_get_target(e));
+      if (!self || !strip) return;
       int si = static_cast<int>(reinterpret_cast<std::uintptr_t>(lv_obj_get_user_data(strip)));
-      if (!self || si < 0 || static_cast<std::size_t>(si) >= self->row_pool_.size()) return;
+      if (si < 0 || static_cast<std::size_t>(si) >= self->row_pool_.size()) return;
       const RowSlot& slot = self->row_pool_[static_cast<std::size_t>(si)];
       if (slot.bound_index < 0) return;
       lv_indev_t* indev = lv_event_get_indev(e);
       if (!indev) return;
       lv_point_t pt;
       lv_indev_get_point(indev, &pt);
-      lv_area_t area;
-      lv_obj_get_coords(strip, &area);
-      int w = area.x2 - area.x1;
-      if (w <= 0) return;
-      float ratio = std::clamp(static_cast<float>(pt.x - area.x1) / static_cast<float>(w), 0.0f, 1.0f);
-      self->handle_waveform_seek_ratio(slot.bound_index, ratio);
+      const lv_event_code_t code = lv_event_get_code(e);
+
+      if (code == LV_EVENT_PRESSED) {
+        self->wf_press_slot_ = si;
+        self->wf_press_x_ = pt.x;
+        self->wf_press_y_ = pt.y;
+        self->wf_drag_decided_ = false;
+        self->wf_is_horiz_seek_ = false;
+        lv_obj_set_scroll_chain_ver(strip, true);
+        return;
+      }
+      if (self->wf_press_slot_ != si) return;
+
+      const int dx = pt.x - self->wf_press_x_;
+      const int dy = pt.y - self->wf_press_y_;
+      if (code == LV_EVENT_PRESSING) {
+        if (!self->wf_drag_decided_) {
+          if (std::abs(dy) > 10 && std::abs(dy) > std::abs(dx)) {
+            self->wf_drag_decided_ = true;
+            self->wf_is_horiz_seek_ = false;
+            lv_obj_set_scroll_chain_ver(strip, true);
+            return;
+          }
+          if (std::abs(dx) > 10 && std::abs(dx) > std::abs(dy) &&
+              slot.bound_index == self->selected_index_) {
+            self->wf_drag_decided_ = true;
+            self->wf_is_horiz_seek_ = true;
+            lv_obj_set_scroll_chain_ver(strip, false);
+          }
+        }
+        if (self->wf_is_horiz_seek_) {
+          lv_area_t area;
+          lv_obj_get_coords(strip, &area);
+          int w = area.x2 - area.x1;
+          if (w > 0) {
+            float ratio = std::clamp(static_cast<float>(pt.x - area.x1) / static_cast<float>(w), 0.0f, 1.0f);
+            self->handle_waveform_seek_ratio(slot.bound_index, ratio);
+          }
+        }
+        return;
+      }
+      if (code == LV_EVENT_RELEASED) {
+        lv_obj_set_scroll_chain_ver(strip, true);
+        if (!self->wf_drag_decided_ && std::abs(dx) <= 10 && std::abs(dy) <= 10) {
+          if (slot.bound_index != self->selected_index_) {
+            self->select_and_autoplay_row(slot.bound_index, true, true);
+          } else {
+            lv_area_t area;
+            lv_obj_get_coords(strip, &area);
+            int w = area.x2 - area.x1;
+            if (w > 0) {
+              float ratio = std::clamp(static_cast<float>(pt.x - area.x1) / static_cast<float>(w), 0.0f, 1.0f);
+              self->handle_waveform_seek_ratio(slot.bound_index, ratio);
+            }
+          }
+        }
+        self->wf_press_slot_ = -1;
+        self->wf_drag_decided_ = false;
+        self->wf_is_horiz_seek_ = false;
+      }
     };
-    lv_obj_add_event_cb(wf, seek_cb, LV_EVENT_PRESSED, this);
-    lv_obj_add_event_cb(wf, seek_cb, LV_EVENT_PRESSING, this);
+    lv_obj_add_event_cb(wf, wf_touch_cb, LV_EVENT_PRESSED, this);
+    lv_obj_add_event_cb(wf, wf_touch_cb, LV_EVENT_PRESSING, this);
+    lv_obj_add_event_cb(wf, wf_touch_cb, LV_EVENT_RELEASED, this);
 
     s.btn = btn;
     s.icon = ic;
@@ -2623,13 +2807,106 @@ void AppUi::invalidate_waveform_for_node(const std::string& node_id) {
 #endif
 }
 
+void AppUi::select_and_autoplay_row(int idx, bool immediate_play, bool from_zero) {
+  if (idx < 0 || static_cast<std::size_t>(idx) >= entries_.size()) return;
+  const std::string prev_loaded = loaded_waveform_node_id_;
+  const int prev_sel = selected_index_;
+  const bool changed_row = (idx != prev_sel);
+
+  // Stop previous playback and clear stale playhead immediately when changing rows.
+  if (changed_row || from_zero) {
+    stop_audio_playback();
+    preview_loading_ = false;
+    loaded_waveform_node_id_.clear();
+    last_playhead_px_ = -1;
+    if (svc_.player) svc_.player->clear_loaded_node();
+    if (!prev_loaded.empty()) invalidate_waveform_for_node(prev_loaded);
+  }
+
+  selected_index_ = idx;
+  compute_row_layout();
+  update_file_selection_visuals();
+
+  const Node& n = entries_[static_cast<std::size_t>(idx)];
+  if (!is_audio_node(n)) {
+    autoplay_pending_ = false;
+    update_transport_labels();
+    return;
+  }
+
+  // Refresh BPM/Pitch readout from cached sample metadata if available.
+  {
+    std::string ck = make_peak_cache_key(current_source_cache_key(), n);
+    std::lock_guard<std::mutex> lock(peak_mutex_);
+    auto it = peak_cache_.find(ck);
+    if (it != peak_cache_.end() && it->second.loaded) {
+      if (it->second.meta.has_bpm_tag && it->second.meta.bpm_tag > 0.0) {
+        state_.settings.warp.target_bpm = std::clamp(it->second.meta.bpm_tag, 40.0, 220.0);
+      }
+    }
+  }
+  pitch_override_semitones_ = 0;
+  update_transport_labels();
+
+  if (immediate_play) {
+    autoplay_pending_ = false;
+    trigger_preview_play_stop();
+  } else {
+    autoplay_pending_ = true;
+    autoplay_index_ = idx;
+    autoplay_due_ms_ = ui_clock_ms_ + 200u;
+  }
+}
+
+void AppUi::trigger_encoder_click() {
+  if (encoder_focus_ == EncoderFocus::Bpm) {
+    open_bpm_dialog();
+    return;
+  }
+  if (encoder_focus_ != EncoderFocus::BrowseList) {
+    set_encoder_focus(EncoderFocus::BrowseList);
+    return;
+  }
+  if (selected_index_ < 0 || static_cast<std::size_t>(selected_index_) >= entries_.size()) {
+    return;
+  }
+  const Node& n = entries_[static_cast<std::size_t>(selected_index_)];
+  if (!is_audio_node(n)) {
+    open_selected();
+    return;
+  }
+  const bool is_dbl = (ui_clock_ms_ - last_enc_click_ms_) < 450u;
+  last_enc_click_ms_ = ui_clock_ms_;
+  if (is_dbl) {
+    // Double-click restarts from 0.0 s.
+    last_stopped_ratio_ = 0.0;
+    select_and_autoplay_row(selected_index_, true, true);
+    return;
+  }
+  // Single-click toggles Stop / Resume from stopped playhead position.
+  if (preview_loading_ || playback_starting_ || (svc_.player && svc_.player->is_playing())) {
+    stop_audio_playback();
+    preview_loading_ = false;
+    update_transport_labels();
+    invalidate_waveform_for_node(loaded_waveform_node_id_);
+  } else if (svc_.player && svc_.player->loaded_node_id() == n.id &&
+             svc_.player->has_loaded_audio()) {
+    start_audio_playback(last_stopped_ratio_);
+    update_transport_labels();
+    invalidate_waveform_for_node(n.id);
+  } else {
+    last_stopped_ratio_ = 0.0;
+    trigger_preview_play_stop();
+  }
+}
+
 void AppUi::handle_waveform_seek_ratio(int entry_index, float ratio) {
   if (entry_index < 0 || static_cast<std::size_t>(entry_index) >= entries_.size()) return;
   const Node& n = entries_[static_cast<std::size_t>(entry_index)];
   if (!is_audio_node(n)) return;
-  selected_index_ = entry_index;
+  // Never steal encoder focus when scrubbing a waveform!
   seek_ratio_ = std::clamp(ratio, 0.0f, 1.0f);
-  set_encoder_focus(EncoderFocus::Seek);
+  last_stopped_ratio_ = static_cast<double>(seek_ratio_);
   if (svc_.player && svc_.player->loaded_node_id() == n.id &&
       svc_.player->metadata().duration_sec > 0.0) {
     svc_.player->seek(static_cast<double>(seek_ratio_) * svc_.player->metadata().duration_sec);
@@ -3377,16 +3654,14 @@ void AppUi::trigger_preview_play_stop() {
         preview_loading_ = false;
         loaded_waveform_node_id_ = n.id;
         last_playhead_px_ = -1;
+        sync_transport_from_sample(svc_.player->metadata(), svc_.player->sample_info());
         const auto& wr = svc_.player->warp_readout();
-        if (wr.offer_manual_switch_to_signalsmith) {
-          show_warp_indicator("Rendering Warp... (tap here to switch to Signalsmith)", true);
-        } else if (wr.skipped_low_confidence) {
+        if (wr.skipped_low_confidence) {
           show_warp_indicator("Low confidence - BPM kept unwarped.", false);
         } else {
           show_warp_indicator("", false);
         }
-        set_status_text("Playing: " + n.name);
-        start_audio_playback(0.0);
+        start_audio_playback(last_stopped_ratio_);
         update_transport_labels();
         invalidate_waveform_for_node(n.id);
       });
@@ -3737,6 +4012,29 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
   drain_ui_updates();
   if (!initialized_) return;
 
+  // Debounced encoder auto-play on landed audio row (~200 ms).
+  if (autoplay_pending_ && ui_clock_ms_ >= autoplay_due_ms_) {
+    autoplay_pending_ = false;
+    if (autoplay_index_ == selected_index_ &&
+        autoplay_index_ >= 0 &&
+        static_cast<std::size_t>(autoplay_index_) < entries_.size() &&
+        is_audio_node(entries_[static_cast<std::size_t>(autoplay_index_)])) {
+      last_stopped_ratio_ = 0.0;
+      trigger_preview_play_stop();
+    }
+  }
+
+  // Keep Play/Stop button synced to audio_thread_ playing_ edge transition.
+  const bool now_playing = svc_.player && svc_.player->is_playing();
+  if (now_playing) playback_starting_ = false;
+  if (now_playing != last_is_playing_) {
+    last_is_playing_ = now_playing;
+    update_transport_labels();
+    if (!loaded_waveform_node_id_.empty()) {
+      invalidate_waveform_for_node(loaded_waveform_node_id_);
+    }
+  }
+
   // Only invalidate the single active row's waveform strip when the playhead pixel moves.
   if (active_screen_ == UiScreen::Browse && !grid_view_ &&
       svc_.player && svc_.player->is_playing() && !loaded_waveform_node_id_.empty()) {
@@ -3811,7 +4109,12 @@ void AppUi::shutdown() {
   warp_btn_label_ = nullptr;
   bpm_label_ = nullptr;
   pitch_label_ = nullptr;
-  vol_slider_ = nullptr;
+  vol_label_ = nullptr;
+  bpm_arc_ = nullptr;
+  pitch_arc_ = nullptr;
+  vol_arc_ = nullptr;
+  modal_bpm_ = nullptr;
+  modal_bpm_ta_ = nullptr;
   keyboard_ = nullptr;
   kb_toolbar_ = nullptr;
   active_kb_panel_ = nullptr;
@@ -3871,12 +4174,14 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
         break;
       }
       if (encoder_focus_ == EncoderFocus::Bpm) {
+        if (!state_.settings.warp.bpm_warp_enabled) break;
         state_.settings.warp.target_bpm =
             std::clamp(state_.settings.warp.target_bpm + static_cast<double>(step), 40.0, 220.0);
         on_live_warp_param_changed(false);
         break;
       }
       if (encoder_focus_ == EncoderFocus::Pitch) {
+        if (!state_.settings.warp.bpm_warp_enabled) break;
         pitch_override_semitones_ = std::clamp(pitch_override_semitones_ + step, -12, 12);
         on_live_warp_param_changed(true);
         break;
@@ -3884,39 +4189,23 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
       if (encoder_focus_ == EncoderFocus::Vol) {
         preview_volume_ = std::clamp(preview_volume_ + static_cast<float>(step) * 0.05f, 0.0f, 1.0f);
         if (svc_.player) svc_.player->set_volume(preview_volume_);
-#if CRATEBRIDGE_HAVE_LVGL
-        if (vol_slider_) {
-          lv_slider_set_value(static_cast<lv_obj_t*>(vol_slider_),
-                              static_cast<int>(preview_volume_ * 100.0f), LV_ANIM_OFF);
-        }
-#endif
-        break;
-      }
-      if (encoder_focus_ == EncoderFocus::Seek) {
-        seek_ratio_ = std::clamp(seek_ratio_ + static_cast<float>(step) * 0.05f, 0.0f, 1.0f);
-        if (svc_.player) svc_.player->seek(seek_ratio_ * svc_.player->metadata().duration_sec);
-        invalidate_waveform_for_node(loaded_waveform_node_id_);
+        update_transport_labels();
         break;
       }
       if (entries_.empty()) break;
-      int next = selected_index_ + step;
-      selected_index_ = std::clamp(next, 0, static_cast<int>(entries_.size()) - 1);
-      update_file_selection_visuals();
+      int next = std::clamp(selected_index_ + step, 0, static_cast<int>(entries_.size()) - 1);
+      select_and_autoplay_row(next, false, true);
       break;
     }
     case ControlAction::MoveSelection: {
       if (entries_.empty()) break;
-      int next = selected_index_ + (ev.value >= 0 ? 1 : -1);
-      selected_index_ = std::clamp(next, 0, static_cast<int>(entries_.size()) - 1);
-      update_file_selection_visuals();
+      int next = std::clamp(selected_index_ + (ev.value >= 0 ? 1 : -1),
+                            0, static_cast<int>(entries_.size()) - 1);
+      select_and_autoplay_row(next, false, true);
       break;
     }
     case ControlAction::OpenOrSelect:
-      if (encoder_focus_ != EncoderFocus::BrowseList) {
-        set_encoder_focus(EncoderFocus::BrowseList);
-        break;
-      }
-      open_selected();
+      trigger_encoder_click();
       break;
     case ControlAction::StepFolder:
       if (ev.value < 0) navigate_up();
@@ -3925,35 +4214,40 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
     case ControlAction::PlayStopAudition:
       trigger_preview_play_stop();
       break;
-    case ControlAction::ToggleWarp:
-      state_.settings.warp.bpm_warp_enabled = !state_.settings.warp.bpm_warp_enabled;
-      state_.settings.warp.pitch_warp_enabled = !state_.settings.warp.pitch_warp_enabled;
-      update_transport_labels();
+    case ControlAction::ToggleWarp: {
+      bool next = !state_.settings.warp.bpm_warp_enabled;
+      state_.settings.warp.bpm_warp_enabled = next;
+      state_.settings.warp.pitch_warp_enabled = next;
+      state_.settings.warp.engine = "signalsmith";
+      on_live_warp_param_changed(false);
       break;
+    }
     case ControlAction::TriggerPad:
       if (ev.value >= 0 && static_cast<std::size_t>(ev.value) < entries_.size()) {
-        selected_index_ = ev.value;
-        trigger_preview_play_stop();
+        select_and_autoplay_row(ev.value, true, true);
       }
       break;
     case ControlAction::AdjustPreviewVol:
       preview_volume_ = std::clamp(preview_volume_ + static_cast<float>(ev.value) * 0.05f, 0.0f, 1.0f);
       if (svc_.player) svc_.player->set_volume(preview_volume_);
-#if CRATEBRIDGE_HAVE_LVGL
-      if (vol_slider_) lv_slider_set_value(static_cast<lv_obj_t*>(vol_slider_), static_cast<int>(preview_volume_ * 100.0f), LV_ANIM_OFF);
-#endif
+      update_transport_labels();
       break;
     case ControlAction::AdjustSeekOffset:
       seek_ratio_ = std::clamp(seek_ratio_ + static_cast<float>(ev.value) * 0.02f, 0.0f, 1.0f);
-      if (svc_.player) svc_.player->seek(seek_ratio_ * svc_.player->metadata().duration_sec);
-      invalidate_waveform_for_node(loaded_waveform_node_id_);
+      last_stopped_ratio_ = static_cast<double>(seek_ratio_);
+      if (svc_.player && svc_.player->metadata().duration_sec > 0.0) {
+        svc_.player->seek(static_cast<double>(seek_ratio_) * svc_.player->metadata().duration_sec);
+        invalidate_waveform_for_node(loaded_waveform_node_id_);
+      }
       break;
     case ControlAction::AdjustTargetBpm:
+      if (!state_.settings.warp.bpm_warp_enabled) break;
       state_.settings.warp.target_bpm =
           std::clamp(state_.settings.warp.target_bpm + ev.value, 40.0, 220.0);
       on_live_warp_param_changed(false);
       break;
     case ControlAction::AdjustPitchSemi:
+      if (!state_.settings.warp.bpm_warp_enabled) break;
       pitch_override_semitones_ = std::clamp(pitch_override_semitones_ + ev.value, -12, 12);
       on_live_warp_param_changed(true);
       break;

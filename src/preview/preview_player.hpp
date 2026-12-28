@@ -53,6 +53,7 @@ class PreviewPlayer {
   double position_ratio() const;
   float volume() const { return volume_.load(); }
   std::string loaded_node_id() const { return loaded_node_id_; }
+  void clear_loaded_node() { loaded_node_id_.clear(); position_sec_.store(0.0); }
   bool has_loaded_audio() const { return !raw_decoded_.empty(); }
 
   const AudioMetadata& metadata() const { return meta_; }

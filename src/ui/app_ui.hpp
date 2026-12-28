@@ -17,6 +17,7 @@
 #include "core/remote_source.hpp"
 #include "platform/control_map.hpp"
 #include "preview/audio_buffer.hpp"
+#include "preview/bpm_key_analyzer.hpp"
 #include "preview/waveform.hpp"
 
 namespace cratebridge {
@@ -60,7 +61,6 @@ enum class EncoderFocus {
   Bpm,
   Pitch,
   Vol,
-  Seek,
 };
 
 // Full 1280x800 Matte Black + Crimson LVGL 10 UI (software rendering, touch primary).
@@ -183,7 +183,13 @@ class AppUi {
   void compute_row_layout();
   void update_virtual_rows();
   void invalidate_waveform_for_node(const std::string& node_id);
+  void select_and_autoplay_row(int idx, bool immediate_play, bool from_zero = true);
   void handle_waveform_seek_ratio(int entry_index, float ratio);
+  void open_bpm_dialog();
+  void close_bpm_dialog();
+  void apply_bpm_dialog();
+  void sync_transport_from_sample(const AudioMetadata& meta, const SampleMusicalInfo& info);
+  void trigger_encoder_click();
   void rebuild_sidebar_mounts();
   void rebuild_file_list();
   void update_file_selection_visuals();
@@ -247,6 +253,19 @@ class AppUi {
   bool vault_pin_visible_ = false;
   bool copy_overwrite_modal_visible_ = false;
   bool preview_loading_ = false;
+  bool playback_starting_ = false;
+  bool last_is_playing_ = false;
+  bool autoplay_pending_ = false;
+  std::uint32_t autoplay_due_ms_ = 0;
+  int autoplay_index_ = -1;
+  double last_stopped_ratio_ = 0.0;
+  std::uint32_t last_enc_click_ms_ = 0;
+  std::uint32_t last_bpm_tap_ms_ = 0;
+  int wf_press_slot_ = -1;
+  int wf_press_x_ = 0;
+  int wf_press_y_ = 0;
+  bool wf_drag_decided_ = false;
+  bool wf_is_horiz_seek_ = false;
   int last_playhead_px_ = -1;
   std::string editing_profile_id_;
   std::map<std::string, std::string> session_passwords_;
@@ -357,10 +376,15 @@ class AppUi {
   void* warp_btn_label_ = nullptr;
   void* bpm_label_ = nullptr;
   void* pitch_label_ = nullptr;
-  void* vol_slider_ = nullptr;
+  void* vol_label_ = nullptr;
+  void* bpm_arc_ = nullptr;
+  void* pitch_arc_ = nullptr;
+  void* vol_arc_ = nullptr;
   void* bpm_focus_obj_ = nullptr;
   void* pitch_focus_obj_ = nullptr;
   void* vol_focus_obj_ = nullptr;
+  void* modal_bpm_ = nullptr;
+  void* modal_bpm_ta_ = nullptr;
   void* keyboard_ = nullptr;
   void* kb_toolbar_ = nullptr;
   void* active_kb_panel_ = nullptr;

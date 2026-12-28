@@ -266,7 +266,9 @@ void test_warp_and_setting_sources() {
   auto low_res = WarpEngine::process(wav.value, low_req);
   CHECK(low_res.ok() && !low_res.value.readout.warp_applied && low_res.value.readout.skipped_low_confidence);
 
-  // Wired manual pitch override applies even when Warp/key is absent or low-confidence.
+  // Wired manual pitch override is tied to Warp: bypassed when Warp is OFF, active when ON.
+  LiveWarpParams lp_off = compute_live_warp_params(low, false, false, 132.0, "C", 5.0);
+  CHECK(!lp_off.do_bpm && !lp_off.do_pitch && std::fabs(lp_off.semitone_shift) < 0.001);
   LiveWarpParams lp_pitch = compute_live_warp_params(low, true, false, 132.0, "C", 5.0);
   CHECK(lp_pitch.skipped_low_confidence_bpm);
   CHECK(!lp_pitch.do_bpm && lp_pitch.do_pitch);
@@ -282,7 +284,7 @@ void test_warp_and_setting_sources() {
   CHECK(to_string(warp_engine_from_string("rubberband_r3")) == "signalsmith");
 #if CRATEBRIDGE_HAVE_SIGNALSMITH
   WarpRequest mp_req;
-  mp_req.bpm_warp_enabled = false;
+  mp_req.bpm_warp_enabled = true;
   mp_req.pitch_warp_enabled = false;
   mp_req.engine = WarpEngineKind::Signalsmith;
   mp_req.sample_info = low;
@@ -352,8 +354,8 @@ void test_vault_controls_ui_web_and_kit_builder() {
   CHECK(ControlMap::map(HardwareControlId::PlayStop, 0, false).action == ControlAction::PlayStopAudition);
   CHECK(ControlMap::map(HardwareControlId::PlayStop, 0, true).action == ControlAction::ToggleWarp);
   CHECK(ControlMap::map(HardwareControlId::Pad, 5, false).action == ControlAction::TriggerPad);
-  CHECK(ControlMap::map(HardwareControlId::QLink1, 1, false).action == ControlAction::AdjustPreviewVol);
-  CHECK(ControlMap::map(HardwareControlId::QLink2, 1, false).action == ControlAction::AdjustSeekOffset);
+  CHECK(ControlMap::map(HardwareControlId::QLink1, 1, false).action == ControlAction::AdjustSeekOffset);
+  CHECK(ControlMap::map(HardwareControlId::QLink2, 1, false).action == ControlAction::AdjustPreviewVol);
   CHECK(ControlMap::map(HardwareControlId::QLink3, 1, false).action == ControlAction::AdjustTargetBpm);
   CHECK(ControlMap::map(HardwareControlId::QLink4, 1, false).action == ControlAction::AdjustPitchSemi);
   CHECK(ControlMap::mpc_one_g2_profile().ram_gb == 4);

@@ -46,10 +46,10 @@ MappedEvent ControlMap::map(HardwareControlId control, int value, bool shift) {
       }
       break;
     case HardwareControlId::QLink1:
-      ev.action = ControlAction::AdjustPreviewVol;
+      ev.action = ControlAction::AdjustSeekOffset;
       break;
     case HardwareControlId::QLink2:
-      ev.action = ControlAction::AdjustSeekOffset;
+      ev.action = ControlAction::AdjustPreviewVol;
       break;
     case HardwareControlId::QLink3:
       ev.action = ControlAction::AdjustTargetBpm;

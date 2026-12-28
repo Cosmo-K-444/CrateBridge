@@ -92,6 +92,10 @@ LiveWarpParams compute_live_warp_params(const SampleMusicalInfo& sample_info,
                                         const std::string& target_key,
                                         double manual_pitch_semitones) {
   LiveWarpParams p;
+  if (!bpm_warp_enabled) {
+    // Locked rule: BPM & Pitch are tied to Warp — both bypass when Warp is OFF.
+    return p;
+  }
   bool do_bpm = bpm_warp_enabled;
   bool do_key_pitch = pitch_warp_enabled;
   const bool has_manual_pitch = (std::abs(manual_pitch_semitones) > 0.001);
