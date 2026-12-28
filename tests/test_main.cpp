@@ -278,7 +278,8 @@ void test_warp_and_setting_sources() {
   std::string pk1 = AppUi::make_peak_cache_key("smb:1", pk_node);
   CHECK(pk1 == "smb:1|drums/kick.wav|44100|123456");
 
-  // Manual pitch override works end-to-end inside WarpEngine::process (R3 & Signalsmith).
+  // Signalsmith Stretch is the sole active Warp engine (Rubber Band R3 removed).
+  CHECK(to_string(warp_engine_from_string("rubberband_r3")) == "signalsmith");
 #if CRATEBRIDGE_HAVE_SIGNALSMITH
   WarpRequest mp_req;
   mp_req.bpm_warp_enabled = false;
@@ -289,33 +290,7 @@ void test_warp_and_setting_sources() {
   auto mp_res = WarpEngine::process(wav.value, mp_req);
   CHECK(mp_res.ok() && mp_res.value.readout.warp_applied);
   CHECK(std::fabs(mp_res.value.readout.semitone_shift - 3.0) < 0.001);
-#endif
 
-  // Rubber Band R3 single-pass BPM+Pitch + R3 underrun pre-render indicator + manual switch offer.
-#if CRATEBRIDGE_HAVE_RUBBERBAND
-  PreviewCache cache(16 * 1024 * 1024);
-  std::string last_status;
-  WarpRequest r3_req;
-  r3_req.bpm_warp_enabled = true;
-  r3_req.pitch_warp_enabled = true;
-  r3_req.engine = WarpEngineKind::RubberBandR3;
-  r3_req.sample_info = from_fn;
-  r3_req.target_bpm = 132.0;
-  r3_req.target_key = "D";
-  r3_req.simulate_r3_underrun = true;
-  auto r3_res = WarpEngine::process(wav.value, r3_req, &cache, "kick",
-                                    [&](const std::string& s) { last_status = s; });
-  CHECK(r3_res.ok());
-  CHECK(r3_res.value.readout.warp_applied);
-  CHECK(r3_res.value.readout.single_pass);
-  CHECK(r3_res.value.readout.engine_used == "rubberband_r3");
-  CHECK(r3_res.value.readout.ui_indicator == "Rendering Warp...");
-  CHECK(last_status == "Rendering Warp...");
-  CHECK(r3_res.value.readout.offer_manual_switch_to_signalsmith);
-#endif
-
-  // Signalsmith Stretch manual engine path.
-#if CRATEBRIDGE_HAVE_SIGNALSMITH
   WarpRequest sm_req;
   sm_req.bpm_warp_enabled = true;
   sm_req.pitch_warp_enabled = true;
@@ -326,6 +301,7 @@ void test_warp_and_setting_sources() {
   auto sm_res = WarpEngine::process(wav.value, sm_req);
   CHECK(sm_res.ok());
   CHECK(sm_res.value.readout.warp_applied);
+  CHECK(sm_res.value.readout.single_pass);
   CHECK(sm_res.value.readout.engine_used == "signalsmith");
 #endif
 }

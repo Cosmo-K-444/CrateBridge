@@ -11,8 +11,7 @@
 namespace cratebridge {
 
 enum class WarpEngineKind {
-  RubberBandR3,  // Default
-  Signalsmith,   // Secondary manual option
+  Signalsmith,  // Only active Warp engine (real-time streaming)
 };
 
 std::string to_string(WarpEngineKind kind);
@@ -21,12 +20,11 @@ WarpEngineKind warp_engine_from_string(const std::string& s);
 struct WarpRequest {
   bool bpm_warp_enabled = false;
   bool pitch_warp_enabled = false;
-  WarpEngineKind engine = WarpEngineKind::RubberBandR3;
+  WarpEngineKind engine = WarpEngineKind::Signalsmith;
   SampleMusicalInfo sample_info;
   double target_bpm = 120.0;
   std::string target_key = "C";
   double manual_pitch_semitones = 0.0;
-  bool simulate_r3_underrun = false;  // Used by unit tests for underrun path
 };
 
 struct LiveWarpParams {

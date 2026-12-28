@@ -26,9 +26,10 @@ AUTORUN_PATH=""
 MODE=""
 ALLOW_SAVE=1
 DEBUG_LOG=0
+INSTALL_DEVICE_SCRIPT=1
 
 usage() {
-  echo "Usage: $0 (--install | --dry-run) [--read-only] [--debug-log] [--settings <path>] [--autorun <path>]" >&2
+  echo "Usage: $0 (--install | --dry-run) [--read-only] [--debug-log] [--no-device-script] [--settings <path>] [--autorun <path>]" >&2
 }
 
 while [ "$#" -gt 0 ]; do
@@ -44,6 +45,9 @@ while [ "$#" -gt 0 ]; do
       ;;
     --debug-log)
       DEBUG_LOG=1
+      ;;
+    --no-device-script)
+      INSTALL_DEVICE_SCRIPT=0
       ;;
     --settings)
       if [ "$#" -lt 2 ]; then
@@ -264,11 +268,32 @@ fi
 systemctl daemon-reload
 systemctl start cratebridge-daemon.service
 
-echo "Installed CrateBridge VFS boot persistence (via /run/systemd/system/ and marked autorun.sh block)."
+# 3. Record Launcher path and install cold-boot Lua Device Script on writable /storage.
+if [ -d /data ] && [ -w /data ]; then
+  printf '%s\n' "${SCRIPT_DIR}" > /data/cratebridge-launcher.path
+  if [ "${ALLOW_SAVE}" -eq 0 ]; then
+    : > /data/cratebridge-places.readonly
+  else
+    rm -f /data/cratebridge-places.readonly
+  fi
+fi
+
+DEVICE_SRC="${SCRIPT_DIR}/startup-addin/device-restore"
+DEVICE_DST="/storage/MPC Documents/Devices/CrateBridge Restore"
+if [ "${INSTALL_DEVICE_SCRIPT}" -eq 1 ] && [ -d "${DEVICE_SRC}" ] && [ -d /storage ] && [ -w /storage ]; then
+  mkdir -p "${DEVICE_DST}"
+  cp -f "${DEVICE_SRC}/cb_restore.ini" "${DEVICE_DST}/cb_restore.ini"
+  cp -f "${DEVICE_SRC}/cb_restore.lua" "${DEVICE_DST}/cb_restore.lua"
+  if [ -f "${DEVICE_SRC}/cb_restore.so" ]; then
+    cp -f "${DEVICE_SRC}/cb_restore.so" "${DEVICE_DST}/cb_restore.so"
+  fi
+  echo "  Device:  ${DEVICE_DST}"
+fi
+
+echo "Installed Cratebridge Places (via /run/systemd/system/ and cold-boot Device Script)."
 echo "  Autorun: ${AUTORUN_PATH}"
 echo "  Unit:    ${DAEMON_UNIT_PATH}"
 echo "  Dropin:  ${DROPIN_PATH}"
 echo "  Save:    $( [ "${ALLOW_SAVE}" -eq 1 ] && echo enabled || echo read-only )"
 echo "  Log:     $( [ "${DEBUG_LOG}" -eq 1 ] && echo /tmp/cb-vfs.log || echo off )"
-echo "Restart ${MPC_UNIT} or reboot when ready so ${MPC_UNIT} loads the drop-in."
 exit 0

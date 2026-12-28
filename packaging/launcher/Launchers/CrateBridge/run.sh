@@ -125,10 +125,10 @@ if ! stage_runtime || [ ! -x "${APP_BIN}" ]; then
 fi
 
 # Hybrid mode: future GUI overlay add-in already running alongside acvs.
-# Note: Places VFS daemon uses /run/systemd/system/cratebridge-daemon.service
+# Note: Cratebridge Places daemon uses /run/systemd/system/cratebridge-daemon.service
 # and /tmp/cratebridge-vfs-runtime (never sets /tmp/cratebridge-addin.active),
 # so launching the CrateBridge UI cleanly takes over DRM and restores MPC with
-# Places VFS automatically re-attached via the acvs systemd drop-in.
+# Cratebridge Places automatically re-attached via the acvs systemd drop-in.
 if [ -f "${ADDIN_RUNTIME_FLAG}" ]; then
   log "mode=addin_alongside_acvs (acvs not stopped)"
   printf 'state=running\nmode=addin\n' > "${STATUS_FILE}" 2>/dev/null || true

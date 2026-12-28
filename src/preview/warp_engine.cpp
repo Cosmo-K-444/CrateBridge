@@ -6,10 +6,6 @@
 #include <sstream>
 #include <vector>
 
-#if CRATEBRIDGE_HAVE_RUBBERBAND
-#include <rubberband/RubberBandStretcher.h>
-#endif
-
 #if CRATEBRIDGE_HAVE_SIGNALSMITH
 #include <signalsmith-stretch.h>
 #endif
@@ -17,16 +13,13 @@
 namespace cratebridge {
 
 std::string to_string(WarpEngineKind kind) {
-  switch (kind) {
-    case WarpEngineKind::RubberBandR3: return "rubberband_r3";
-    case WarpEngineKind::Signalsmith: return "signalsmith";
-  }
-  return "rubberband_r3";
+  (void)kind;
+  return "signalsmith";
 }
 
 WarpEngineKind warp_engine_from_string(const std::string& s) {
-  if (s == "signalsmith") return WarpEngineKind::Signalsmith;
-  return WarpEngineKind::RubberBandR3;
+  (void)s;
+  return WarpEngineKind::Signalsmith;
 }
 
 namespace {
@@ -58,47 +51,6 @@ bool deserialize_buffer(const std::vector<std::uint8_t>& bytes, StereoFloatBuffe
     std::memcpy(out.right.data(), bytes.data() + 4 + n * sizeof(float), n * sizeof(float));
   }
   return true;
-}
-
-Result<StereoFloatBuffer> run_rubberband_r3(const StereoFloatBuffer& input,
-                                            double time_ratio,
-                                            double semitones) {
-#if CRATEBRIDGE_HAVE_RUBBERBAND
-  using RubberBand::RubberBandStretcher;
-  auto opts = RubberBandStretcher::OptionProcessOffline |
-              RubberBandStretcher::OptionEngineFiner |
-              RubberBandStretcher::OptionTransientsCrisp;
-  RubberBandStretcher stretcher(input.sample_rate, 2, opts, time_ratio,
-                                std::pow(2.0, semitones / 12.0));
-  stretcher.setExpectedInputDuration(input.frames());
-
-  const float* study_ptrs[2] = {input.left.data(), input.right.data()};
-  stretcher.study(study_ptrs, input.frames(), true);
-
-  const float* proc_ptrs[2] = {input.left.data(), input.right.data()};
-  stretcher.process(proc_ptrs, input.frames(), true);
-
-  StereoFloatBuffer out;
-  out.sample_rate = input.sample_rate;
-  std::size_t block = 1024;
-  std::vector<float> tmp_l(block), tmp_r(block);
-  float* out_ptrs[2] = {tmp_l.data(), tmp_r.data()};
-  int avail = 0;
-  while ((avail = stretcher.available()) > 0) {
-    std::size_t take = std::min<std::size_t>(block, static_cast<std::size_t>(avail));
-    std::size_t got = stretcher.retrieve(out_ptrs, take);
-    if (got == 0) break;
-    out.left.insert(out.left.end(), tmp_l.begin(), tmp_l.begin() + static_cast<std::ptrdiff_t>(got));
-    out.right.insert(out.right.end(), tmp_r.begin(), tmp_r.begin() + static_cast<std::ptrdiff_t>(got));
-  }
-  return Result<StereoFloatBuffer>::success(std::move(out));
-#else
-  (void)input;
-  (void)time_ratio;
-  (void)semitones;
-  return Result<StereoFloatBuffer>::failure(
-      Error::make(ErrorCode::Unsupported, "Rubber Band R3 not compiled in"));
-#endif
 }
 
 Result<StereoFloatBuffer> run_signalsmith(const StereoFloatBuffer& input,
@@ -227,22 +179,9 @@ Result<WarpResult> WarpEngine::process(const StereoFloatBuffer& input,
     }
   }
 
-  // R3 CPU underrun behavior (D15): pre-render to local cache with brief
-  // "Rendering Warp..." indicator and offer one-tap manual switch to Signalsmith.
-  // Never silently switch engines.
-  if (req.engine == WarpEngineKind::RubberBandR3 &&
-      (req.simulate_r3_underrun || prerender_cache != nullptr)) {
-    r.ui_indicator = "Rendering Warp...";
-    if (status_cb) status_cb(r.ui_indicator);
-    if (req.simulate_r3_underrun) {
-      r.offer_manual_switch_to_signalsmith = true;
-    }
-  }
-
-  // Single-pass warp invocation (no double processing when both BPM & Pitch enabled).
-  Result<StereoFloatBuffer> warped = (req.engine == WarpEngineKind::RubberBandR3)
-                                         ? run_rubberband_r3(input, time_ratio, semitones)
-                                         : run_signalsmith(input, time_ratio, semitones);
+  // Single-pass warp invocation via Signalsmith Stretch.
+  (void)status_cb;
+  Result<StereoFloatBuffer> warped = run_signalsmith(input, time_ratio, semitones);
   if (!warped.ok()) {
     return Result<WarpResult>::failure(warped.error);
   }

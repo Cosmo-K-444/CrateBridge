@@ -30,7 +30,7 @@ class PreviewPlayer {
                          WarpStatusCallback status_cb = nullptr,
                          double manual_pitch_semitones = 0.0);
 
-  // Re-renders Rubber Band R3 from the already-decoded raw buffer without re-fetching.
+  // Re-prepares metadata/warp readout from the already-decoded raw buffer.
   Error rerender_from_loaded(const WarpSettings& warp_settings,
                              double manual_pitch_semitones,
                              WarpStatusCallback status_cb = nullptr);

@@ -247,8 +247,6 @@ class AppUi {
   bool vault_pin_visible_ = false;
   bool copy_overwrite_modal_visible_ = false;
   bool preview_loading_ = false;
-  bool r3_rerender_pending_ = false;
-  std::uint32_t r3_rerender_due_ms_ = 0;
   int last_playhead_px_ = -1;
   std::string editing_profile_id_;
   std::map<std::string, std::string> session_passwords_;

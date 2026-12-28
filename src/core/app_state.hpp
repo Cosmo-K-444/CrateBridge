@@ -19,7 +19,7 @@ enum class RunMode {
 struct WarpSettings {
   bool bpm_warp_enabled = false;
   bool pitch_warp_enabled = false;
-  std::string engine = "rubberband_r3";  // "rubberband_r3" (default) | "signalsmith"
+  std::string engine = "signalsmith";  // Signalsmith Stretch only
   double target_bpm = 120.0;
   std::string target_key = "C";
   bool target_from_xpj = false;

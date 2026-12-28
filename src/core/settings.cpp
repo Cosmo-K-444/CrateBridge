@@ -90,9 +90,10 @@ Result<AppSettings> AppSettings::load_from_file(const std::string& path) {
     const auto& w = j["warp"];
     s.warp.bpm_warp_enabled = w.value("bpm_warp_enabled", false);
     s.warp.pitch_warp_enabled = w.value("pitch_warp_enabled", false);
-    s.warp.engine = w.value("engine", std::string("rubberband_r3"));
-    if (s.warp.engine != "rubberband_r3" && s.warp.engine != "signalsmith") {
-      s.warp.engine = "rubberband_r3";
+    s.warp.engine = w.value("engine", std::string("signalsmith"));
+    if (s.warp.engine != "signalsmith") {
+      // Silently migrate legacy "rubberband_r3" (removed) to Signalsmith Stretch.
+      s.warp.engine = "signalsmith";
     }
     s.warp.target_bpm = w.value("target_bpm", 120.0);
     s.warp.target_key = w.value("target_key", std::string("C"));

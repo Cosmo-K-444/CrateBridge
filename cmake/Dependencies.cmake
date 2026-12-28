@@ -6,7 +6,6 @@ set(FETCHCONTENT_QUIET OFF)
 # - Netatalk/netatalk-client:       4fbd66b4bd8424ff52e1928f5297e9d9ae3c6e35 (GPL-2.0, separate helper ONLY)
 # - robinlinden/libsodium-cmake:    9b2848dfc1b917a9410f0de9d81059b26cbfaa8d (builds jedisct1/libsodium, ISC)
 # - lvgl/lvgl:                      2d4f6d437706e2033b07379863cac0b8e07068af (MIT)
-# - breakfastquay/rubberband:       4b373f4502b64ce33aaceb7a6b1fe6283e070715 (GPL-2.0-or-later, verified 26 Dec 2026)
 # - Signalsmith-Audio/signalsmith-stretch: 88061fd4eda56a2353c5d65c74aa3f4ccf76f9da (MIT)
 # - Signalsmith-Audio/linear:       7bb1c8f36794d6980080ce817c91f8da8fe56a66 (MIT)
 # - mackron/dr_libs:                dfbebc36e7a17a0f9511798c1bd77d96f0e74413 (Public Domain / MIT-0)
@@ -103,30 +102,6 @@ if(CRATEBRIDGE_ENABLE_SIGNALSMITH)
     FetchContent_Populate(signalsmith_linear)
   endif()
   set(CRATEBRIDGE_SIGNALSMITH_LINEAR_INCLUDE_DIR ${signalsmith_linear_SOURCE_DIR}/include)
-endif()
-
-if(CRATEBRIDGE_ENABLE_RUBBERBAND)
-  FetchContent_Declare(
-    rubberband
-    URL https://github.com/breakfastquay/rubberband/archive/4b373f4502b64ce33aaceb7a6b1fe6283e070715.tar.gz
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-  )
-  FetchContent_GetProperties(rubberband)
-  if(NOT rubberband_POPULATED)
-    FetchContent_Populate(rubberband)
-  endif()
-  add_library(cratebridge_rubberband STATIC
-    ${rubberband_SOURCE_DIR}/single/RubberBandSingle.cpp
-  )
-  target_include_directories(cratebridge_rubberband PUBLIC
-    ${rubberband_SOURCE_DIR}
-  )
-  target_compile_definitions(cratebridge_rubberband PRIVATE
-    PROCESS_SAMPLE_TYPE=float
-  )
-  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    target_compile_options(cratebridge_rubberband PRIVATE -w)
-  endif()
 endif()
 
 if(CRATEBRIDGE_ENABLE_LVGL)

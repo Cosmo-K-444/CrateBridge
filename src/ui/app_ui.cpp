@@ -98,39 +98,6 @@ bool file_contains_text(const fs::path& path, const std::string& needle) {
   }
   return false;
 }
-
-bool mpc_process_has_env(const std::string& key_eq_val) {
-  std::error_code ec;
-  if (!fs::exists("/proc", ec)) return false;
-  for (const auto& ent : fs::directory_iterator("/proc", fs::directory_options::skip_permission_denied, ec)) {
-    std::string pid_name = ent.path().filename().string();
-    if (pid_name.empty() ||
-        !std::all_of(pid_name.begin(), pid_name.end(),
-                     [](unsigned char c) { return std::isdigit(c) != 0; })) {
-      continue;
-    }
-    std::ifstream comm(ent.path() / "comm");
-    std::string proc_name;
-    if (!comm || !std::getline(comm, proc_name)) continue;
-    if (proc_name != "MPC" && proc_name != "acvs") continue;
-
-    std::ifstream env_ifs(ent.path() / "environ", std::ios::binary);
-    if (!env_ifs) continue;
-    std::string env_data((std::istreambuf_iterator<char>(env_ifs)),
-                         std::istreambuf_iterator<char>());
-    std::size_t pos = 0;
-    while (pos < env_data.size()) {
-      std::size_t nul = env_data.find('\0', pos);
-      std::size_t len = (nul == std::string::npos) ? (env_data.size() - pos) : (nul - pos);
-      if (len == key_eq_val.size() && env_data.compare(pos, len, key_eq_val) == 0) {
-        return true;
-      }
-      if (nul == std::string::npos) break;
-      pos = nul + 1;
-    }
-  }
-  return false;
-}
 #endif
 
 std::string format_size(std::uint64_t bytes) {
@@ -606,11 +573,6 @@ void AppUi::on_live_warp_param_changed(bool pitch_touched) {
   if (svc_.player) {
     svc_.player->set_live_warp(state_.settings.warp,
                                static_cast<double>(pitch_override_semitones_));
-    if (svc_.player->has_loaded_audio() &&
-        state_.settings.warp.engine == "rubberband_r3") {
-      r3_rerender_pending_ = true;
-      r3_rerender_due_ms_ = ui_clock_ms_ + 250u;
-    }
   }
   update_transport_labels();
 }
@@ -647,7 +609,6 @@ void AppUi::stop_worker() {
   }
   worker_busy_.store(false);
   preview_loading_ = false;
-  r3_rerender_pending_ = false;
 }
 
 std::string AppUi::current_source_cache_key() const {
@@ -721,7 +682,7 @@ void AppUi::sort_browser_entries(std::vector<Node>& entries) {
 void AppUi::probe_boot_persistence_state() {
   bool daemon_unit_present = false;
   bool daemon_active = false;
-  bool mpc_has_vfs_env = false;
+  bool dropin_present = false;
 #ifndef _WIN32
   std::error_code ec;
   daemon_unit_present = fs::exists("/run/systemd/system/cratebridge-daemon.service", ec);
@@ -730,11 +691,17 @@ void AppUi::probe_boot_persistence_state() {
     int exit_rc = (raw_rc >= 0 && WIFEXITED(raw_rc)) ? WEXITSTATUS(raw_rc) : raw_rc;
     daemon_active = (exit_rc == 0);
   }
-  if (daemon_active) {
-    mpc_has_vfs_env = mpc_process_has_env("CRATEBRIDGE_DBUS_DRIVE=1");
+  for (const char* dropin : {
+           "/run/systemd/system/acvs.service.d/cratebridge.conf",
+           "/run/systemd/system/inmusic-mpc.service.d/cratebridge.conf"}) {
+    if (fs::exists(dropin, ec)) {
+      dropin_present = true;
+      break;
+    }
   }
 #endif
-  boot_auto_mount_ = daemon_unit_present && daemon_active && mpc_has_vfs_env;
+  // Inside standalone CrateBridge (acvs stopped), staged units + active daemon mean ON.
+  boot_auto_mount_ = daemon_unit_present && daemon_active && dropin_present;
 
   bool save_found = false;
   bool save_enabled = true;
@@ -775,7 +742,7 @@ void AppUi::apply_boot_persistence(bool enable_boot, bool allow_save) {
     cmd = "sh " + shell_quote_single(ldir + "/startup-addin/uninstall-addin.sh") +
           " >/dev/null 2>&1";
   }
-  set_mount_inline_msg(enable_boot ? "Enabling Places VFS..." : "Disabling Places VFS...", false);
+  set_mount_inline_msg(enable_boot ? "Enabling Cratebridge Places..." : "Disabling Cratebridge Places...", false);
   enqueue_worker_task([this, cmd, enable_boot, allow_save]() {
     int raw_rc = std::system(cmd.c_str());
     int exit_rc = raw_rc;
@@ -788,13 +755,13 @@ void AppUi::apply_boot_persistence(bool enable_boot, bool allow_save) {
         probe_boot_persistence_state();
         set_mount_inline_msg(
             enable_boot
-                ? (allow_save ? "Places VFS staged (Save ON). Restart MPC to attach."
-                              : "Places VFS staged (Read-Only). Restart MPC to attach.")
-                : "Places VFS disabled.",
+                ? (allow_save ? "Cratebridge Places ON (Save ON)."
+                              : "Cratebridge Places ON (Read-Only).")
+                : "Cratebridge Places OFF.",
             false);
       } else {
         set_mount_inline_msg(
-            "Places VFS failed (rc=" + std::to_string(exit_rc) + ").", true);
+            "Cratebridge Places failed (rc=" + std::to_string(exit_rc) + ").", true);
         probe_boot_persistence_state();
       }
     });
@@ -922,15 +889,30 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_align(bc, LV_ALIGN_LEFT_MID, 16, 15);
   breadcrumb_label_ = bc;
 
-  // Right controls (12px gaps, zero overlap; Warp pill removed):
-  //   Vault | Web: x=798..1028 (w=230, right offset=-252)
-  //   Shot:        x=1040..1124 (w=84, right offset=-156)
-  //   Exit:        x=1136..1268 (w=132, right offset=-12)
+  // Right controls (12px gaps, zero overlap):
+  //   Vault | Web:        x=562..786  (w=224, right offset=-494)
+  //   Cratebridge Places: x=798..1028 (lbl + switch)
+  //   Shot:               x=1040..1124 (w=84, right offset=-156)
+  //   Exit:               x=1136..1268 (w=132, right offset=-12)
   lv_obj_t* vwl = make_lbl(top, "Vault: Locked | Web: off", kColMuted);
-  lv_obj_set_size(vwl, 230, 20);
+  lv_obj_set_size(vwl, 224, 20);
   lv_label_set_long_mode(vwl, LV_LABEL_LONG_MODE_DOTS);
-  lv_obj_align(vwl, LV_ALIGN_RIGHT_MID, -252, 0);
+  lv_obj_align(vwl, LV_ALIGN_RIGHT_MID, -494, 0);
   vault_web_label_ = vwl;
+
+  lv_obj_t* places_lbl = make_lbl(top, "Cratebridge Places", kColText);
+  lv_obj_set_style_text_font(places_lbl, &lv_font_montserrat_16, 0);
+  lv_obj_align(places_lbl, LV_ALIGN_RIGHT_MID, -318, 0);
+
+  lv_obj_t* ba_sw = lv_switch_create(top);
+  style_switch_crimson(ba_sw);
+  lv_obj_align(ba_sw, LV_ALIGN_RIGHT_MID, -252, 0);
+  lv_obj_add_event_cb(ba_sw, [](lv_event_t* e) {
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    bool on = lv_obj_has_state(static_cast<lv_obj_t*>(self->boot_auto_sw_), LV_STATE_CHECKED);
+    self->apply_boot_persistence(on, self->boot_allow_save_);
+  }, LV_EVENT_VALUE_CHANGED, this);
+  boot_auto_sw_ = ba_sw;
 
   lv_obj_t* shot_btn = make_btn(
       top, "Shot", 84, 44, kColBtn,
@@ -1411,9 +1393,9 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_align(ms_lbl, LV_ALIGN_TOP_LEFT, 0, 214);
   mount_status_label_ = ms_lbl;
 
-  // Boot Auto-Mount / Allow Save card below Vault (zero-SSH toggles, no clutter blurbs)
+  // Allow Save card below Vault (Cratebridge Places switch lives in top-right header)
   lv_obj_t* bcard = lv_obj_create(pm);
-  lv_obj_set_size(bcard, kRightW, 146);
+  lv_obj_set_size(bcard, kRightW, 82);
   lv_obj_align(bcard, LV_ALIGN_TOP_RIGHT, 0, 366);
   lv_obj_set_style_bg_color(bcard, lv_color_hex(kColCardHi), 0);
   lv_obj_set_style_bg_grad_color(bcard, lv_color_hex(kColCard), 0);
@@ -1424,35 +1406,14 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_style_pad_all(bcard, 14, 0);
   lv_obj_set_scrollable(bcard, false);
 
-  lv_obj_t* ba_lbl = make_lbl(bcard, "Places VFS", kColText);
-  lv_obj_set_style_text_font(ba_lbl, &lv_font_montserrat_18, 0);
-  lv_obj_align(ba_lbl, LV_ALIGN_TOP_LEFT, 0, 12);
-
-  lv_obj_t* ba_sw = lv_switch_create(bcard);
-  style_switch_crimson(ba_sw);
-  lv_obj_align(ba_sw, LV_ALIGN_TOP_RIGHT, 0, 8);
-  lv_obj_add_event_cb(ba_sw, [](lv_event_t* e) {
-    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-    bool on = lv_obj_has_state(static_cast<lv_obj_t*>(self->boot_auto_sw_), LV_STATE_CHECKED);
-    self->apply_boot_persistence(on, self->boot_allow_save_);
-  }, LV_EVENT_VALUE_CHANGED, this);
-  boot_auto_sw_ = ba_sw;
-
-  lv_obj_t* bdiv = lv_obj_create(bcard);
-  lv_obj_set_size(bdiv, kRightW - 28, 1);
-  lv_obj_align(bdiv, LV_ALIGN_TOP_LEFT, 0, 58);
-  lv_obj_set_style_bg_color(bdiv, lv_color_hex(kColBorder), 0);
-  lv_obj_set_style_border_width(bdiv, 0, 0);
-  lv_obj_set_style_pad_all(bdiv, 0, 0);
-
   lv_obj_t* bs_lbl = make_lbl(bcard, "Allow Save", kColText);
   lv_obj_set_style_text_font(bs_lbl, &lv_font_montserrat_18, 0);
-  lv_obj_align(bs_lbl, LV_ALIGN_TOP_LEFT, 0, 74);
+  lv_obj_align(bs_lbl, LV_ALIGN_LEFT_MID, 0, 0);
 
   lv_obj_t* bs_sw = lv_switch_create(bcard);
   style_switch_crimson(bs_sw);
   lv_obj_add_state(bs_sw, LV_STATE_CHECKED);
-  lv_obj_align(bs_sw, LV_ALIGN_TOP_RIGHT, 0, 70);
+  lv_obj_align(bs_sw, LV_ALIGN_RIGHT_MID, 0, 0);
   lv_obj_add_event_cb(bs_sw, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     bool save_on = lv_obj_has_state(static_cast<lv_obj_t*>(self->boot_save_sw_), LV_STATE_CHECKED);
@@ -1598,19 +1559,12 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
 
   lv_obj_t* wb = make_btn(bot, "Warp: OFF", 162, 48, kColBtn, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-    // Cycle: OFF -> R3 -> Sig -> OFF (manual engine selection, never silent).
-    bool on = self->state_.settings.warp.bpm_warp_enabled;
-    if (!on) {
-      self->state_.settings.warp.bpm_warp_enabled = true;
-      self->state_.settings.warp.pitch_warp_enabled = true;
-      self->state_.settings.warp.engine = "rubberband_r3";
-    } else if (self->state_.settings.warp.engine != "signalsmith") {
-      self->state_.settings.warp.engine = "signalsmith";
-      self->offer_signalsmith_switch_ = false;
-    } else {
-      self->state_.settings.warp.bpm_warp_enabled = false;
-      self->state_.settings.warp.pitch_warp_enabled = (self->pitch_override_semitones_ != 0);
-    }
+    // Signalsmith-only toggle: Warp: OFF <-> Warp: ON.
+    bool next = !self->state_.settings.warp.bpm_warp_enabled;
+    self->state_.settings.warp.bpm_warp_enabled = next;
+    self->state_.settings.warp.pitch_warp_enabled = next;
+    self->state_.settings.warp.engine = "signalsmith";
+    self->offer_signalsmith_switch_ = false;
     self->set_encoder_focus(EncoderFocus::Warp);
     self->on_live_warp_param_changed(false);
   }, this);
@@ -2250,8 +2204,6 @@ void AppUi::update_transport_labels() {
 #if CRATEBRIDGE_HAVE_LVGL
   if (warp_btn_label_) {
     const bool bpm_on = state_.settings.warp.bpm_warp_enabled;
-    const bool pitch_active = (pitch_override_semitones_ != 0);
-    const bool is_sig = (state_.settings.warp.engine == "signalsmith");
     const bool low_conf =
         bpm_on && svc_.player && svc_.player->has_loaded_audio() &&
         svc_.player->sample_info().bpm_source != ValueSource::ManualOverride &&
@@ -2261,16 +2213,8 @@ void AppUi::update_transport_labels() {
     const char* txt = "Warp: OFF";
     std::uint32_t bg = kColBtn;
     if (bpm_on) {
-      if (low_conf) {
-        txt = is_sig ? "Warp: Sig (low)" : "Warp: R3 (low)";
-        bg = kColWarn;
-      } else {
-        txt = is_sig ? "Warp: Sig" : "Warp: R3";
-        bg = kColAccent;
-      }
-    } else if (pitch_active) {
-      txt = is_sig ? "Pitch: Sig" : "Pitch: R3";
-      bg = kColAccent;
+      txt = low_conf ? "Warp: ON (low)" : "Warp: ON";
+      bg = low_conf ? kColWarn : kColAccent;
     }
     lv_label_set_text(static_cast<lv_obj_t*>(warp_btn_label_), txt);
     if (warp_btn_) {
@@ -3793,36 +3737,6 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
   drain_ui_updates();
   if (!initialized_) return;
 
-  // Debounced Rubber Band R3 re-render keeping playhead position intact (~250 ms).
-  if (r3_rerender_pending_ && ui_clock_ms_ >= r3_rerender_due_ms_) {
-    r3_rerender_pending_ = false;
-    if (svc_.player && svc_.player->has_loaded_audio() &&
-        state_.settings.warp.engine == "rubberband_r3") {
-      const bool was_playing = svc_.player->is_playing();
-      const double keep_ratio = svc_.player->position_ratio();
-      WarpSettings ws = state_.settings.warp;
-      double manual_pitch = static_cast<double>(pitch_override_semitones_);
-      show_warp_indicator("Rendering Warp...", false);
-      enqueue_worker_task([this, ws, manual_pitch, was_playing, keep_ratio]() {
-        if (was_playing) stop_audio_playback();
-        Error err = svc_.player->rerender_from_loaded(ws, manual_pitch);
-        post_ui_update([this, err, was_playing, keep_ratio]() {
-          if (!err.ok()) {
-            show_warp_indicator("Warp error: " + err.message, true);
-          } else {
-            const auto& wr = svc_.player->warp_readout();
-            show_warp_indicator(wr.skipped_low_confidence ? "Low confidence - BPM kept unwarped." : "", false);
-            if (was_playing) {
-              start_audio_playback(keep_ratio);
-            }
-          }
-          update_transport_labels();
-          invalidate_waveform_for_node(loaded_waveform_node_id_);
-        });
-      });
-    }
-  }
-
   // Only invalidate the single active row's waveform strip when the playhead pixel moves.
   if (active_screen_ == UiScreen::Browse && !grid_view_ &&
       svc_.player && svc_.player->is_playing() && !loaded_waveform_node_id_.empty()) {
@@ -3949,23 +3863,10 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
     case ControlAction::ScrollList: {
       const int step = (ev.value >= 0) ? 1 : -1;
       if (encoder_focus_ == EncoderFocus::Warp) {
-        int mode = 0;
-        if (state_.settings.warp.bpm_warp_enabled) {
-          mode = (state_.settings.warp.engine == "signalsmith") ? 2 : 1;
-        }
-        mode = (mode + step + 3) % 3;
-        if (mode == 0) {
-          state_.settings.warp.bpm_warp_enabled = false;
-          state_.settings.warp.pitch_warp_enabled = (pitch_override_semitones_ != 0);
-        } else if (mode == 1) {
-          state_.settings.warp.bpm_warp_enabled = true;
-          state_.settings.warp.pitch_warp_enabled = true;
-          state_.settings.warp.engine = "rubberband_r3";
-        } else {
-          state_.settings.warp.bpm_warp_enabled = true;
-          state_.settings.warp.pitch_warp_enabled = true;
-          state_.settings.warp.engine = "signalsmith";
-        }
+        bool next = !state_.settings.warp.bpm_warp_enabled;
+        state_.settings.warp.bpm_warp_enabled = next;
+        state_.settings.warp.pitch_warp_enabled = next;
+        state_.settings.warp.engine = "signalsmith";
         on_live_warp_param_changed(false);
         break;
       }
