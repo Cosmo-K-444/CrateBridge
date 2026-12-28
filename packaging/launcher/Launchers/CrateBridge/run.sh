@@ -17,6 +17,7 @@
 set -u
 
 SCRIPT_DIR="${AZ0X_SCRIPT_SRCDIR:-$(pwd)}"
+# Launcher UI runtime dir only; VFS daemon/preload uses /tmp/cratebridge-vfs-runtime.
 RUNTIME_DIR="/tmp/cratebridge-runtime"
 APP_BIN="${SCRIPT_DIR}/cratebridge"
 AFP_HELPER_BIN="${SCRIPT_DIR}/cratebridge-afp-helper"
@@ -61,6 +62,23 @@ detect_mpc_unit() {
   fi
   # Default to acvs if systemctl cannot enumerate unit files clearly.
   echo "acvs"
+}
+
+# Detect any orphaned MPC binary still running outside systemd (would hold DRM master).
+detect_orphaned_mpc() {
+  if command -v pidof >/dev/null 2>&1; then
+    pidof MPC 2>/dev/null || true
+    return 0
+  fi
+  if command -v pgrep >/dev/null 2>&1; then
+    pgrep -x MPC 2>/dev/null || true
+    return 0
+  fi
+  if command -v ps >/dev/null 2>&1; then
+    ps -eo pid=,comm= 2>/dev/null | awk '$2 == "MPC" { print $1 }' || true
+    return 0
+  fi
+  echo ""
 }
 
 # Stage binaries and bundled libs into /tmp when the launcher drive is vfat/exfat/noexec.
@@ -187,6 +205,13 @@ if [ -n "${MPC_UNIT}" ]; then
   systemctl stop "${MPC_UNIT}" >> "${LOG_FILE}" 2>&1 || log "WARN: systemctl stop ${MPC_UNIT} returned nonzero"
 else
   log "WARN: systemctl not found; standalone MPC stop unverified on this host"
+fi
+
+ORPHAN_PIDS="$(detect_orphaned_mpc | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
+if [ -n "${ORPHAN_PIDS}" ]; then
+  log "ERROR: orphaned MPC process still running (pids=${ORPHAN_PIDS}); aborting standalone takeover to avoid killing it or DRM Permission denied"
+  printf 'state=error\nreason=orphaned_mpc_running\npids=%s\n' "${ORPHAN_PIDS}" > "${STATUS_FILE}" 2>/dev/null || true
+  exit 1
 fi
 
 rm -f "${WD_STOP_FLAG}" "${HEARTBEAT_FILE}" 2>/dev/null || true

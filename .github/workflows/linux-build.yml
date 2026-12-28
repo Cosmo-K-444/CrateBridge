@@ -29,6 +29,7 @@ jobs:
           sh -n packaging/launcher/Launchers/CrateBridge/watchdog.sh
           sh -n packaging/launcher/Launchers/CrateBridge/startup-addin/install-addin.sh
           sh -n packaging/launcher/Launchers/CrateBridge/startup-addin/uninstall-addin.sh
+          sh -n packaging/launcher/Launchers/CrateBridge/startup-addin/smoke-test.sh
 
       - name: Configure and build CrateBridge (with ALSA and DRM/evdev)
         run: |

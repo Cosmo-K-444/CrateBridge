@@ -6,7 +6,7 @@
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-RUNTIME_DIR="/tmp/cratebridge-runtime"
+RUNTIME_DIR="/tmp/cratebridge-vfs-runtime"
 SETTINGS_FILE="${1:-${SCRIPT_DIR}/cratebridge-settings.json}"
 CACHE_DIR="/tmp/cratebridge-vfs-smoke-cache"
 
