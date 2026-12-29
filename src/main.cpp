@@ -28,6 +28,7 @@
 #include "preview/alsa_output.hpp"
 #include "preview/preview_cache.hpp"
 #include "preview/preview_player.hpp"
+#include "preview/shm_audio_output.hpp"
 #include "transfer/transfer_queue.hpp"
 #include "ui/app_ui.hpp"
 
@@ -183,14 +184,22 @@ int main(int argc, char** argv) {
   }
 
   auto reg = cratebridge::SourceRegistry::create_default();
-  auto audio = cratebridge::create_audio_output();
+  const bool overlay_mode = (state.health.mode == cratebridge::RunMode::OverlayAddIn);
+  cratebridge::ShmAudioOutput* overlay_audio = nullptr;
+  std::unique_ptr<cratebridge::AudioOutput> audio;
+  if (overlay_mode) {
+    auto shm_out = std::make_unique<cratebridge::ShmAudioOutput>(CB_AUD_SHM_PATH, allow_headless);
+    overlay_audio = shm_out.get();
+    audio = std::move(shm_out);
+  } else {
+    audio = cratebridge::create_audio_output();
+  }
   cratebridge::PreviewCache cache(state.settings.cache_max_bytes);
   cratebridge::PreviewPlayer player(cache, *audio);
   cratebridge::TransferQueue transfers;
   cratebridge::KitBuilder kit("CrateBridgeKit");
   cratebridge::DrmEvdevBackend drm_display;
   cratebridge::OverlayBackend overlay_display;
-  const bool overlay_mode = (state.health.mode == cratebridge::RunMode::OverlayAddIn);
   cratebridge::DisplayBackend* active_display = &drm_display;
   cratebridge::RawMidiInput rawmidi;
   cratebridge::CredentialVault vault(vault_path, autounlock_path);
@@ -205,8 +214,17 @@ int main(int argc, char** argv) {
   cratebridge::WebCompanionServer web(state, vault);
 
   if (overlay_mode) {
-    // Co-resident overlay mode: never touch DRM, evdev, direct RawMIDI, or ALSA.
-    player.set_audio_disabled(true);
+    // Co-resident overlay mode: never touch DRM, evdev, direct RawMIDI, or hardware ALSA.
+    // Audio preview streams lock-free S32_LE stereo via /run/cratebridge-page/audio.shm,
+    // falling back to visual silent clock automatically if consumer_active == 0.
+    if (overlay_audio) {
+      cratebridge::Error shm_err = overlay_audio->initialize_shm();
+      if (!shm_err.ok()) {
+        cratebridge::Logger::instance().log(
+            cratebridge::LogLevel::Warn, "main",
+            "Overlay audio SHM init skipped (visual fallback): " + shm_err.message);
+      }
+    }
     cratebridge::Error ov_err = overlay_display.initialize(CB_DS_DIR, 1280, 800, allow_headless);
     if (!ov_err.ok()) {
       std::cerr << "Overlay initialize error: " << ov_err.message << "\n";
@@ -240,7 +258,7 @@ int main(int argc, char** argv) {
             << "Vault notice: " << cratebridge::CredentialVault::kThreatModelNotice << "\n"
             << "Settings file: " << state.settings_path << "\n"
             << "Sources registered: " << reg.list().size() << "\n"
-            << "Mode: " << (overlay_mode ? "overlay (audio-silent)" : "standalone takeover") << "\n"
+            << "Mode: " << (overlay_mode ? "overlay (shm-audio)" : "standalone takeover") << "\n"
             << "ALSA real hardware backend: " << (audio->is_real_hardware_backend() ? "yes" : "no (NullAudioOutput)") << "\n"
             << "Display backend: "
             << (overlay_mode ? "OverlayBackend (SHM)"
@@ -302,10 +320,14 @@ int main(int argc, char** argv) {
       cratebridge::Error ae = audio->open_preferred();
       std::cout << "ALSA open check: " << (ae.ok() ? audio->active_device().device_id : ae.message) << "\n";
     } else {
-      std::cout << "Overlay audio check: audio-silent\n";
+      const auto* hdr = overlay_audio ? overlay_audio->header() : nullptr;
+      const std::uint32_t active_consumer = hdr ? cb_aud_atomic_load_u32(&hdr->consumer_active) : 0u;
+      std::cout << "Overlay audio check: shm=" << CB_AUD_SHM_PATH
+                << " consumer_active=" << active_consumer << "\n";
     }
     ui.shutdown();
     rawmidi.close();
+    if (overlay_audio) overlay_audio->shutdown_shm();
     audio->close();
     active_display->shutdown();
     return 0;
@@ -317,6 +339,7 @@ int main(int argc, char** argv) {
   bool overlay_visible = overlay_mode;
   if (overlay_mode) {
     overlay_display.set_visible(true);
+    if (overlay_audio) overlay_audio->set_overlay_visible(true);
   }
   write_heartbeat(kHeartbeatPath);
 
@@ -327,6 +350,7 @@ int main(int argc, char** argv) {
         overlay_visible = !overlay_visible;
         rawmidi.reset_forwarded_state();
         overlay_display.set_visible(overlay_visible);
+        if (overlay_audio) overlay_audio->set_overlay_visible(overlay_visible);
         if (!overlay_visible) {
           ui.release_idle_preview_memory();
         }
@@ -337,6 +361,7 @@ int main(int argc, char** argv) {
       overlay_visible = false;
       rawmidi.reset_forwarded_state();
       overlay_display.set_visible(false);
+      if (overlay_audio) overlay_audio->set_overlay_visible(false);
       ui.release_idle_preview_memory();
     }
 
@@ -365,6 +390,7 @@ int main(int argc, char** argv) {
     if (overlay_mode) {
       // Background keepalive thread refreshes <dir>/open while UI stays alive.
       overlay_display.note_ui_alive();
+      if (overlay_audio) overlay_audio->beat_heartbeat();
       if (overlay_display.take_exit_request()) {
         ui.request_exit();
       }
@@ -432,6 +458,7 @@ int main(int argc, char** argv) {
   ui.shutdown();
   web.stop();
   rawmidi.close();
+  if (overlay_audio) overlay_audio->shutdown_shm();
   audio->close();
   active_display->shutdown();
   return 0;

@@ -12,6 +12,7 @@ VFS_SO_RUNTIME="${VFS_RUNTIME_DIR}/lib/libcratebridge_vfs.so"
 ADDIN_DST="${CB_ADDIN_DST:-/data/mpc-addins/cratebridge}"
 CB_RESTORE_SO="${ADDIN_DST}/cb_restore.so"
 DISPSWAP_SO_DST="${ADDIN_DST}/libcratebridge_dispswap.so"
+AUDIO_SO_DST="${ADDIN_DST}/libcratebridge_audio.so"
 RUN_SYSTEMD_DIR="${CB_RUN_SYSTEMD_DIR:-/run/systemd/system}"
 DAEMON_UNIT_PATH="${RUN_SYSTEMD_DIR}/cratebridge-daemon.service"
 DROPIN_ACVS="${RUN_SYSTEMD_DIR}/acvs.service.d/cratebridge.conf"
@@ -78,14 +79,14 @@ strip_from_addins_conf() {
   [ -f "${TARGET}" ] || return 0
   TMP_OUT="${TARGET}.cb.rm.$$"
   AWK_RC=0
-  awk -v rm1="${VFS_SO_RUNTIME}" -v rm2="${CB_RESTORE_SO}" -v rm3="${DISPSWAP_SO_DST}" '
+  awk -v rm1="${VFS_SO_RUNTIME}" -v rm2="${CB_RESTORE_SO}" -v rm3="${DISPSWAP_SO_DST}" -v rm4="${AUDIO_SO_DST}" '
     function trim(s) {
       sub(/^[ \t\r]+/, "", s)
       sub(/[ \t\r]+$/, "", s)
       return s
     }
     function is_removed(tok) {
-      return (tok == "" || tok == rm1 || tok == rm2 || tok == rm3)
+      return (tok == "" || tok == rm1 || tok == rm2 || tok == rm3 || tok == rm4)
     }
     function add_base(tok) {
       if (is_removed(tok) || seen_base[tok]) return

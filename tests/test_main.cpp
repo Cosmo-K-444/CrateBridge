@@ -18,6 +18,7 @@
 #include "local/local_source.hpp"
 #include "mpc-files/dependency_resolver.hpp"
 #include "mpc-files/mpc_inspector.hpp"
+#include "platform/audio_shm_proto.h"
 #include "platform/control_map.hpp"
 #include "platform/dispswap_midi.h"
 #include "platform/dispswap_proto.h"
@@ -33,6 +34,7 @@
 #include "preview/preview_cache.hpp"
 #include "preview/preview_player.hpp"
 #include "preview/resampler.hpp"
+#include "preview/shm_audio_output.hpp"
 #include "preview/warp_engine.hpp"
 #include "preview/waveform.hpp"
 #include "preview/xpj_target_reader.hpp"
@@ -1477,6 +1479,170 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(cb_ds_should_latch_plane(34u, 800u, 1280u, 34u, 800u, 1280u) == 1);
     CHECK(cb_ds_should_latch_plane(34u, 800u, 1280u, 35u, 800u, 1280u) == 0);
     CHECK(cb_ds_should_latch_plane(34u, 800u, 1280u, 35u, 1280u, 1024u) == 1);
+
+    // Overlay audio SHM handle filter (ACVA3 card0/dev0 playback 44100 Hz S32_LE 2ch only).
+    CHECK(cb_aud_handle_matches_target(0, 0, CB_AUD_ALSA_STREAM_PLAYBACK,
+                                       CB_AUD_ALSA_ACCESS_RW_INTER,
+                                       CB_AUD_ALSA_FORMAT_S32_LE, 44100u, 2u) == 1);
+    CHECK(cb_aud_handle_matches_target(0, 0, CB_AUD_ALSA_STREAM_PLAYBACK,
+                                       CB_AUD_ALSA_ACCESS_RW_NONINTER,
+                                       CB_AUD_ALSA_FORMAT_S32_LE, 44100u, 2u) == 1);
+    CHECK(cb_aud_handle_matches_target(1, 0, CB_AUD_ALSA_STREAM_PLAYBACK,
+                                       CB_AUD_ALSA_ACCESS_RW_INTER,
+                                       CB_AUD_ALSA_FORMAT_S32_LE, 44100u, 2u) == 0);
+    CHECK(cb_aud_handle_matches_target(0, 1, CB_AUD_ALSA_STREAM_PLAYBACK,
+                                       CB_AUD_ALSA_ACCESS_RW_INTER,
+                                       CB_AUD_ALSA_FORMAT_S32_LE, 44100u, 2u) == 0);
+    CHECK(cb_aud_handle_matches_target(0, 0, 1 /* CAPTURE */,
+                                       CB_AUD_ALSA_ACCESS_RW_INTER,
+                                       CB_AUD_ALSA_FORMAT_S32_LE, 44100u, 2u) == 0);
+    CHECK(cb_aud_handle_matches_target(0, 0, CB_AUD_ALSA_STREAM_PLAYBACK,
+                                       CB_AUD_ALSA_ACCESS_RW_INTER,
+                                       2 /* S16_LE */, 44100u, 2u) == 0);
+    CHECK(cb_aud_handle_matches_target(0, 0, CB_AUD_ALSA_STREAM_PLAYBACK,
+                                       CB_AUD_ALSA_ACCESS_RW_INTER,
+                                       CB_AUD_ALSA_FORMAT_S32_LE, 48000u, 2u) == 0);
+
+    // Saturation clipping in int64_t mixer (zero signed overflow wraparound).
+    CHECK(cb_aud_mix_sample_s32(INT32_MAX - 10, 100000, CB_AUD_ENV_MAX) == INT32_MAX);
+    CHECK(cb_aud_mix_sample_s32(INT32_MIN + 10, -100000, CB_AUD_ENV_MAX) == INT32_MIN);
+    CHECK(cb_aud_mix_sample_s32(1000, 2000, CB_AUD_ENV_MAX) == 3000);
+    CHECK(cb_aud_mix_sample_s32(1000, 2000, 0u) == 1000);
+
+    // ShmAudioOutput memory-mode lifecycle, wraparound, partial write, fade, underrun, heartbeat, and flush.
+    ShmAudioOutput shm_audio(CB_AUD_SHM_PATH, true);
+    CHECK(!shm_audio.open_preferred().ok());  // consumer_active == 0 must fail cleanly for silent fallback
+    CbAudioShmHeader* ahdr = shm_audio.header();
+    std::int32_t* aring = shm_audio.ring_samples();
+    CHECK(ahdr != nullptr && aring != nullptr);
+    ahdr->consumer_active = 1u;
+    CHECK(shm_audio.open_preferred().ok());
+    CHECK(shm_audio.active_device().sample_rate == 44100u);
+    CHECK(shm_audio.active_device().channels == 2u);
+    CHECK(shm_audio.active_device().format == "S32_LE");
+
+    // uint32_t wraparound across UINT32_MAX and partial-write exact replay.
+    const std::uint32_t wrap_base = UINT32_MAX - 10u;
+    ahdr->read_idx = wrap_base;
+    ahdr->write_idx = wrap_base;
+    for (std::uint32_t i = 0; i < 64u; ++i) {
+      const std::uint32_t idx = (wrap_base + i) & CB_AUD_RING_MASK;
+      aring[idx * 2u] = 100000;
+      aring[idx * 2u + 1u] = -100000;
+    }
+    ahdr->write_idx = wrap_base + 64u;
+    CHECK(cb_aud_ring_used(ahdr->write_idx, ahdr->read_idx) == 64u);
+
+    std::vector<std::int32_t> host_in(64u * 2u, 5000);
+    std::vector<std::int32_t> mix_out(64u * 2u, 0);
+    CbAudConsumerState dsp{};
+    std::uint32_t sim_r = ahdr->read_idx;
+    CbAudConsumerState sim = dsp;
+    CbAudCtrlSnap ctrl = cb_aud_capture_ctrl(ahdr);
+    cb_aud_mix_and_step(aring, &ctrl, &sim, &sim_r,
+                        host_in.data(), nullptr, nullptr, 64u,
+                        mix_out.data(), nullptr, nullptr, 1);
+    CHECK(sim.env_q15 == CB_AUD_ENV_MAX);
+    // Partial write of 19 frames must advance only 19 ring frames and matching env_q15.
+    sim = dsp;
+    sim_r = ahdr->read_idx;
+    cb_aud_mix_and_step(aring, &ctrl, &sim, &sim_r,
+                        nullptr, nullptr, nullptr, 19u,
+                        nullptr, nullptr, nullptr, 0);
+    dsp = sim;
+    ahdr->read_idx = sim_r;
+    CHECK(cb_aud_ring_used(ahdr->write_idx, ahdr->read_idx) == 45u);
+    CHECK(dsp.env_q15 == 19u * CB_AUD_ENV_STEP);
+
+    // Finish ramping to unity and trigger overlay_visible=0 fade-out (<= 64 frames).
+    ctrl = cb_aud_capture_ctrl(ahdr);
+    cb_aud_mix_and_step(aring, &ctrl, &dsp, &ahdr->read_idx,
+                        host_in.data(), nullptr, nullptr, 45u,
+                        mix_out.data(), nullptr, nullptr, 1);
+    CHECK(dsp.env_q15 == CB_AUD_ENV_MAX);
+    CHECK(cb_aud_ring_used(ahdr->write_idx, ahdr->read_idx) == 0u);
+    // Push 100 queued frames, hide overlay -> fades smoothly to 0 without popping new ring frames.
+    for (std::uint32_t i = 0; i < 100u; ++i) {
+      const std::uint32_t idx = (ahdr->write_idx + i) & CB_AUD_RING_MASK;
+      aring[idx * 2u] = 200000;
+      aring[idx * 2u + 1u] = 200000;
+    }
+    ahdr->write_idx += 100u;
+    ahdr->overlay_visible = 0u;
+    ctrl = cb_aud_capture_ctrl(ahdr);
+    cb_aud_mix_and_step(aring, &ctrl, &dsp, &ahdr->read_idx,
+                        host_in.data(), nullptr, nullptr, 64u,
+                        mix_out.data(), nullptr, nullptr, 1);
+    CHECK(dsp.env_q15 == 0u);
+    CHECK(cb_aud_ring_used(ahdr->write_idx, ahdr->read_idx) == 100u);
+
+    // Seek flush clears queued frames immediately once env reaches 0.
+    ahdr->overlay_visible = 1u;
+    ahdr->flush_req_gen += 1u;
+    ctrl = cb_aud_capture_ctrl(ahdr);
+    int acked = cb_aud_mix_and_step(aring, &ctrl, &dsp, &ahdr->read_idx,
+                                    host_in.data(), nullptr, nullptr, 32u,
+                                    mix_out.data(), nullptr, nullptr, 1);
+    CHECK(acked == 1);
+    CHECK(ahdr->read_idx == ahdr->write_idx);
+
+    // Mid-stream underrun requires >= CB_AUD_REARM_FRAMES (256) before unmuting.
+    for (std::uint32_t i = 0; i < 64u; ++i) {
+      const std::uint32_t idx = (ahdr->write_idx + i) & CB_AUD_RING_MASK;
+      aring[idx * 2u] = 50000;
+      aring[idx * 2u + 1u] = 50000;
+    }
+    ahdr->write_idx += 64u;
+    ahdr->stream_active = 1u;
+    ctrl = cb_aud_capture_ctrl(ahdr);
+    std::vector<std::int32_t> host128(128u * 2u, 0), mix128(128u * 2u, 0);
+    cb_aud_mix_and_step(aring, &ctrl, &dsp, &ahdr->read_idx,
+                        host128.data(), nullptr, nullptr, 128u,
+                        mix128.data(), nullptr, nullptr, 1);
+    CHECK(dsp.in_underrun == 1u);
+    CHECK(dsp.underrun_events == 1u);
+    CHECK(dsp.env_q15 == 0u);
+    for (std::uint32_t i = 0; i < 128u; ++i) {
+      const std::uint32_t idx = (ahdr->write_idx + i) & CB_AUD_RING_MASK;
+      aring[idx * 2u] = 50000;
+      aring[idx * 2u + 1u] = 50000;
+    }
+    ahdr->write_idx += 128u;
+    ctrl = cb_aud_capture_ctrl(ahdr);
+    cb_aud_mix_and_step(aring, &ctrl, &dsp, &ahdr->read_idx,
+                        host_in.data(), nullptr, nullptr, 64u,
+                        mix_out.data(), nullptr, nullptr, 1);
+    CHECK(dsp.env_q15 == 0u);  // Still < 256 queued -> holds mute cleanly
+    ahdr->write_idx += 128u;   // Total >= 256 -> re-arms smoothly
+    ctrl = cb_aud_capture_ctrl(ahdr);
+    cb_aud_mix_and_step(aring, &ctrl, &dsp, &ahdr->read_idx,
+                        host_in.data(), nullptr, nullptr, 64u,
+                        mix_out.data(), nullptr, nullptr, 1);
+    CHECK(dsp.in_underrun == 0u && dsp.env_q15 == CB_AUD_ENV_MAX);
+
+    // Heartbeat expiry mutes cleanly even with buffered audio waiting.
+    const std::uint32_t steps_hb = (CB_AUD_HB_TIMEOUT_FRAMES / 128u) + 2u;
+    for (std::uint32_t s = 0; s < steps_hb; ++s) {
+      ctrl = cb_aud_capture_ctrl(ahdr);
+      cb_aud_mix_and_step(aring, &ctrl, &dsp, &ahdr->read_idx,
+                          host128.data(), nullptr, nullptr, 128u,
+                          mix128.data(), nullptr, nullptr, 1);
+    }
+    CHECK(dsp.hb_stale_frames >= CB_AUD_HB_TIMEOUT_FRAMES);
+    CHECK(dsp.env_q15 == 0u);
+
+    // ShmAudioOutput write_stereo_float + cancel_pending_write fast exit.
+    ahdr->read_idx = ahdr->write_idx;
+    StereoFloatBuffer sf;
+    sf.sample_rate = 44100u;
+    sf.left.assign(512u, 0.5f);
+    sf.right.assign(512u, -0.5f);
+    CHECK(shm_audio.write_stereo_float(sf, 1.0f).ok());
+    CHECK(cb_aud_ring_used(ahdr->write_idx, ahdr->read_idx) == 512u);
+    shm_audio.cancel_pending_write();
+    CHECK(!shm_audio.write_stereo_float(sf, 1.0f).ok());
+    shm_audio.close();
+    shm_audio.shutdown_shm();
   }
 
   fs::remove_all(tmp);

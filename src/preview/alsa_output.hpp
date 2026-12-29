@@ -34,6 +34,8 @@ class AudioOutput {
   virtual std::vector<AudioDeviceInfo> enumerate_devices() const = 0;
   virtual Error open_preferred() = 0;
   virtual Error write_stereo_float(const StereoFloatBuffer& buf, float volume) = 0;
+  virtual void cancel_pending_write() {}
+  virtual void flush_on_seek() {}
   virtual void stop_immediate() {}
   virtual void close() = 0;
   virtual bool is_open() const = 0;

@@ -297,6 +297,7 @@ void PreviewPlayer::play_prerendered_buffer(const StereoFloatBuffer& out_buf,
         return;
       }
       if (seek_pending_.exchange(false)) {
+        output_.flush_on_seek();
         double target = std::clamp(seek_target_sec_.load(), 0.0, dur_sec);
         double sr = (dur_sec > 0.0) ? (target / dur_sec) : 0.0;
         offset = std::min(total_frames - 1,
@@ -310,6 +311,7 @@ void PreviewPlayer::play_prerendered_buffer(const StereoFloatBuffer& out_buf,
                          out_buf.right.begin() + static_cast<std::ptrdiff_t>(offset + n));
       const float gain = perceptual_gain(volume_.load());
       if (!output_.write_stereo_float(chunk, gain).ok()) {
+        if (stop_requested_.load()) output_.stop_immediate();
         playing_.store(false);
         return;
       }
@@ -360,6 +362,7 @@ void PreviewPlayer::play_signalsmith_stream(const StereoFloatBuffer& raw_at_rate
         return;
       }
       if (seek_pending_.exchange(false)) {
+        output_.flush_on_seek();
         double target = std::clamp(seek_target_sec_.load(), 0.0, dur_sec);
         in_pos = target * static_cast<double>(out_rate);
         if (in_pos >= static_cast<double>(total_frames)) in_pos = 0.0;
@@ -392,6 +395,7 @@ void PreviewPlayer::play_signalsmith_stream(const StereoFloatBuffer& raw_at_rate
                                raw_at_rate.right.begin() + static_cast<std::ptrdiff_t>(idx + n));
         const float gain = perceptual_gain(volume_.load());
         if (!output_.write_stereo_float(out_chunk, gain).ok()) {
+          if (stop_requested_.load()) output_.stop_immediate();
           playing_.store(false);
           return;
         }
@@ -420,6 +424,7 @@ void PreviewPlayer::play_signalsmith_stream(const StereoFloatBuffer& raw_at_rate
 
         const float gain = perceptual_gain(volume_.load());
         if (!output_.write_stereo_float(out_chunk, gain).ok()) {
+          if (stop_requested_.load()) output_.stop_immediate();
           playing_.store(false);
           return;
         }
@@ -453,6 +458,7 @@ void PreviewPlayer::release_loaded_audio() {
 void PreviewPlayer::stop() {
   stop_requested_.store(true);
   playing_.store(false);
+  output_.cancel_pending_write();
 }
 
 void PreviewPlayer::seek(double position_sec) {

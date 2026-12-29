@@ -43,6 +43,7 @@ add_library(cratebridge_core STATIC
   src/preview/xpj_target_reader.cpp
   src/preview/warp_engine.cpp
   src/preview/alsa_output.cpp
+  src/preview/shm_audio_output.cpp
   src/preview/preview_player.cpp
   src/mpc-files/gzip_inflate.cpp
   src/mpc-files/mpc_inspector.cpp
@@ -225,6 +226,22 @@ if(UNIX AND NOT APPLE)
   )
   if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(cratebridge_dispswap PRIVATE -Wall -Wextra -fvisibility=hidden)
+  endif()
+
+  # Pure-C, zero-dependency ALSA playback mixer shim (libcratebridge_audio.so).
+  add_library(cratebridge_audio SHARED
+    packaging/launcher/Launchers/CrateBridge/startup-addin/audio/cb_audio.c
+  )
+  target_include_directories(cratebridge_audio PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+  )
+  target_link_libraries(cratebridge_audio PRIVATE dl Threads::Threads)
+  set_target_properties(cratebridge_audio PROPERTIES
+    OUTPUT_NAME "cratebridge_audio"
+    C_VISIBILITY_PRESET hidden
+  )
+  if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(cratebridge_audio PRIVATE -Wall -Wextra -fvisibility=hidden)
   endif()
 endif()
 

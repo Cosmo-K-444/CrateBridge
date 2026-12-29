@@ -33,10 +33,11 @@ exit 0
 EOF
 chmod +x "${FAKE_BIN}/systemctl"
 
-# Dummy launcher payload (includes Phase 2 libcratebridge_dispswap.so).
+# Dummy launcher payload (includes dispswap and audio .so).
 : > "${FAKE_LAUNCHER}/cratebridge-daemon"
 : > "${FAKE_LAUNCHER}/lib/libcratebridge_vfs.so"
 : > "${FAKE_LAUNCHER}/lib/libcratebridge_dispswap.so"
+: > "${FAKE_LAUNCHER}/lib/libcratebridge_audio.so"
 printf '#!/bin/sh\necho existing-mod\n' > "${AUTORUN}"
 
 # Case 1: Existing 90-mpc-addins.conf with # base: and another # lib:.
@@ -61,13 +62,14 @@ if grep -q 'LD_PRELOAD' "${DROPIN_CONF}"; then
 fi
 grep -q 'CRATEBRIDGE_DBUS_DRIVE=1' "${DROPIN_CONF}"
 
-# 90-mpc-addins.conf must preserve existing add-ins and append both VFS and dispswap .so.
+# 90-mpc-addins.conf must preserve existing add-ins and append VFS, dispswap, and audio .so.
 grep -q '/data/mpc-addins/dummy-a/a.so' "${ADDINS_CONF}"
 grep -q '/data/mpc-addins/dummy-b/b.so' "${ADDINS_CONF}"
 grep -q '^# lib: /tmp/cratebridge-vfs-runtime/lib/libcratebridge_vfs.so$' "${ADDINS_CONF}"
 grep -q "^# lib: ${ADDIN_DST}/libcratebridge_dispswap.so$" "${ADDINS_CONF}"
+grep -q "^# lib: ${ADDIN_DST}/libcratebridge_audio.so$" "${ADDINS_CONF}"
 grep -q '^Environment="DUMMY_KEEP=1"$' "${ADDINS_CONF}"
-grep -q '^Environment="LD_PRELOAD=.*dummy-a/a.so.*dummy-b/b.so.*libcratebridge_vfs.so.*libcratebridge_dispswap.so"$' "${ADDINS_CONF}"
+grep -q '^Environment="LD_PRELOAD=.*dummy-a/a.so.*dummy-b/b.so.*libcratebridge_vfs.so.*libcratebridge_dispswap.so.*libcratebridge_audio.so"$' "${ADDINS_CONF}"
 
 # Idempotency check: running install a second time must not duplicate entries.
 SNAP1="${TMP_ROOT}/snap1.conf"
@@ -95,6 +97,10 @@ if grep -q 'libcratebridge_dispswap.so' "${ADDINS_CONF}"; then
   echo "FAIL: uninstall left libcratebridge_dispswap.so in 90-mpc-addins.conf" >&2
   exit 1
 fi
+if grep -q 'libcratebridge_audio.so' "${ADDINS_CONF}"; then
+  echo "FAIL: uninstall left libcratebridge_audio.so in 90-mpc-addins.conf" >&2
+  exit 1
+fi
 if grep -q 'cb_restore.so' "${ADDINS_CONF}"; then
   echo "FAIL: uninstall left cb_restore.so in 90-mpc-addins.conf" >&2
   exit 1
@@ -113,6 +119,7 @@ PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${
 grep -q '^# base: /data/mpc-addins/seed-one/one.so:/data/mpc-addins/seed-two/two.so$' "${ADDINS_CONF}"
 grep -q '^# lib: /tmp/cratebridge-vfs-runtime/lib/libcratebridge_vfs.so$' "${ADDINS_CONF}"
 grep -q "^# lib: ${ADDIN_DST}/libcratebridge_dispswap.so$" "${ADDINS_CONF}"
+grep -q "^# lib: ${ADDIN_DST}/libcratebridge_audio.so$" "${ADDINS_CONF}"
 # /etc seed file must remain untouched.
 grep -q '^Environment="LD_PRELOAD=/data/mpc-addins/seed-one/one.so /data/mpc-addins/seed-two/two.so"$' \
   "${ETC_SD}/acvs.service.d/90-mpc-addins.conf"
@@ -147,6 +154,7 @@ fi
 grep -q '/data/mpc-addins/boot-keep/keep.so' "${ADDINS_CONF}"
 grep -q '^# lib: /tmp/cratebridge-vfs-runtime/lib/libcratebridge_vfs.so$' "${ADDINS_CONF}"
 grep -q "^# lib: ${ADDIN_DST}/libcratebridge_dispswap.so$" "${ADDINS_CONF}"
+grep -q "^# lib: ${ADDIN_DST}/libcratebridge_audio.so$" "${ADDINS_CONF}"
 
 # Also verify dry-run output previews 90-mpc-addins.conf cleanly.
 PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" CB_ADDIN_DST="${ADDIN_DST}" \

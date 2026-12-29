@@ -41,6 +41,8 @@ jobs:
         run: |
           ctest --test-dir build --output-on-failure
           ./build/cratebridge --self-check
+          ./build/cratebridge --mode overlay --self-check --headless
+          "${NM:-nm}" -D --defined-only build/libcratebridge_audio.so | grep -q snd_pcm_writei
 
   mpc-arm64-package:
     runs-on: ubuntu-24.04-arm
@@ -84,6 +86,11 @@ jobs:
             cp build/libcratebridge_dispswap.so "${PKG}/lib/libcratebridge_dispswap.so"
             NM_TOOL="$(command -v aarch64-linux-gnu-nm || command -v nm)"
             "${NM_TOOL}" -D --defined-only "${PKG}/lib/libcratebridge_dispswap.so" | grep snd_rawmidi_read
+          fi
+          if [ -f build/libcratebridge_audio.so ]; then
+            cp build/libcratebridge_audio.so "${PKG}/lib/libcratebridge_audio.so"
+            NM_TOOL="$(command -v aarch64-linux-gnu-nm || command -v nm)"
+            "${NM_TOOL}" -D --defined-only "${PKG}/lib/libcratebridge_audio.so" | grep snd_pcm_writei
           fi
           if [ -f build/cratebridge-daemon ]; then
             cp build/cratebridge-daemon "${PKG}/cratebridge-daemon"

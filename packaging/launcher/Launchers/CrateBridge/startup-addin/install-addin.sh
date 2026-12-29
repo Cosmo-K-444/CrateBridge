@@ -21,6 +21,12 @@ DISPSWAP_SO_ACTIVE=""
 if [ -f "${DISPSWAP_SO_SRC}" ] || [ -f "${DISPSWAP_SO_DST}" ]; then
   DISPSWAP_SO_ACTIVE="${DISPSWAP_SO_DST}"
 fi
+AUDIO_SO_SRC="${SCRIPT_DIR}/lib/libcratebridge_audio.so"
+AUDIO_SO_DST="${ADDIN_DST}/libcratebridge_audio.so"
+AUDIO_SO_ACTIVE=""
+if [ -f "${AUDIO_SO_SRC}" ] || [ -f "${AUDIO_SO_DST}" ]; then
+  AUDIO_SO_ACTIVE="${AUDIO_SO_DST}"
+fi
 VFS_CACHE_DIR="/tmp/cratebridge-vfs-cache"
 DAEMON_SOCK="/tmp/cratebridge-daemon.sock"
 VFS_ROOT="/media/CrateBridge"
@@ -171,14 +177,14 @@ render_addins_conf() {
     SRC_FILE="${ETC_ADDINS_CONF_PATH}"
   fi
   if [ -n "${SRC_FILE}" ]; then
-    awk -v target="${VFS_SO_RUNTIME}" -v target2="${DISPSWAP_SO_ACTIVE}" '
+    awk -v target="${VFS_SO_RUNTIME}" -v target2="${DISPSWAP_SO_ACTIVE}" -v target3="${AUDIO_SO_ACTIVE}" '
       function trim(s) {
         sub(/^[ \t\r]+/, "", s)
         sub(/[ \t\r]+$/, "", s)
         return s
       }
       function is_managed(tok) {
-        return (tok == target || (target2 != "" && tok == target2))
+        return (tok == target || (target2 != "" && tok == target2) || (target3 != "" && tok == target3))
       }
       function add_base(tok) {
         if (tok == "" || is_managed(tok) || seen_base[tok]) return
@@ -234,6 +240,9 @@ render_addins_conf() {
         if (target2 != "") {
           lib_items[++n_lib] = target2
         }
+        if (target3 != "") {
+          lib_items[++n_lib] = target3
+        }
 
         print "[Service]"
         base_out = ""
@@ -256,12 +265,16 @@ render_addins_conf() {
     echo "[Service]"
     echo "# base:"
     echo "# lib: ${VFS_SO_RUNTIME}"
+    SEED_PRELOAD="${VFS_SO_RUNTIME}"
     if [ -n "${DISPSWAP_SO_ACTIVE}" ]; then
       echo "# lib: ${DISPSWAP_SO_ACTIVE}"
-      echo "Environment=\"LD_PRELOAD=${VFS_SO_RUNTIME}:${DISPSWAP_SO_ACTIVE}\""
-    else
-      echo "Environment=\"LD_PRELOAD=${VFS_SO_RUNTIME}\""
+      SEED_PRELOAD="${SEED_PRELOAD}:${DISPSWAP_SO_ACTIVE}"
     fi
+    if [ -n "${AUDIO_SO_ACTIVE}" ]; then
+      echo "# lib: ${AUDIO_SO_ACTIVE}"
+      SEED_PRELOAD="${SEED_PRELOAD}:${AUDIO_SO_ACTIVE}"
+    fi
+    echo "Environment=\"LD_PRELOAD=${SEED_PRELOAD}\""
   fi
 }
 
@@ -282,6 +295,7 @@ ${BEGIN_MARK}
   CB_RT="${VFS_RUNTIME_DIR}"
   CB_SO_RT="\${CB_RT}/lib/libcratebridge_vfs.so"
   CB_DS_RT="${DISPSWAP_SO_ACTIVE}"
+  CB_AUD_RT="${AUDIO_SO_ACTIVE}"
   CB_RUN="${RUN_SYSTEMD_DIR}"
   CB_ETC="${ETC_SYSTEMD_DIR}"
   CB_UNIT="${MPC_UNIT}"
@@ -308,9 +322,9 @@ CB_DROPIN_EOF
     fi
     CB_ADDINS_TMP="${CB_ADDINS}.cb.tmp.$$"
     if [ -n "${CB_ADDINS_SRC}" ]; then
-      awk -v target="${CB_SO_RT}" -v target2="${CB_DS_RT}" '
+      awk -v target="${CB_SO_RT}" -v target2="${CB_DS_RT}" -v target3="${CB_AUD_RT}" '
         function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
-        function is_managed(tok) { return (tok == target || (target2 != "" && tok == target2)) }
+        function is_managed(tok) { return (tok == target || (target2 != "" && tok == target2) || (target3 != "" && tok == target3)) }
         function add_base(tok) { if (tok == "" || is_managed(tok) || seen_base[tok]) return; seen_base[tok] = 1; base_items[++n_base] = tok }
         function add_lib(tok) { if (tok == "" || is_managed(tok) || seen_base[tok] || seen_lib[tok]) return; seen_lib[tok] = 1; lib_items[++n_lib] = tok }
         {
@@ -327,6 +341,7 @@ CB_DROPIN_EOF
           for (i = 1; i <= n_raw_libs; i++) { nl = split(raw_libs[i], lp, /[: \t]+/); for (j = 1; j <= nl; j++) add_lib(lp[j]) }
           lib_items[++n_lib] = target
           if (target2 != "") lib_items[++n_lib] = target2
+          if (target3 != "") lib_items[++n_lib] = target3
           print "[Service]"
           base_out = ""
           for (i = 1; i <= n_base; i++) base_out = (base_out == "" ? base_items[i] : base_out ":" base_items[i])
@@ -337,10 +352,20 @@ CB_DROPIN_EOF
           print "Environment=\"LD_PRELOAD=" preload "\""
         }
       ' "${CB_ADDINS_SRC}" > "${CB_ADDINS_TMP}"
-    elif [ -n "${CB_DS_RT}" ]; then
-      printf '[Service]\n# base:\n# lib: %s\n# lib: %s\nEnvironment="LD_PRELOAD=%s:%s"\n' "${CB_SO_RT}" "${CB_DS_RT}" "${CB_SO_RT}" "${CB_DS_RT}" > "${CB_ADDINS_TMP}"
     else
-      printf '[Service]\n# base:\n# lib: %s\nEnvironment="LD_PRELOAD=%s"\n' "${CB_SO_RT}" "${CB_SO_RT}" > "${CB_ADDINS_TMP}"
+      CB_SEED_PRELOAD="${CB_SO_RT}"
+      {
+        printf '[Service]\n# base:\n# lib: %s\n' "${CB_SO_RT}"
+        if [ -n "${CB_DS_RT}" ]; then
+          printf '# lib: %s\n' "${CB_DS_RT}"
+          CB_SEED_PRELOAD="${CB_SEED_PRELOAD}:${CB_DS_RT}"
+        fi
+        if [ -n "${CB_AUD_RT}" ]; then
+          printf '# lib: %s\n' "${CB_AUD_RT}"
+          CB_SEED_PRELOAD="${CB_SEED_PRELOAD}:${CB_AUD_RT}"
+        fi
+        printf 'Environment="LD_PRELOAD=%s"\n' "${CB_SEED_PRELOAD}"
+      } > "${CB_ADDINS_TMP}"
     fi
     mv -f "${CB_ADDINS_TMP}" "${CB_ADDINS}"
     if command -v systemctl >/dev/null 2>&1; then
@@ -479,6 +504,12 @@ if [ "${INSTALL_DEVICE_SCRIPT}" -eq 1 ] && [ -d "${ADDIN_PARENT}" ] && [ -w "${A
     cp -f "${DISPSWAP_SO_SRC}" "${DISPSWAP_SO_DST}"
     chmod 755 "${DISPSWAP_SO_DST}"
     echo "  DispSwp: ${DISPSWAP_SO_DST}"
+  fi
+  if [ -f "${AUDIO_SO_SRC}" ]; then
+    mkdir -p "${ADDIN_DST}"
+    cp -f "${AUDIO_SO_SRC}" "${AUDIO_SO_DST}"
+    chmod 755 "${AUDIO_SO_DST}"
+    echo "  Audio:   ${AUDIO_SO_DST}"
   fi
 fi
 
