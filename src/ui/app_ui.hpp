@@ -95,6 +95,10 @@ class AppUi {
   void set_overlay_mode(bool overlay_mode) { overlay_mode_ = overlay_mode; }
   bool has_active_or_queued_copies() const { return copy_active_ || !copy_queue_.empty(); }
   bool qlink_overlay_visible() const { return qlink_overlay_visible_; }
+  bool qlink_ui_flush_pending() const {
+    return transport_ui_dirty_ || qlink_overlay_dirty_ || waveform_seek_dirty_;
+  }
+  std::uint64_t qlink_ui_flush_count() const { return qlink_ui_flush_count_; }
   void set_qlink_overlay_visible(bool visible);
   void toggle_qlink_overlay();
 
@@ -357,9 +361,13 @@ class AppUi {
   std::uint32_t qlink_hide_due_ms_ = 0;
   std::uint32_t status_clear_due_ms_ = 0;
   bool status_is_error_ = false;
+  static constexpr std::uint32_t kQlinkUiMinIntervalMs = 50u;
   bool transport_ui_dirty_ = false;
   bool qlink_overlay_dirty_ = false;
   bool waveform_seek_dirty_ = false;
+  bool has_flushed_qlink_ui_ = false;
+  std::uint32_t last_qlink_ui_flush_ms_ = 0;
+  std::uint64_t qlink_ui_flush_count_ = 0;
   bool pending_seek_apply_ = false;
   float pending_seek_ratio_ = 0.0f;
   std::uint32_t last_seek_apply_ms_ = 0;

@@ -1,6 +1,8 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdarg>
+#include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -8,6 +10,8 @@
 #include <string>
 #include <thread>
 #ifndef _WIN32
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -55,6 +59,49 @@ std::string choose_persistent_dir(const std::string& explicit_settings_path,
   }
   return "/tmp";
 }
+
+#ifndef _WIN32
+std::int64_t mono_ms_now() {
+  struct timespec ts{};
+  if (::clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return static_cast<std::int64_t>(ts.tv_sec) * 1000 +
+         static_cast<std::int64_t>(ts.tv_nsec / 1000000L);
+}
+
+void log_tmp_stall(const char* fmt, ...) {
+  static constexpr std::size_t kMaxStallBytes = 256u * 1024u;
+  static std::size_t bytes_written = 0;
+  static bool size_checked = false;
+  static constexpr const char* kStallLogPath = "/tmp/cb-stall.log";
+  if (!size_checked) {
+    size_checked = true;
+    struct stat st{};
+    if (::stat(kStallLogPath, &st) == 0 && st.st_size > 0) {
+      bytes_written = static_cast<std::size_t>(st.st_size);
+    }
+  }
+  if (bytes_written >= kMaxStallBytes) return;
+  int fd = ::open(kStallLogPath, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NONBLOCK, 0644);
+  if (fd < 0) return;
+  char line[320];
+  int pos = std::snprintf(line, sizeof(line), "t=%lld ",
+                          static_cast<long long>(mono_ms_now()));
+  if (pos > 0 && static_cast<std::size_t>(pos) + 2u < sizeof(line)) {
+    va_list ap;
+    va_start(ap, fmt);
+    int n = std::vsnprintf(line + pos, sizeof(line) - static_cast<std::size_t>(pos) - 1u, fmt, ap);
+    va_end(ap);
+    if (n > 0) {
+      std::size_t avail = sizeof(line) - static_cast<std::size_t>(pos) - 1u;
+      pos += (static_cast<std::size_t>(n) < avail) ? n : static_cast<int>(avail);
+    }
+    line[pos++] = '\n';
+    ssize_t wr = ::write(fd, line, static_cast<std::size_t>(pos));
+    if (wr > 0) bytes_written += static_cast<std::size_t>(wr);
+  }
+  ::close(fd);
+}
+#endif
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -310,28 +357,57 @@ int main(int argc, char** argv) {
       continue;
     }
 
+#ifndef _WIN32
+    const std::int64_t loop_t0 = mono_ms_now();
+    std::int64_t drain_ms = 0, midi_ms = 0, ctrl_ms = 0;
+    std::size_t chunk_cnt = 0, ev_cnt = 0;
+#endif
     if (overlay_mode) {
       // Background keepalive thread refreshes <dir>/open while UI stays alive.
       overlay_display.note_ui_alive();
       if (overlay_display.take_exit_request()) {
         ui.request_exit();
       }
+#ifndef _WIN32
+      const std::int64_t d0 = mono_ms_now();
+#endif
+      auto chunks = overlay_display.drain_midi_packets();
+#ifndef _WIN32
+      const std::int64_t d1 = mono_ms_now();
+      drain_ms = d1 - d0;
+      chunk_cnt = chunks.size();
+#endif
       std::vector<cratebridge::MappedEvent> all_evs;
-      for (const auto& chunk : overlay_display.drain_midi_packets()) {
+      for (const auto& chunk : chunks) {
         auto evs = rawmidi.feed_bytes_from(chunk.port_id, chunk.bytes.data(), chunk.bytes.size());
         all_evs.insert(all_evs.end(), evs.begin(), evs.end());
       }
       cratebridge::RawMidiInput::coalesce_qlink_events(all_evs);
+#ifndef _WIN32
+      const std::int64_t c0 = mono_ms_now();
+      midi_ms = c0 - d1;
+      ev_cnt = all_evs.size();
+#endif
       for (const auto& ev : all_evs) {
         ui.handle_control_event(ev);
       }
+#ifndef _WIN32
+      ctrl_ms = mono_ms_now() - c0;
+#endif
       overlay_display.note_ui_alive();
     } else {
       for (const auto& ev : rawmidi.poll_events()) {
         ui.handle_control_event(ev);
       }
     }
+#ifndef _WIN32
+    const std::int64_t t0 = mono_ms_now();
+#endif
     ui.tick(elapsed_ms);
+#ifndef _WIN32
+    const std::int64_t t1 = mono_ms_now();
+    const std::int64_t tick_ms = t1 - t0;
+#endif
 
     if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_hb).count() >= 2000) {
       write_heartbeat(kHeartbeatPath);
@@ -339,6 +415,18 @@ int main(int argc, char** argv) {
     }
 
     std::this_thread::sleep_for(std::chrono::milliseconds(16));
+#ifndef _WIN32
+    const std::int64_t sleep_ms = mono_ms_now() - t1;
+    const std::int64_t work_ms = t1 - loop_t0;
+    if (work_ms > 25 || drain_ms > 25 || midi_ms > 25 || ctrl_ms > 25 ||
+        tick_ms > 25 || sleep_ms > 41) {
+      log_tmp_stall("stall work=%lld drain=%lld midi=%lld ctrl=%lld tick=%lld sleep=%lld chunks=%zu evs=%zu",
+                    static_cast<long long>(work_ms), static_cast<long long>(drain_ms),
+                    static_cast<long long>(midi_ms), static_cast<long long>(ctrl_ms),
+                    static_cast<long long>(tick_ms), static_cast<long long>(sleep_ms),
+                    chunk_cnt, ev_cnt);
+    }
+#endif
   }
 
   ui.shutdown();

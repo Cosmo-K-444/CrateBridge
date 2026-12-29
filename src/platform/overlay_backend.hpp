@@ -47,7 +47,8 @@ class OverlayBackend final : public DisplayBackend {
   void note_ui_alive();
 
   void flush_rect(int x1, int y1, int x2, int y2,
-                  const std::uint32_t* src_xrgb, int src_stride_px) override;
+                  const std::uint32_t* src_xrgb, int src_stride_px,
+                  bool commit_frame = true) override;
   bool capture_logical_rgb(std::vector<std::uint8_t>& out_rgb,
                            std::uint32_t& out_w,
                            std::uint32_t& out_h) const override;

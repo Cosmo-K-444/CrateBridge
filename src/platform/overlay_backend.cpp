@@ -264,24 +264,27 @@ void OverlayBackend::wake_shim() {
 
 void OverlayBackend::flush_rect(int x1, int y1, int x2, int y2,
                                 const std::uint32_t* src_xrgb,
-                                int src_stride_px) {
+                                int src_stride_px,
+                                bool commit_frame) {
   std::lock_guard<std::mutex> lock(fb_mutex_);
   if (!active_ || !hdr_ || !pixels_ || !src_xrgb) return;
   int lx_min = std::max(0, x1);
   int ly_min = std::max(0, y1);
   int lx_max = std::min(static_cast<int>(hdr_->width) - 1, x2);
   int ly_max = std::min(static_cast<int>(hdr_->height) - 1, y2);
-  if (lx_min > lx_max || ly_min > ly_max) return;
-
-  const std::size_t copy_px = static_cast<std::size_t>(lx_max - lx_min + 1);
-  for (int ly = ly_min; ly <= ly_max; ++ly) {
-    const std::uint32_t* src = src_xrgb + (ly - y1) * src_stride_px + (lx_min - x1);
-    std::uint32_t* dst = pixels_ + static_cast<std::size_t>(ly) * hdr_->stride_px + lx_min;
-    std::memcpy(dst, src, copy_px * sizeof(std::uint32_t));
+  if (lx_min <= lx_max && ly_min <= ly_max) {
+    const std::size_t copy_px = static_cast<std::size_t>(lx_max - lx_min + 1);
+    for (int ly = ly_min; ly <= ly_max; ++ly) {
+      const std::uint32_t* src = src_xrgb + (ly - y1) * src_stride_px + (lx_min - x1);
+      std::uint32_t* dst = pixels_ + static_cast<std::size_t>(ly) * hdr_->stride_px + lx_min;
+      std::memcpy(dst, src, copy_px * sizeof(std::uint32_t));
+    }
+    cb_ds_mark_dirty(hdr_, lx_min, ly_min, lx_max, ly_max);
   }
-  cb_ds_mark_dirty(hdr_, lx_min, ly_min, lx_max, ly_max);
-  cb_ds_atomic_inc_u32(&hdr_->frame_seq);
-  wake_shim();
+  if (commit_frame) {
+    cb_ds_atomic_inc_u32(&hdr_->frame_seq);
+    wake_shim();
+  }
 }
 
 bool OverlayBackend::capture_logical_rgb(std::vector<std::uint8_t>& out_rgb,

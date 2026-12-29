@@ -401,7 +401,8 @@ void drm_flush_cb(lv_display_t* disp, const lv_area_t* area, std::uint8_t* px_ma
   if (backend && backend->is_real_hardware_backend() && area && px_map) {
     int stride = area->x2 - area->x1 + 1;
     backend->flush_rect(area->x1, area->y1, area->x2, area->y2,
-                        reinterpret_cast<const std::uint32_t*>(px_map), stride);
+                        reinterpret_cast<const std::uint32_t*>(px_map), stride,
+                        lv_display_flush_is_last(disp));
   }
   lv_display_flush_ready(disp);
 }
@@ -915,6 +916,9 @@ bool AppUi::initialize(std::uint32_t width, std::uint32_t height) {
   last_ui_playing_ = -1;
   last_ui_loop_ = -1;
   qlink_pitch_accum_ = 0;
+  has_flushed_qlink_ui_ = false;
+  last_qlink_ui_flush_ms_ = 0;
+  qlink_ui_flush_count_ = 0;
   last_ql_seek_pct_ = -999;
   last_ql_bpm_ = -999;
   last_ql_pitch_ = -999;
@@ -4991,21 +4995,32 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
     }
   }
 
-  // Flush coalesced/dirty Q-Link and transport UI updates at most once per tick.
+  // Flush coalesced/dirty Q-Link and transport UI updates at most once per 50 ms
+  // (20 Hz) during bursts, flushing immediately on first change and final settle.
   bool updated_qlink_this_tick = false;
-  if (transport_ui_dirty_) {
-    transport_ui_dirty_ = false;
-    update_transport_labels();
-    updated_qlink_this_tick = true;
-  } else if (qlink_overlay_dirty_) {
-    qlink_overlay_dirty_ = false;
-    update_qlink_overlay();
-    updated_qlink_this_tick = true;
-  }
-  if (waveform_seek_dirty_) {
-    waveform_seek_dirty_ = false;
-    if (!loaded_waveform_node_id_.empty()) {
-      invalidate_waveform_strip_only(loaded_waveform_node_id_);
+  const bool any_qlink_dirty =
+      transport_ui_dirty_ || qlink_overlay_dirty_ || waveform_seek_dirty_;
+  if (any_qlink_dirty &&
+      (!has_flushed_qlink_ui_ ||
+       (ui_clock_ms_ - last_qlink_ui_flush_ms_) >= kQlinkUiMinIntervalMs)) {
+    has_flushed_qlink_ui_ = true;
+    last_qlink_ui_flush_ms_ = ui_clock_ms_;
+    ++qlink_ui_flush_count_;
+    if (transport_ui_dirty_) {
+      transport_ui_dirty_ = false;
+      qlink_overlay_dirty_ = false;
+      update_transport_labels();
+      updated_qlink_this_tick = true;
+    } else if (qlink_overlay_dirty_) {
+      qlink_overlay_dirty_ = false;
+      update_qlink_overlay();
+      updated_qlink_this_tick = true;
+    }
+    if (waveform_seek_dirty_) {
+      waveform_seek_dirty_ = false;
+      if (!loaded_waveform_node_id_.empty()) {
+        invalidate_waveform_strip_only(loaded_waveform_node_id_);
+      }
     }
   }
   // Throttle live audio seek() during Q-Link sweeps (~50 ms) with final-position snap.
@@ -5050,7 +5065,12 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
       invalidate_waveform_for_node(loaded_waveform_node_id_);
     }
   }
-  if (!updated_qlink_this_tick && qlink_overlay_visible_ && svc_.player && svc_.player->is_playing()) {
+  if (!updated_qlink_this_tick && !transport_ui_dirty_ && !qlink_overlay_dirty_ &&
+      qlink_overlay_visible_ && svc_.player && svc_.player->is_playing() &&
+      (!has_flushed_qlink_ui_ ||
+       (ui_clock_ms_ - last_qlink_ui_flush_ms_) >= kQlinkUiMinIntervalMs)) {
+    has_flushed_qlink_ui_ = true;
+    last_qlink_ui_flush_ms_ = ui_clock_ms_;
     update_qlink_overlay();
   }
 

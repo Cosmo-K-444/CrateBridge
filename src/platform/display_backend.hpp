@@ -72,8 +72,10 @@ class DisplayBackend {
   virtual void shutdown() = 0;
 
   // Copies LVGL XRGB8888 rectangle [x1..x2, y1..y2] (inclusive).
+  // When commit_frame is true (final area/band of a frame), publishes frame completion.
   virtual void flush_rect(int x1, int y1, int x2, int y2,
-                          const std::uint32_t* src_xrgb, int src_stride_px) = 0;
+                          const std::uint32_t* src_xrgb, int src_stride_px,
+                          bool commit_frame = true) = 0;
 
   // Thread-safe capture of the upright logical framebuffer as packed RGB888.
   virtual bool capture_logical_rgb(std::vector<std::uint8_t>& out_rgb,

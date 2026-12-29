@@ -590,7 +590,9 @@ Error DrmEvdevBackend::initialize() {
 
 void DrmEvdevBackend::flush_rect(int x1, int y1, int x2, int y2,
                                  const std::uint32_t* src_xrgb,
-                                 int src_stride_px) {
+                                 int src_stride_px,
+                                 bool commit_frame) {
+  (void)commit_frame;
   std::lock_guard<std::mutex> lock(fb_mutex_);
   if (!active_ || !map_ptr_ || !src_xrgb) return;
   std::uint32_t bpp = bytes_per_pixel(mode_.format);

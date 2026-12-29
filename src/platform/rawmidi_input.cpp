@@ -277,14 +277,11 @@ std::string RawMidiInput::last_read_error() const {
 }
 
 void RawMidiInput::push_unmapped(const std::string& entry) {
-  {
-    std::lock_guard<std::mutex> lock(state_mutex_);
-    unmapped_ring_.push_back(entry);
-    if (unmapped_ring_.size() > 64) {
-      unmapped_ring_.erase(unmapped_ring_.begin());
-    }
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  unmapped_ring_.push_back(entry);
+  if (unmapped_ring_.size() > 64) {
+    unmapped_ring_.erase(unmapped_ring_.begin());
   }
-  Logger::instance().log(LogLevel::Debug, "rawmidi", "unmapped MIDI " + entry);
 }
 
 std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
@@ -382,16 +379,14 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
       int qidx = static_cast<int>(d1 - 16u);
       const bool is_private = (ps.device_id == "hw:1,0,1") ||
                               (ps.name.find("Private") != std::string::npos);
-      const std::int64_t now_ms = steady_now_ms();
-      if (now_ms - ps.last_cc_log_ms[qidx] >= 100) {
-        ps.last_cc_log_ms[qidx] = now_ms;
-        std::ostringstream ss;
-        ss << "[" << ps.device_id << "] CC" << static_cast<int>(d1)
-           << " d2=" << static_cast<int>(d2) << " (0x" << hex_byte(d2) << ")";
-        std::string msg = ss.str();
-        push_unmapped(msg);
-        if (midi_file_log_enabled()) {
-          Logger::instance().log(LogLevel::Debug, "rawmidi", msg);
+      if (midi_file_log_enabled()) {
+        const std::int64_t now_ms = steady_now_ms();
+        if (now_ms - ps.last_cc_log_ms[qidx] >= 100) {
+          ps.last_cc_log_ms[qidx] = now_ms;
+          std::ostringstream ss;
+          ss << "[" << ps.device_id << "] CC" << static_cast<int>(d1)
+             << " d2=" << static_cast<int>(d2) << " (0x" << hex_byte(d2) << ")";
+          Logger::instance().log(LogLevel::Debug, "rawmidi", ss.str());
         }
       }
       HardwareControlId cid = static_cast<HardwareControlId>(
@@ -426,16 +421,19 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
           std::ostringstream ss;
           ss << "[" << ps.device_id << "] priv CC" << static_cast<int>(d1)
              << " d2=" << static_cast<int>(d2) << " (0x" << hex_byte(d2) << ")";
+          std::string msg = ss.str();
+          push_unmapped(msg);
           if (midi_file_log_enabled()) {
-            Logger::instance().log(LogLevel::Debug, "rawmidi", ss.str());
+            Logger::instance().log(LogLevel::Debug, "rawmidi", msg);
           }
         }
+      } else {
+        std::ostringstream ss;
+        ss << "[" << ps.device_id << "] status=0x" << hex_byte(ps.running_status)
+           << " d1=" << static_cast<int>(d1);
+        if (needed == 2u) ss << " d2=" << static_cast<int>(d2);
+        push_unmapped(ss.str());
       }
-      std::ostringstream ss;
-      ss << "[" << ps.device_id << "] status=0x" << hex_byte(ps.running_status)
-         << " d1=" << static_cast<int>(d1);
-      if (needed == 2u) ss << " d2=" << static_cast<int>(d2);
-      push_unmapped(ss.str());
     }
   }
   return events;

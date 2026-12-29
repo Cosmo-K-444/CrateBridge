@@ -45,7 +45,8 @@ class DrmEvdevBackend final : public DisplayBackend {
 
   // Copies LVGL XRGB8888 rectangle [x1..x2, y1..y2] (inclusive) into DRM dumb FB.
   void flush_rect(int x1, int y1, int x2, int y2,
-                  const std::uint32_t* src_xrgb, int src_stride_px) override;
+                  const std::uint32_t* src_xrgb, int src_stride_px,
+                  bool commit_frame = true) override;
 
   // Thread-safe capture of the upright logical framebuffer as packed RGB888.
   // Returns false when no active mapped DRM dumb buffer is present.

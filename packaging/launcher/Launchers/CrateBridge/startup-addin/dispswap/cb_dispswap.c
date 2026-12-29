@@ -286,6 +286,17 @@ static void ds_debug_log_event(const char *fmt, ...) {
   pthread_mutex_unlock(&g_log_mu);
 }
 
+static int64_t ds_mono_ms(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+static int ds_stall_log_allowed(void) {
+  return (strncmp(g_debug_log_path, "/tmp/", 5) == 0 ||
+          strncmp(g_debug_log_path, "/run/", 5) == 0);
+}
+
 static long file_mtime_diff_s(const char *path) {
   struct stat st;
   if (stat(path, &st) != 0) return -999999L;
@@ -710,7 +721,7 @@ static void destroy_swap_buffer_locked(void) {
   g_swap_size = 0u;
 }
 
-static int commit_plane_fb_locked(uint32_t fb_id, const char *phase) {
+static int commit_plane_fb_locked(uint32_t fb_id, const char *phase, int allow_block) {
   if (g_drm_fd < 0 || g_plane_id == 0u || g_fb_prop_id == 0u || fb_id == 0u) return -EINVAL;
   IoctlFn ri = get_real_ioctl();
   if (!ri) return -ENOSYS;
@@ -727,9 +738,13 @@ static int commit_plane_fb_locked(uint32_t fb_id, const char *phase) {
   req.props_ptr = (uint64_t)(uintptr_t)&prop;
   req.prop_values_ptr = (uint64_t)(uintptr_t)&val;
   if (ri(g_drm_fd, DRM_IOCTL_MODE_ATOMIC, &req) != 0) {
+    int e = errno;
+    if (!allow_block) {
+      return -e;
+    }
     req.flags = 0u;
     if (ri(g_drm_fd, DRM_IOCTL_MODE_ATOMIC, &req) != 0) {
-      int e = errno;
+      e = errno;
       ds_debug_log_event("commit_err phase=%s plane=%u fb=%u errno=%d",
                          phase ? phase : "?", g_plane_id, fb_id, e);
       return -e;
@@ -838,7 +853,7 @@ static void deactivate_overlay_locked(void) {
   mark_all_midi_release_qlinks();
 #if CB_DS_HAVE_DRM_UAPI
   if (was_active && g_orig_fb_id != 0u) {
-    (void)commit_plane_fb_locked(g_orig_fb_id, "restore");
+    (void)commit_plane_fb_locked(g_orig_fb_id, "restore", 1);
   }
   destroy_swap_buffer_locked();
 #else
@@ -852,7 +867,9 @@ static void *worker_main(void *arg) {
   g_in_hook = 1;
   while (__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
     int want = overlay_should_be_active();
+    int64_t t0 = ds_mono_ms();
     pthread_mutex_lock(&g_state_mu);
+    int64_t t_mu = ds_mono_ms() - t0;
     if (!want) {
       if (g_overlay_active) {
         deactivate_overlay_locked();
@@ -878,7 +895,10 @@ static void *worker_main(void *arg) {
     uint32_t phys_w = g_phys_w;
     uint32_t phys_h = g_phys_h;
     uint32_t rot = g_rotation;
+    int64_t t_sync0 = ds_mono_ms();
     int dirty = sync_dirty_cells_locked();
+    int64_t t_sync = ds_mono_ms() - t_sync0;
+    int64_t t_commit = 0;
 #if CB_DS_HAVE_DRM_UAPI
     if (just_activated || dirty) {
       g_overlay_active = 1;
@@ -886,7 +906,11 @@ static void *worker_main(void *arg) {
         ds_debug_log_event("activate plane=%u swap_fb=%u orig_fb=%u phys=%ux%u rot=%u",
                            g_plane_id, g_swap_fb_id, g_orig_fb_id, phys_w, phys_h, rot);
       }
-      (void)commit_plane_fb_locked(g_swap_fb_id, just_activated ? "activate" : "update");
+      int64_t t_c0 = ds_mono_ms();
+      (void)commit_plane_fb_locked(g_swap_fb_id,
+                                   just_activated ? "activate" : "update",
+                                   just_activated ? 1 : 0);
+      t_commit = ds_mono_ms() - t_c0;
     }
 #else
     (void)dirty;
@@ -896,6 +920,7 @@ static void *worker_main(void *arg) {
     uint32_t *futex_ptr = g_shm_ptr ? &((CbDsHeader *)g_shm_ptr)->frame_seq : NULL;
     pthread_mutex_unlock(&g_state_mu);
 
+    int64_t t_touch = 0;
     if (just_activated) {
       open_grab_touch();
     }
@@ -905,7 +930,9 @@ static void *worker_main(void *arg) {
       pfd.events = POLLIN;
       pfd.revents = 0;
       if (poll(&pfd, 1, 16) > 0 && (pfd.revents & POLLIN)) {
+        int64_t t_t0 = ds_mono_ms();
         pump_touch_events(phys_w, phys_h, rot);
+        t_touch = ds_mono_ms() - t_t0;
       }
     } else if (futex_ptr) {
       struct timespec ft = {0, 25000000L}; /* 25 ms FUTEX_WAIT */
@@ -913,6 +940,12 @@ static void *worker_main(void *arg) {
     } else {
       struct timespec ts = {0, 16000000L};
       nanosleep(&ts, NULL);
+    }
+    if (ds_stall_log_allowed() &&
+        (t_mu > 25 || t_sync > 25 || t_commit > 25 || t_touch > 25)) {
+      ds_debug_log_event("stall_ms mu=%lld sync=%lld commit=%lld touch=%lld dirty=%d",
+                         (long long)t_mu, (long long)t_sync,
+                         (long long)t_commit, (long long)t_touch, dirty);
     }
   }
 

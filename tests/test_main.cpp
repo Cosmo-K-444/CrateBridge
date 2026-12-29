@@ -466,6 +466,31 @@ void test_vault_controls_ui_web_and_kit_builder() {
   float seek_before = ui.seek_ratio();
   ui.handle_control_event(MappedEvent{ControlAction::AdjustSeekOffset, 10, false});
   CHECK(std::fabs((ui.seek_ratio() - seek_before) - (10.0f / 127.0f)) < 0.002f);
+  // Rapid sub-50ms Q-Link bursts coalesce/throttle UI flushes while converging on final state.
+  state.settings.warp.bpm_warp_enabled = true;
+  state.settings.warp.target_bpm = 120.0;
+  ui.tick(16);   // flush initial Seek immediately if not yet flushed
+  ui.tick(50);   // advance past kQlinkUiMinIntervalMs idle cooldown
+  const std::uint64_t flush_base = ui.qlink_ui_flush_count();
+  ui.handle_control_event(MappedEvent{ControlAction::AdjustTargetBpm, 2, false});
+  ui.tick(16);   // >= 50 ms since last flush -> flushes immediately
+  CHECK(ui.qlink_ui_flush_count() == flush_base + 1u);
+  CHECK(!ui.qlink_ui_flush_pending());
+  ui.handle_control_event(MappedEvent{ControlAction::AdjustTargetBpm, 3, false});
+  ui.handle_control_event(MappedEvent{ControlAction::AdjustPitchSemi, 4, false});
+  ui.handle_control_event(MappedEvent{ControlAction::AdjustSeekOffset, 5, false});
+  ui.tick(16);   // inside 50 ms cooldown -> deferred
+  CHECK(ui.qlink_ui_flush_count() == flush_base + 1u);
+  CHECK(ui.qlink_ui_flush_pending());
+  ui.tick(16);   // still < 50 ms (32 ms)
+  CHECK(ui.qlink_ui_flush_count() == flush_base + 1u);
+  ui.tick(20);   // 52 ms elapsed -> flushes settled state once
+  CHECK(ui.qlink_ui_flush_count() == flush_base + 2u);
+  CHECK(!ui.qlink_ui_flush_pending());
+  CHECK(std::fabs(state.settings.warp.target_bpm - 125.0) < 0.001);
+  CHECK(ui.pitch_override_semitones() == 1);
+  CHECK(std::fabs((ui.seek_ratio() - seek_before) - (15.0f / 127.0f)) < 0.002f);
+  state.settings.warp.bpm_warp_enabled = false;
   ui.set_qlink_overlay_visible(false);
   // Transient status auto-clears after ~3s; error persists until cleared by next success.
   ui.show_transient_status("Screenshot saved: test.png", 3000);
@@ -566,6 +591,28 @@ void test_vault_controls_ui_web_and_kit_builder() {
   CHECK(midi.feed_bytes(unmapped_msg, sizeof(unmapped_msg)).empty());
   CHECK(!midi.recent_unmapped(4).empty());
   CHECK(midi.recent_unmapped(4).back().find("d1=99") != std::string::npos);
+  // Logging isolation: with CRATEBRIDGE_MIDI_LOG unset, mapped CC 16-19, unmapped msgs,
+  // and unmapped Private CCs never emit Logger::log() entries (pure in-memory ring only).
+  {
+    RawMidiInput isolated;
+    Logger::instance().log(LogLevel::Debug, "test", "rawmidi_isolation_sentinel");
+    const std::uint8_t q1_cc[] = {0xB0, 16, 1};
+    auto qevs = isolated.feed_bytes_from("hw:1,0,1", q1_cc, sizeof(q1_cc));
+    CHECK(qevs.size() == 1u && qevs[0].action == ControlAction::AdjustSeekOffset && qevs[0].value == 1);
+    const std::uint8_t priv_unmapped[] = {0xB0, 70, 5};
+    CHECK(isolated.feed_bytes_from("hw:1,0,1", priv_unmapped, sizeof(priv_unmapped)).empty());
+    CHECK(isolated.feed_bytes(unmapped_msg, sizeof(unmapped_msg)).empty());
+    auto ring = isolated.recent_unmapped(8);
+    bool saw_priv_cc70 = false, saw_d1_99 = false, saw_mapped_cc16 = false;
+    for (const auto& s : ring) {
+      if (s.find("priv CC70") != std::string::npos) saw_priv_cc70 = true;
+      if (s.find("d1=99") != std::string::npos) saw_d1_99 = true;
+      if (s.find("CC16") != std::string::npos) saw_mapped_cc16 = true;
+    }
+    CHECK(saw_priv_cc70 && saw_d1_99 && !saw_mapped_cc16);
+    auto logs_after = Logger::instance().recent_lines(8);
+    CHECK(!logs_after.empty() && logs_after.back().find("rawmidi_isolation_sentinel") != std::string::npos);
+  }
   const std::uint8_t sysex_msg[] = {0xF0, 0x47, 0x7F, 0x2A, 0xF7};
   CHECK(midi.feed_bytes_from("hw:1,0,1", sysex_msg, sizeof(sysex_msg)).empty());
   CHECK(midi.recent_unmapped(1).back().find("[hw:1,0,1] sysex=F0 47 7F 2A F7") != std::string::npos);
@@ -1094,6 +1141,16 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(ov.header()->cell_seq[2] == 1u);  // (0,1) hit (y=16..19)
     CHECK(ov.header()->cell_seq[1] == 0u);  // (1,0) untouched
     CHECK(ov.header()->cell_seq[7] == 0u);  // (1,3) untouched
+
+    // Batched non-final bands mark dirty cells without bumping frame_seq until commit_frame=true.
+    ov.flush_rect(64, 0, 79, 11, patch.data(), 16, false);
+    ov.flush_rect(64, 16, 79, 27, patch.data(), 16, false);
+    CHECK(ov.header()->frame_seq == 1u);
+    CHECK(ov.header()->cell_seq[1] == 1u);  // (1,0) updated
+    CHECK(ov.header()->cell_seq[3] == 1u);  // (1,1) updated
+    ov.flush_rect(64, 16, 79, 27, patch.data(), 16, true);
+    CHECK(ov.header()->frame_seq == 2u);
+    CHECK(ov.header()->cell_seq[3] == 2u);
 
     std::vector<std::uint8_t> rgb;
     std::uint32_t cw = 0u, ch = 0u;
