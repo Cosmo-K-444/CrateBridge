@@ -354,8 +354,9 @@ void PreviewPlayer::play_signalsmith_stream(const StereoFloatBuffer& raw_at_rate
     if (in_pos >= static_cast<double>(total_frames)) in_pos = 0.0;
     stretch.reset();
     double last_semi = 9999.0;
+    bool was_bypass = true;
 
-    while (static_cast<std::size_t>(in_pos) < total_frames) {
+    while (static_cast<std::size_t>(std::floor(in_pos)) < total_frames) {
       if (stop_requested_.load()) {
         output_.stop_immediate();
         playing_.store(false);
@@ -367,6 +368,8 @@ void PreviewPlayer::play_signalsmith_stream(const StereoFloatBuffer& raw_at_rate
         in_pos = target * static_cast<double>(out_rate);
         if (in_pos >= static_cast<double>(total_frames)) in_pos = 0.0;
         stretch.reset();
+        last_semi = 9999.0;
+        was_bypass = true;
         position_sec_.store(target);
       }
 
@@ -387,7 +390,7 @@ void PreviewPlayer::play_signalsmith_stream(const StereoFloatBuffer& raw_at_rate
                           (std::abs(ratio - 1.0) < 0.001 && std::abs(semi) < 0.001);
 
       if (bypass) {
-        std::size_t idx = static_cast<std::size_t>(in_pos);
+        std::size_t idx = static_cast<std::size_t>(std::floor(in_pos));
         std::size_t n = std::min<std::size_t>(kOutChunk, total_frames - idx);
         out_chunk.left.assign(raw_at_rate.left.begin() + static_cast<std::ptrdiff_t>(idx),
                               raw_at_rate.left.begin() + static_cast<std::ptrdiff_t>(idx + n));
@@ -399,15 +402,21 @@ void PreviewPlayer::play_signalsmith_stream(const StereoFloatBuffer& raw_at_rate
           playing_.store(false);
           return;
         }
-        in_pos += static_cast<double>(n);
+        in_pos = static_cast<double>(idx + n);
       } else {
+        if (was_bypass) {
+          stretch.reset();
+          last_semi = 9999.0;
+        }
         if (std::abs(semi - last_semi) > 0.001) {
           stretch.setTransposeSemitones(static_cast<float>(semi));
           last_semi = semi;
         }
-        // Real-time variable input-per-output block ratio (zero pause on BPM changes).
-        int in_frames = std::max(1, static_cast<int>(std::llround(static_cast<double>(kOutChunk) / ratio)));
-        std::size_t idx = static_cast<std::size_t>(in_pos);
+        // Fractional phase accumulator prevents cumulative tempo drift on non-integer ratios.
+        const double next_in_pos = in_pos + static_cast<double>(kOutChunk) / ratio;
+        const std::size_t idx = static_cast<std::size_t>(std::floor(in_pos));
+        const std::size_t next_idx = static_cast<std::size_t>(std::floor(next_in_pos));
+        const int in_frames = std::max(1, static_cast<int>(next_idx - idx));
         in_l.assign(static_cast<std::size_t>(in_frames), 0.0f);
         in_r.assign(static_cast<std::size_t>(in_frames), 0.0f);
         std::size_t avail = (idx < total_frames) ? (total_frames - idx) : 0;
@@ -428,8 +437,9 @@ void PreviewPlayer::play_signalsmith_stream(const StereoFloatBuffer& raw_at_rate
           playing_.store(false);
           return;
         }
-        in_pos += static_cast<double>(in_frames);
+        in_pos = next_in_pos;
       }
+      was_bypass = bypass;
 
       position_sec_.store(std::min(dur_sec, in_pos / static_cast<double>(out_rate)));
     }

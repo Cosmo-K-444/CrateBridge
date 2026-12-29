@@ -124,11 +124,13 @@ class AppUi {
   void enqueue_web_connect_profile(const std::string& profile_id);
   void enqueue_web_disconnect_profile();
   void enqueue_web_disconnect_profile_id(const std::string& profile_id);
+  void enqueue_web_tags_changed();
 
   // Triggered by sidebar tabs, mount rows, or tests.
   void select_source(SourceKind kind);
   void select_mount_profile(const std::string& profile_id);
   void select_favorites_view();
+  void select_tags_view();
   void open_local_drive(const std::string& mount_path, const std::string& label);
   void toggle_favorite_for_entry(int entry_index);
   bool is_entry_favorited(const Node& n) const;
@@ -226,6 +228,38 @@ class AppUi {
   void update_favorites_sidebar_visibility();
   void rebuild_favorites_entries();
   void open_favorite_entry(int idx);
+  void rebuild_tags_entries();
+  void open_tag_folder(const std::string& tag_key, const std::string& tag_name);
+  void open_tagged_sample_entry(int idx, bool autoplay);
+  void apply_browse_search_filter();
+  void set_search_query(const std::string& q);
+  void show_tag_picker_for_entry(int entry_index);
+  void hide_tag_picker_modal();
+  void rebuild_tag_picker_modal_contents();
+  void show_tag_name_modal(bool is_rename,
+                           const std::string& old_key = {},
+                           const std::string& initial_text = {},
+                           bool assign_to_picker_target = false);
+  void hide_tag_name_modal();
+  void apply_tag_name_modal();
+  void show_tag_delete_confirm_modal(const std::string& tag_key, const std::string& tag_name);
+  void hide_tag_delete_confirm_modal();
+  void confirm_delete_tag();
+  void persist_tags_and_schedule_sync(const std::string& affected_source_key = {});
+  void schedule_local_sidecar_sync(const std::string& mount_path,
+                                   const std::string& source_key,
+                                   bool write_local_only = false);
+  void schedule_smb_sidecar_sync(const std::string& profile_id,
+                                 const std::shared_ptr<RemoteSource>& src,
+                                 const std::string& source_key);
+  std::string current_tag_source_key() const;
+  std::string register_current_tag_source();
+  void sample_source_and_rel_for_entry(int entry_index,
+                                       std::string& out_source_key,
+                                       std::string& out_rel_path,
+                                       bool* out_is_local = nullptr,
+                                       std::string* out_profile_id = nullptr,
+                                       std::string* out_local_root = nullptr) const;
   void rebuild_copy_dest_modal_contents();
   void refresh_copy_dest_folders();
   void commit_copy_here();
@@ -266,8 +300,8 @@ class AppUi {
   bool hide_requested_ = false;
 
   // Navigation / browse state (simultaneous multi-mount: local + N SMB mounts).
-  std::unique_ptr<RemoteSource> local_source_;
-  std::map<std::string, std::unique_ptr<RemoteSource>> mounted_sources_;
+  std::shared_ptr<RemoteSource> local_source_;
+  std::map<std::string, std::shared_ptr<RemoteSource>> mounted_sources_;
   std::string active_profile_id_;
   SourceKind active_kind_ = SourceKind::Local;
   std::string current_dir_id_;
@@ -278,10 +312,29 @@ class AppUi {
   int pending_restore_sel_ = -1;
   int pending_restore_scroll_y_ = 0;
   bool viewing_favorites_ = false;
+  bool viewing_tags_ = false;
+  std::string tags_active_tag_key_;
+  std::string tags_active_tag_name_;
+  std::vector<TagSummary> visible_tag_folders_;
+  std::vector<TaggedSampleRef> tag_sample_refs_;
+  std::vector<Node> unfiltered_entries_;
+  std::vector<int> filtered_to_unfiltered_;
+  std::string search_query_;
+  std::string tag_picker_source_key_;
+  std::string tag_picker_rel_path_;
+  std::string tag_picker_name_;
+  bool tag_picker_is_dir_ = false;
+  std::uint64_t tag_picker_size_ = 0;
+  std::int64_t tag_picker_mtime_ = 0;
+  bool tag_name_modal_is_rename_ = false;
+  bool tag_name_modal_assign_to_picker_ = false;
+  std::string tag_name_modal_old_key_;
+  std::string tag_delete_pending_key_;
   std::string pending_fav_jump_node_id_;
   bool pending_fav_autoplay_ = false;
   std::string pending_fav_dir_override_;
   bool has_pending_fav_dir_ = false;
+  bool syncing_key_sw_ = false;
   bool copy_step_folders_ = false;
   bool copy_dest_is_local_ = true;
   bool copy_dest_read_only_ = false;
@@ -381,6 +434,7 @@ class AppUi {
   int last_ui_vol_pct_ = -999;
   int last_ui_playing_ = -1;
   int last_ui_loop_ = -1;
+  int last_ui_key_warp_ = -1;
   int last_ql_seek_pct_ = -999;
   int last_ql_bpm_ = -999;
   int last_ql_pitch_ = -999;
@@ -418,7 +472,11 @@ class AppUi {
     void* btn = nullptr;
     void* icon = nullptr;
     void* name = nullptr;
+    void* tags_lbl = nullptr;
     void* meta = nullptr;
+    void* tag_btn = nullptr;
+    void* tag_ren_btn = nullptr;
+    void* tag_del_btn = nullptr;
     void* star_btn = nullptr;
     void* wave_strip = nullptr;
     int bound_index = -1;
@@ -438,15 +496,17 @@ class AppUi {
   void* side_drives_box_ = nullptr;
   void* side_mounts_box_ = nullptr;
   void* side_btn_favorites_ = nullptr;
+  void* side_btn_tags_ = nullptr;
   void* side_btn_mounts_ = nullptr;
   void* side_btn_web_ = nullptr;
   void* side_btn_diag_ = nullptr;
 
-  void* breadcrumb_label_ = nullptr;
   void* browse_breadcrumb_bar_ = nullptr;
   void* browse_view_btn_label_ = nullptr;
   void* back_btn_ = nullptr;
-  void* vault_web_label_ = nullptr;
+  void* tags_new_btn_ = nullptr;
+  void* search_ta_ = nullptr;
+  void* search_clear_btn_ = nullptr;
   void* status_label_ = nullptr;
   void* copy_queue_label_ = nullptr;
   void* copy_progress_bar_ = nullptr;
@@ -485,6 +545,7 @@ class AppUi {
   void* diag_conn_history_label_ = nullptr;
   void* play_btn_label_ = nullptr;
   void* loop_sw_ = nullptr;
+  void* key_sw_ = nullptr;
   void* warp_btn_ = nullptr;
   void* warp_btn_label_ = nullptr;
   void* bpm_label_ = nullptr;
@@ -511,6 +572,14 @@ class AppUi {
   void* modal_copy_overwrite_label_ = nullptr;
   void* modal_exit_copy_guard_ = nullptr;
   void* modal_exit_copy_guard_label_ = nullptr;
+  void* modal_tag_picker_ = nullptr;
+  void* modal_tag_picker_title_ = nullptr;
+  void* modal_tag_picker_list_ = nullptr;
+  void* modal_tag_name_ = nullptr;
+  void* modal_tag_name_title_ = nullptr;
+  void* modal_tag_name_ta_ = nullptr;
+  void* modal_tag_del_confirm_ = nullptr;
+  void* modal_tag_del_confirm_label_ = nullptr;
   void* qlink_backdrop_ = nullptr;
   void* qlink_overlay_ = nullptr;
   void* qlink_seek_arc_ = nullptr;

@@ -27,10 +27,12 @@ include(cmake/Dependencies.cmake)
 # Core library (no UI shell, no SMB-specific headers leaked upward)
 add_library(cratebridge_core STATIC
   src/core/error.cpp
+  src/core/file_atomic.cpp
   src/core/logger.cpp
   src/core/path_safety.cpp
   src/core/source_registry.cpp
   src/core/settings.cpp
+  src/core/tag_store.cpp
   src/core/fake_source.cpp
   src/local/local_source.cpp
   src/afp/ipc_protocol.cpp
@@ -69,6 +71,7 @@ if(CRATEBRIDGE_ENABLE_LVGL)
   target_sources(cratebridge_core PRIVATE
     src/ui/app_ui.cpp
     src/ui/wingman_display_22.c
+    src/ui/wingman_display_44.c
   )
 endif()
 

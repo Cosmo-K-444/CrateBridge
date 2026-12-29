@@ -152,6 +152,9 @@ int main(int argc, char** argv) {
   state.settings_path = explicit_settings_path.empty()
                             ? (std::filesystem::path(persist_dir) / "cratebridge-settings.json").string()
                             : explicit_settings_path;
+  const std::filesystem::path settings_parent = std::filesystem::path(state.settings_path).parent_path();
+  state.tags_path = (settings_parent.empty() ? std::filesystem::path("cratebridge-tags.json")
+                                             : (settings_parent / "cratebridge-tags.json")).string();
   const std::string vault_path =
       (std::filesystem::path(persist_dir) / "cratebridge.vault").string();
   const std::string autounlock_path =
@@ -169,6 +172,10 @@ int main(int argc, char** argv) {
     cratebridge::Logger::instance().log(
         cratebridge::LogLevel::Warn, "settings",
         "could not load " + state.settings_path + ": " + loaded.error.message);
+  }
+  auto loaded_tags = cratebridge::TagStore::load_from_file(state.tags_path);
+  if (loaded_tags.ok()) {
+    state.tags = std::move(loaded_tags.value);
   }
 
   if (!explicit_shot_dir.empty()) {
@@ -306,6 +313,7 @@ int main(int argc, char** argv) {
     ui.enqueue_web_disconnect_profile_id(id);
   };
   web_cbs.on_vault_changed = [&ui]() { ui.enqueue_web_refresh_ui(); };
+  web_cbs.on_tags_changed = [&ui]() { ui.enqueue_web_tags_changed(); };
   web.set_callbacks(std::move(web_cbs));
 
   if (!self_check && state.settings.web_companion_enabled) {

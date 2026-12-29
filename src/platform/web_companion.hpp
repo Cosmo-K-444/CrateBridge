@@ -27,6 +27,7 @@ struct WebCallbacks {
   std::function<void()> on_disconnect_profile;
   std::function<void(const std::string& profile_id)> on_disconnect_profile_id;
   std::function<void()> on_vault_changed;
+  std::function<void()> on_tags_changed;
 };
 
 // Lightweight local HTTP web companion page served directly from CrateBridge
@@ -68,6 +69,8 @@ class WebCompanionServer {
   WebApiResponse handle_disconnect_profile(const std::string& id);
   WebApiResponse handle_vault_unlock(const std::string& body);
   WebApiResponse handle_vault_lock();
+  WebApiResponse handle_tags_export();
+  WebApiResponse handle_tags_import(const std::string& body);
 
  private:
   AppState& state_;

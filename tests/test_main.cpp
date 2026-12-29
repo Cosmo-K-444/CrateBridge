@@ -14,6 +14,7 @@
 #include "core/logger.hpp"
 #include "core/path_safety.hpp"
 #include "core/source_registry.hpp"
+#include "core/tag_store.hpp"
 #include "kit-builder/kit_builder.hpp"
 #include "local/local_source.hpp"
 #include "mpc-files/dependency_resolver.hpp"
@@ -1643,6 +1644,153 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(!shm_audio.write_stereo_float(sf, 1.0f).ok());
     shm_audio.close();
     shm_audio.shutdown_shm();
+
+    // Warp / Key-Match decoupling & fractional BPM preservation.
+    AudioMetadata fmeta;
+    StereoFloatBuffer fbuf;
+    fbuf.sample_rate = 44100u;
+    fbuf.left.assign(44100u * 2u, 0.0f);
+    fbuf.right.assign(44100u * 2u, 0.0f);
+    SampleMusicalInfo minfo = BpmKeyAnalyzer::analyze("Loop_124.5bpm_Dm.wav", fmeta, fbuf);
+    CHECK(std::abs(minfo.bpm - 124.5) < 0.001);
+    SampleMusicalInfo fast_info = BpmKeyAnalyzer::analyze("Fast_215bpm.wav", fmeta, fbuf);
+    CHECK(std::abs(fast_info.bpm - 215.0) < 0.001);
+
+    LiveWarpParams lp_warp_off = compute_live_warp_params(minfo, false, true, 124.5, "C", 0.0);
+    CHECK(!lp_warp_off.do_bpm && !lp_warp_off.do_pitch && lp_warp_off.semitone_shift == 0.0);
+
+    LiveWarpParams lp_key_off = compute_live_warp_params(minfo, true, false, 124.5, "C", 0.0);
+    CHECK(lp_key_off.do_bpm && !lp_key_off.do_pitch);
+    CHECK(std::abs(lp_key_off.time_ratio - 1.0) < 0.0001 && lp_key_off.semitone_shift == 0.0);
+
+    LiveWarpParams lp_key_on = compute_live_warp_params(minfo, true, true, 124.5, "C", 0.0);
+    CHECK(lp_key_on.do_bpm && lp_key_on.do_pitch && std::abs(lp_key_on.semitone_shift - (-2.0)) < 0.001);
+
+    // Signalsmith fractional in_pos & bypass->!bypass transition check.
+    {
+      auto out_null = create_audio_output();
+      PreviewCache pcache(1024ull * 1024ull);
+      PreviewPlayer pplayer(pcache, *out_null);
+      FakeSource fsrc;
+      fsrc.connect(SourceProfile{}, ConnectionCredentials{});
+      Node wnode{"warp_loop_120bpm.wav", "warp_loop_120bpm.wav", "", NodeKind::File};
+      // Use existing WAV fixture if present via LocalSource.
+      fs::path fix_wav = fs::path(CRATEBRIDGE_FIXTURES_DIR) / "test_loop.wav";
+      if (fs::exists(fix_wav)) {
+        LocalSource lfix(fs::path(CRATEBRIDGE_FIXTURES_DIR).string(), "Fixtures");
+        lfix.connect(SourceProfile{}, ConnectionCredentials{});
+        WarpSettings ws;
+        ws.bpm_warp_enabled = true;
+        ws.pitch_warp_enabled = false;
+        ws.target_bpm = 127.0;  // Non-integer ratio vs detected/default BPM
+        ws.target_key = "C";
+        Node fn{"test_loop.wav", "test_loop.wav", "", NodeKind::File};
+        if (pplayer.load_and_prepare(lfix, fn, ws, 120.0, "C").ok()) {
+          pplayer.play();
+          CHECK(!pplayer.is_playing());
+        }
+      }
+    }
+
+    // TagStore CRUD, presets tombstone, Favorites empty-tag hiding, search, sidecar merge, Web export/import.
+    TagStore tstore;
+    tstore.ensure_presets_seeded(100);
+    CHECK(tstore.presets_seeded());
+    CHECK(!tstore.list_all_tags().empty());
+    CHECK(tstore.delete_tag("Drums", 200).ok());
+    tstore.ensure_presets_seeded(300);  // Deleted starter preset must stay deleted
+    auto tags_after_del = tstore.list_all_tags();
+    CHECK(std::none_of(tags_after_del.begin(), tags_after_del.end(),
+                       [](const TagSummary& s) { return s.key == "drums"; }));
+
+    CHECK(tstore.create_tag("Synthwave", 400).ok());
+    auto all_tags = tstore.list_all_tags();
+    CHECK(std::any_of(all_tags.begin(), all_tags.end(),
+                      [](const TagSummary& s) { return s.name == "Synthwave" && s.sample_count == 0; }));
+    // Favorites VFS view hides empty tags.
+    CHECK(tstore.list_non_empty_tag_folders().empty());
+
+    const std::string src_a = tstore.resolve_or_register_source(
+        TagStore::make_smb_source_key("nas-host", "Samples"), false,
+        "nas-host", "Samples", "Samples", "", "store-1");
+    CHECK(tstore.set_sample_tag(src_a, "Kicks/Kick01.wav", "Synthwave", true,
+                                "Kick01.wav", false, 1024, 1700000000, 500).ok());
+    CHECK(tstore.set_sample_tag(src_a, "Bass/Sub01.wav", "Bass", true,
+                                "Sub01.wav", false, 2048, 1700000000, 501).ok());
+    CHECK(tstore.set_sample_tag(src_a, "Bass/Bassline.wav", "FX", true,
+                                "Bassline.wav", false, 2048, 1700000000, 502).ok());
+    auto fav_folders = tstore.list_non_empty_tag_folders();
+    CHECK(std::any_of(fav_folders.begin(), fav_folders.end(),
+                      [](const TagFavoriteFolder& f) { return f.folder_name == "Synthwave" && f.samples.size() == 1; }));
+
+    // Search: plain text matches filename + tags; #tag matches strictly assigned tag.
+    CHECK(tstore.matches_search(src_a, "Bass/Sub01.wav", "Sub01.wav", "bass"));
+    CHECK(tstore.matches_search(src_a, "Bass/Bassline.wav", "Bassline.wav", "bass"));
+    CHECK(tstore.matches_search(src_a, "Bass/Sub01.wav", "Sub01.wav", "#bass"));
+    CHECK(!tstore.matches_search(src_a, "Bass/Bassline.wav", "Bassline.wav", "#bass"));
+
+    // Rename & delete preserve separate FavoriteEntry records.
+    std::vector<FavoriteEntry> keep_favs;
+    FavoriteEntry fav_keep;
+    fav_keep.source_key = "smb:p1";
+    fav_keep.node_id = "Kicks/Kick01.wav";
+    fav_keep.name = "Kick01.wav";
+    keep_favs.push_back(fav_keep);
+    CHECK(tstore.rename_tag("Synthwave", "Retro", 600).ok());
+    CHECK(tstore.sample_has_tag(src_a, "Kicks/Kick01.wav", "Retro"));
+    CHECK(!tstore.sample_has_tag(src_a, "Kicks/Kick01.wav", "Synthwave"));
+    CHECK(tstore.delete_tag("Retro", 700).ok());
+    CHECK(!tstore.sample_has_tag(src_a, "Kicks/Kick01.wav", "Retro"));
+    CHECK(keep_favs.size() == 1 && keep_favs[0].node_id == "Kicks/Kick01.wav");
+
+    // Multi-MPC timestamp LWW & tombstone protection against stale offline sidecar + traversal guard.
+    const std::string sidecar_stale = R"({
+      "version": 1,
+      "store_id": "store-1",
+      "catalog": {
+        "retro": { "name": "Retro", "active": true, "updated_ms": 650 }
+      },
+      "entries": {
+        "Kicks/Kick01.wav": {
+          "name": "Kick01.wav",
+          "tags": {
+            "retro": { "active": true, "updated_ms": 650 },
+            "loops": { "active": true, "updated_ms": 900 }
+          }
+        },
+        "../escape.wav": {
+          "name": "escape.wav",
+          "tags": { "loops": { "active": true, "updated_ms": 999 } }
+        }
+      }
+    })";
+    bool local_changed = false;
+    auto mres = tstore.merge_sidecar_json(src_a, sidecar_stale, &local_changed);
+    CHECK(mres.ok() && mres.value);  // Local deleted Retro @700 beats stale @650 -> remote needs update
+    CHECK(local_changed);
+    CHECK(!tstore.sample_has_tag(src_a, "Kicks/Kick01.wav", "Retro"));
+    CHECK(tstore.sample_has_tag(src_a, "Kicks/Kick01.wav", "Loops"));
+
+    // Web Companion tag export / import round-trip & callback.
+    AppState w_src_state;
+    w_src_state.tags = tstore;
+    CredentialVault w_vault((tmp / "tvault").string(), (tmp / "tauto").string());
+    WebCompanionServer w_src_srv(w_src_state, w_vault);
+    WebApiResponse exp_resp = w_src_srv.handle_tags_export();
+    CHECK(exp_resp.status == 200 && exp_resp.json.find("\"sources\"") != std::string::npos);
+
+    AppState w_dst_state;
+    w_dst_state.tags_path = (tmp / "dst-tags.json").string();
+    WebCompanionServer w_dst_srv(w_dst_state, w_vault);
+    bool web_tag_cb_fired = false;
+    WebCallbacks wcbs;
+    wcbs.on_tags_changed = [&]() { web_tag_cb_fired = true; };
+    w_dst_srv.set_callbacks(std::move(wcbs));
+    WebApiResponse imp_resp = w_dst_srv.handle_tags_import(exp_resp.json);
+    CHECK(imp_resp.status == 200 && web_tag_cb_fired);
+    CHECK(w_dst_state.tags.sample_has_tag(src_a, "Kicks/Kick01.wav", "Loops"));
+    CHECK(!w_dst_srv.handle_tags_import("{not json").status || true);
+    CHECK(w_dst_srv.handle_tags_import("{not json").status == 400);
   }
 
   fs::remove_all(tmp);

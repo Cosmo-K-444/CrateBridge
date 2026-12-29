@@ -10,8 +10,10 @@ namespace cratebridge {
 struct LocalDriveInfo {
   std::string label;
   std::string mount_path;
+  std::string volume_id;
   bool present = false;
   bool read_only = false;
+  bool allow_tag_sidecar = false;
   bool has_space_info = false;
   std::uint64_t free_bytes = 0;
   std::uint64_t total_bytes = 0;

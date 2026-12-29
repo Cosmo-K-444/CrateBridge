@@ -6,6 +6,10 @@
 #include <filesystem>
 #include <fstream>
 #include <set>
+#if defined(__linux__)
+#include <sys/statvfs.h>
+#include <unistd.h>
+#endif
 
 #include "core/path_safety.hpp"
 
@@ -48,6 +52,12 @@ std::vector<LocalDriveInfo> LocalSource::discover_drives() {
     info.label = label;
     info.mount_path = path;
     info.present = true;
+    info.volume_id = (path == "/storage") ? std::string("user") : label;
+    struct statvfs vfs{};
+    const bool ro_vfs = (::statvfs(path.c_str(), &vfs) == 0 && (vfs.f_flag & ST_RDONLY) != 0);
+    const bool no_write = (::access(path.c_str(), W_OK | X_OK) != 0);
+    info.read_only = ro_vfs || no_write;
+    info.allow_tag_sidecar = !info.read_only && (path != "/media/CrateBridge");
     auto sp = fs::space(path, ec);
     if (!ec) {
       info.has_space_info = true;
@@ -69,7 +79,7 @@ std::vector<LocalDriveInfo> LocalSource::discover_drives() {
       const fs::path p = it->path();
       if (fs::is_directory(p, iec) && !iec) {
         std::string name = p.filename().string();
-        if (!name.empty() && name[0] != '.') {
+        if (!name.empty() && name[0] != '.' && name != "CrateBridge") {
           add_candidate(name, p.string());
         }
       }

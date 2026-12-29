@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <cstdint>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include "core/error.hpp"
 #include "core/profile.hpp"
+#include "core/tag_store.hpp"
 
 namespace cratebridge {
 
@@ -114,7 +117,10 @@ struct HealthStatus {
 struct AppState {
   AppSettings settings;
   HealthStatus health;
+  TagStore tags;
+  std::shared_ptr<std::mutex> tags_mutex = std::make_shared<std::mutex>();
   std::string settings_path;
+  std::string tags_path;
   std::string current_node_id;
   std::string status_banner;
 };

@@ -29,6 +29,8 @@
 #include "core/path_safety.hpp"
 #include "core/remote_source.hpp"
 #include "core/source_registry.hpp"
+#include "core/tag_store.hpp"
+#include "local/local_source.hpp"
 #include "platform/vault.hpp"
 #include "vfs/staging_cache.hpp"
 #include "vfs/vfs_protocol.hpp"
@@ -312,6 +314,9 @@ struct DaemonContext {
   bool has_settings_mtime = false;
   fs::file_time_type settings_mtime{};
   std::uintmax_t settings_size = 0;
+  bool has_tags_mtime = false;
+  fs::file_time_type tags_mtime{};
+  std::uintmax_t tags_size = 0;
 
   struct MetaCacheEntry {
     bool exists = false;
@@ -346,21 +351,30 @@ struct DaemonContext {
   }
 
   void record_settings_stat() {
-    if (state.settings_path.empty()) return;
-    std::error_code ec;
-    auto mt = fs::last_write_time(state.settings_path, ec);
-    if (ec) {
-      has_settings_mtime = false;
-      return;
+    if (!state.settings_path.empty()) {
+      std::error_code ec;
+      auto mt = fs::last_write_time(state.settings_path, ec);
+      auto sz = ec ? 0 : fs::file_size(state.settings_path, ec);
+      if (!ec) {
+        settings_mtime = mt;
+        settings_size = sz;
+        has_settings_mtime = true;
+      } else {
+        has_settings_mtime = false;
+      }
     }
-    auto sz = fs::file_size(state.settings_path, ec);
-    if (ec) {
-      has_settings_mtime = false;
-      return;
+    if (!state.tags_path.empty()) {
+      std::error_code ec;
+      auto mt = fs::last_write_time(state.tags_path, ec);
+      auto sz = ec ? 0 : fs::file_size(state.tags_path, ec);
+      if (!ec) {
+        tags_mtime = mt;
+        tags_size = sz;
+        has_tags_mtime = true;
+      } else {
+        has_tags_mtime = false;
+      }
     }
-    settings_mtime = mt;
-    settings_size = sz;
-    has_settings_mtime = true;
   }
 
   void meta_clear_favorites() {
@@ -374,29 +388,44 @@ struct DaemonContext {
   }
 
   void reload_favorites_if_changed() {
-    if (state.settings_path.empty()) return;
-    std::error_code ec;
-    auto mt = fs::last_write_time(state.settings_path, ec);
-    if (ec) return;
-    auto sz = fs::file_size(state.settings_path, ec);
-    if (ec) return;
-    if (has_settings_mtime && mt == settings_mtime && sz == settings_size) {
-      return;
+    bool changed = false;
+    if (!state.settings_path.empty()) {
+      std::error_code ec;
+      auto mt = fs::last_write_time(state.settings_path, ec);
+      auto sz = ec ? 0 : fs::file_size(state.settings_path, ec);
+      if (!ec && (!has_settings_mtime || mt != settings_mtime || sz != settings_size)) {
+        settings_mtime = mt;
+        settings_size = sz;
+        has_settings_mtime = true;
+        auto loaded = cratebridge::AppSettings::load_from_file(state.settings_path);
+        if (loaded.ok() && !favorites_equal(state.settings.favorites, loaded.value.favorites)) {
+          state.settings.favorites = std::move(loaded.value.favorites);
+          changed = true;
+        }
+      }
     }
-    settings_mtime = mt;
-    settings_size = sz;
-    has_settings_mtime = true;
-    auto loaded = cratebridge::AppSettings::load_from_file(state.settings_path);
-    if (!loaded.ok()) return;
-    if (!favorites_equal(state.settings.favorites, loaded.value.favorites)) {
-      state.settings.favorites = std::move(loaded.value.favorites);
+    if (!state.tags_path.empty()) {
+      std::error_code ec;
+      auto mt = fs::last_write_time(state.tags_path, ec);
+      auto sz = ec ? 0 : fs::file_size(state.tags_path, ec);
+      if (!ec && (!has_tags_mtime || mt != tags_mtime || sz != tags_size)) {
+        tags_mtime = mt;
+        tags_size = sz;
+        has_tags_mtime = true;
+        auto tloaded = cratebridge::TagStore::load_from_file(state.tags_path);
+        if (tloaded.ok()) {
+          state.tags = std::move(tloaded.value);
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
       ++favorites_gen;
       build_favorites_table();
       meta_clear_favorites();
       cratebridge::Logger::instance().log(
           cratebridge::LogLevel::Info, "vfs-daemon",
-          "reloaded favorites count=" + std::to_string(state.settings.favorites.size()) +
-              " gen=" + std::to_string(favorites_gen));
+          "reloaded favorites/tags gen=" + std::to_string(favorites_gen));
     }
   }
 
@@ -512,6 +541,81 @@ struct DaemonContext {
       fi.is_local = pf.is_local;
       fav_flat_by_name[dname] = favorite_flat_items.size();
       favorite_flat_items.push_back(std::move(fi));
+    }
+
+    // 3. Non-empty tag folders: Favorites/<TagName>/<Sample> (hide empty tag folders).
+    const auto drives = cratebridge::LocalSource::discover_drives();
+    for (const auto& tf : state.tags.list_non_empty_tag_folders()) {
+      std::vector<FavoriteItem> resolved_items;
+      std::vector<std::string> item_names;
+      for (const auto& s : tf.samples) {
+        FavoriteItem fi;
+        fi.is_local = s.is_local;
+        fi.entry.is_local = s.is_local;
+        fi.entry.source_key = s.source_key;
+        fi.entry.node_id = s.rel_path;
+        fi.entry.name = s.name;
+        fi.entry.is_dir = s.is_dir;
+
+        if (s.is_local) {
+          std::string resolved_root = s.last_local_root;
+          for (const auto& d : drives) {
+            if ((!s.last_local_root.empty() && d.mount_path == s.last_local_root) ||
+                (!s.drive_label.empty() && d.label == s.drive_label)) {
+              resolved_root = d.mount_path;
+              break;
+            }
+          }
+          std::error_code ec;
+          if (resolved_root.empty() || !fs::exists(resolved_root, ec)) continue;
+          fi.entry.local_root = resolved_root;
+        } else {
+          std::size_t smb_idx = static_cast<std::size_t>(-1);
+          for (std::size_t i = 0; i < mounts.size(); ++i) {
+            if (cratebridge::TagStore::make_smb_source_key(
+                    mounts[i].profile.host, mounts[i].profile.share) == s.source_key) {
+              smb_idx = i;
+              break;
+            }
+          }
+          if (smb_idx == static_cast<std::size_t>(-1) && !s.share.empty()) {
+            std::string sl = s.share;
+            std::transform(sl.begin(), sl.end(), sl.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            for (std::size_t i = 0; i < mounts.size(); ++i) {
+              std::string ml = mounts[i].profile.share;
+              std::transform(ml.begin(), ml.end(), ml.begin(),
+                             [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+              if (ml == sl) {
+                smb_idx = i;
+                break;
+              }
+            }
+          }
+          if (smb_idx == static_cast<std::size_t>(-1)) continue;
+          fi.smb_mount_idx = smb_idx;
+          fi.entry.profile_id = mounts[smb_idx].profile.id;
+        }
+
+        std::string dname = cratebridge::vfs::make_unique_favorites_name(
+            s.name, item_names, !s.is_dir);
+        item_names.push_back(dname);
+        fi.display_name = dname;
+        resolved_items.push_back(std::move(fi));
+      }
+      if (resolved_items.empty()) continue;
+
+      std::string tfolder = cratebridge::vfs::make_unique_favorites_name(
+          tf.folder_name, used_top_names, false);
+      used_top_names.push_back(tfolder);
+      FavoriteGroup fg;
+      fg.folder_name = tfolder;
+      for (auto& fi : resolved_items) {
+        fg.by_item[fi.display_name] = fg.items.size();
+        fg.items.push_back(std::move(fi));
+      }
+      fav_group_by_folder[tfolder] = favorite_groups.size();
+      favorite_groups.push_back(std::move(fg));
     }
   }
 
@@ -1451,9 +1555,15 @@ int main(int argc, char** argv) {
 
   cratebridge::AppState state;
   state.settings_path = settings_path;
+  state.tags_path = (settings_dir.empty() ? fs::path("cratebridge-tags.json")
+                                          : (settings_dir / "cratebridge-tags.json")).string();
   auto loaded = cratebridge::AppSettings::load_from_file(settings_path);
   if (loaded.ok()) {
     state.settings = std::move(loaded.value);
+  }
+  auto tloaded = cratebridge::TagStore::load_from_file(state.tags_path);
+  if (tloaded.ok()) {
+    state.tags = std::move(tloaded.value);
   }
   DaemonContext ctx(std::move(state), vault_path, autounlock_path, cache_dir);
 

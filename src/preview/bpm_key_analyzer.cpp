@@ -53,8 +53,9 @@ double BpmKeyAnalyzer::semitone_shift_between(const std::string& orig_key,
 namespace {
 
 bool parse_bpm_from_filename(const std::string& name, double& out_bpm) {
-  static const std::regex re_bpm(R"((?:^|[^0-9])([4-9][0-9]|1[0-9]{2}|200)(?:\.\d{1,2})?\s*bpm(?:[^a-zA-Z]|$))",
-                                 std::regex::icase);
+  static const std::regex re_bpm(
+      R"((?:^|[^0-9])((?:[4-9][0-9]|1[0-9]{2}|2[0-1][0-9]|220)(?:\.\d{1,2})?)\s*bpm(?:[^a-zA-Z]|$))",
+      std::regex::icase);
   static const std::regex re_sep(R"([_\-\s]([6-9][0-9]|1[0-8][0-9])[_\-\s])");
   std::smatch m;
   if (std::regex_search(name, m, re_bpm)) {

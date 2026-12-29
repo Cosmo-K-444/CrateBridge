@@ -270,6 +270,16 @@ std::string WebCompanionServer::render_html_page(const AppState& state) {
       <div id="listMsg" class="msg"></div>
     </div>
   </div>
+
+  <div class="card">
+    <h2>Tags Sync</h2>
+    <div class="row">
+      <button class="primary" type="button" onclick="exportTags()">Export Tags JSON</button>
+      <input id="tagsFile" type="file" accept=".json,application/json" style="flex:1;min-width:200px">
+      <button type="button" onclick="importTags()">Import &amp; Merge</button>
+    </div>
+    <div id="tagsMsg" class="msg"></div>
+  </div>
 </div>
 
 <script>
@@ -414,6 +424,21 @@ async function lockVault(){
   const r = await api('/api/vault/lock',{method:'POST'});
   setMsg('vaultMsg', r.ok ? 'Vault locked.' : 'Lock failed', !r.ok);
   refresh();
+}
+function exportTags(){
+  window.location.href = '/api/tags/export';
+}
+async function importTags(){
+  const inp = document.getElementById('tagsFile');
+  if(!inp || !inp.files || inp.files.length === 0){
+    setMsg('tagsMsg', 'Choose a tags JSON file.', true);
+    return;
+  }
+  const text = await inp.files[0].text();
+  const r = await api('/api/tags/import', {method:'POST', body:text});
+  if(!r.ok){ setMsg('tagsMsg', r.data.error || 'Import failed', true); return; }
+  setMsg('tagsMsg', 'Merged ' + (r.data.entries_merged || 0) + ' entries (' + (r.data.tags_merged || 0) + ' tags).', false);
+  inp.value = '';
 }
 syncGuest();
 refresh();
@@ -661,6 +686,51 @@ WebApiResponse WebCompanionServer::handle_vault_lock() {
   return {200, R"({"ok":true})"};
 }
 
+WebApiResponse WebCompanionServer::handle_tags_export() {
+  std::string payload;
+  if (state_.tags_mutex) {
+    std::lock_guard<std::mutex> lock(*state_.tags_mutex);
+    payload = state_.tags.export_bundle_json();
+  } else {
+    payload = state_.tags.export_bundle_json();
+  }
+  return {200, payload};
+}
+
+WebApiResponse WebCompanionServer::handle_tags_import(const std::string& body) {
+  Result<TagImportStats> res = Result<TagImportStats>::failure(
+      Error::make(ErrorCode::ProtocolError, "Invalid tags JSON"));
+  std::string tags_path = state_.tags_path;
+  if (state_.tags_mutex) {
+    std::lock_guard<std::mutex> lock(*state_.tags_mutex);
+    res = state_.tags.import_bundle_json(body);
+    if (res.ok() && !tags_path.empty()) {
+      (void)state_.tags.save_to_file(tags_path);
+    }
+  } else {
+    res = state_.tags.import_bundle_json(body);
+    if (res.ok() && !tags_path.empty()) {
+      (void)state_.tags.save_to_file(tags_path);
+    }
+  }
+  if (!res.ok()) {
+    return {400, nlohmann::json{{"ok", false}, {"error", res.error.message}}.dump()};
+  }
+  std::function<void()> notify;
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    notify = callbacks_.on_tags_changed;
+  }
+  if (notify) notify();
+  return {200, nlohmann::json{
+                   {"ok", true},
+                   {"tags_merged", res.value.tags_merged},
+                   {"entries_merged", res.value.entries_merged},
+                   {"paths_rejected", res.value.paths_rejected},
+               }
+                   .dump()};
+}
+
 Error WebCompanionServer::start(const std::string& bind_host, std::uint16_t port) {
 #if !CRATEBRIDGE_HAVE_HTTPLIB
   (void)bind_host;
@@ -728,6 +798,19 @@ Error WebCompanionServer::start(const std::string& bind_host, std::uint16_t port
 
   impl_->server.Post("/api/vault/lock", [this](const httplib::Request&, httplib::Response& res) {
     auto r = handle_vault_lock();
+    res.status = r.status;
+    res.set_content(r.json, "application/json");
+  });
+
+  impl_->server.Get("/api/tags/export", [this](const httplib::Request&, httplib::Response& res) {
+    auto r = handle_tags_export();
+    res.status = r.status;
+    res.set_header("Content-Disposition", "attachment; filename=\"cratebridge-tags.json\"");
+    res.set_content(r.json, "application/json");
+  });
+
+  impl_->server.Post("/api/tags/import", [this](const httplib::Request& req, httplib::Response& res) {
+    auto r = handle_tags_import(req.body);
     res.status = r.status;
     res.set_content(r.json, "application/json");
   });
