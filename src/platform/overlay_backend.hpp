@@ -1,9 +1,11 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "core/error.hpp"
@@ -41,6 +43,8 @@ class OverlayBackend final : public DisplayBackend {
   void set_visible(bool visible);
   bool is_visible() const { return visible_; }
   void touch_keepalive();
+  // Signals the keepalive thread that the main UI loop is still responsive.
+  void note_ui_alive();
 
   void flush_rect(int x1, int y1, int x2, int y2,
                   const std::uint32_t* src_xrgb, int src_stride_px) override;
@@ -66,6 +70,8 @@ class OverlayBackend final : public DisplayBackend {
  private:
   void drain_input_socket();
   void wake_shim();
+  void keepalive_loop();
+  void touch_keepalive_file();
   bool parse_shim_ready(const std::string& path,
                         std::uint32_t& out_w,
                         std::uint32_t& out_h,
@@ -74,6 +80,10 @@ class OverlayBackend final : public DisplayBackend {
   bool active_ = false;
   bool visible_ = false;
   bool memory_only_ = false;
+  std::atomic<bool> keepalive_stop_{false};
+  std::atomic<bool> keepalive_visible_{false};
+  std::atomic<std::int64_t> ui_alive_ms_{0};
+  std::thread keepalive_thread_;
   std::string dir_;
   std::string frame_path_;
   std::string sock_path_;

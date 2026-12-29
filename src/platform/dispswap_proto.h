@@ -198,6 +198,103 @@ static inline void cb_ds_mark_all_dirty(CbDsHeader *hdr) {
   cb_ds_atomic_inc_u32(&hdr->frame_seq);
 }
 
+/* Copies one dirty logical rectangle [x0..x1) x [y0..y1) into a physical XRGB8888
+ * framebuffer using contiguous row copies (friendly to write-combined DRM mmaps). */
+static inline void cb_ds_copy_cell_rotated(const uint32_t *src_base,
+                                           uint32_t src_stride_px,
+                                           uint32_t log_w, uint32_t log_h,
+                                           uint32_t x0, uint32_t y0,
+                                           uint32_t x1, uint32_t y1,
+                                           uint32_t rotation,
+                                           uint32_t *dst_base,
+                                           uint32_t dst_pitch_px,
+                                           uint32_t phys_w, uint32_t phys_h,
+                                           size_t dst_size_px) {
+  if (!src_base || !dst_base || x0 >= x1 || y0 >= y1) return;
+  if (x1 > log_w) x1 = log_w;
+  if (y1 > log_h) y1 = log_h;
+  if (x0 >= x1 || y0 >= y1) return;
+
+  uint32_t rot = cb_ds_norm_rotation(rotation);
+  uint32_t cw = x1 - x0;
+  uint32_t ch = y1 - y0;
+  uint32_t tmp[64];
+
+  if (rot == 0u) {
+    if (x0 >= phys_w) return;
+    if (x1 > phys_w) cw = phys_w - x0;
+    for (uint32_t ly = y0; ly < y1 && ly < phys_h; ++ly) {
+      size_t doff = (size_t)ly * dst_pitch_px + x0;
+      if (doff + cw > dst_size_px) break;
+      const uint32_t *srow = src_base + (size_t)ly * src_stride_px + x0;
+      uint32_t *drow = dst_base + doff;
+      for (uint32_t i = 0u; i < cw; ++i) drow[i] = srow[i];
+    }
+    return;
+  }
+
+  if (rot == 180u && cw <= 64u) {
+    uint32_t px0 = (log_w - x1);
+    if (px0 >= phys_w || px0 + cw > phys_w) return;
+    for (uint32_t ly = y0; ly < y1; ++ly) {
+      uint32_t py = (log_h - 1u) - ly;
+      if (py >= phys_h) continue;
+      size_t doff = (size_t)py * dst_pitch_px + px0;
+      if (doff + cw > dst_size_px) continue;
+      const uint32_t *srow = src_base + (size_t)ly * src_stride_px;
+      for (uint32_t i = 0u; i < cw; ++i) tmp[i] = srow[x1 - 1u - i];
+      uint32_t *drow = dst_base + doff;
+      for (uint32_t i = 0u; i < cw; ++i) drow[i] = tmp[i];
+    }
+    return;
+  }
+
+  if (rot == 270u && ch <= 64u) {
+    if (y0 >= phys_w || y1 > phys_w) return;
+    for (uint32_t lx = x0; lx < x1; ++lx) {
+      uint32_t py = (log_w - 1u) - lx;
+      if (py >= phys_h) continue;
+      size_t doff = (size_t)py * dst_pitch_px + y0;
+      if (doff + ch > dst_size_px) continue;
+      for (uint32_t i = 0u; i < ch; ++i) {
+        tmp[i] = src_base[(size_t)(y0 + i) * src_stride_px + lx];
+      }
+      uint32_t *drow = dst_base + doff;
+      for (uint32_t i = 0u; i < ch; ++i) drow[i] = tmp[i];
+    }
+    return;
+  }
+
+  if (rot == 90u && ch <= 64u) {
+    uint32_t px0 = log_h - y1;
+    if (px0 >= phys_w || px0 + ch > phys_w) return;
+    for (uint32_t lx = x0; lx < x1; ++lx) {
+      if (lx >= phys_h) continue;
+      size_t doff = (size_t)lx * dst_pitch_px + px0;
+      if (doff + ch > dst_size_px) continue;
+      for (uint32_t i = 0u; i < ch; ++i) {
+        tmp[i] = src_base[(size_t)(y1 - 1u - i) * src_stride_px + lx];
+      }
+      uint32_t *drow = dst_base + doff;
+      for (uint32_t i = 0u; i < ch; ++i) drow[i] = tmp[i];
+    }
+    return;
+  }
+
+  /* Generic fallback for oversized cells. */
+  for (uint32_t ly = y0; ly < y1; ++ly) {
+    const uint32_t *srow = src_base + (size_t)ly * src_stride_px;
+    for (uint32_t lx = x0; lx < x1; ++lx) {
+      uint32_t px = 0u, py = 0u;
+      cb_ds_logical_to_physical(lx, ly, log_w, log_h, rot, &px, &py);
+      if (px < phys_w && py < phys_h) {
+        size_t doff = (size_t)py * dst_pitch_px + px;
+        if (doff < dst_size_px) dst_base[doff] = srow[lx];
+      }
+    }
+  }
+}
+
 #ifdef __cplusplus
 }
 #endif

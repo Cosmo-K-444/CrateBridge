@@ -103,11 +103,19 @@ static uint8_t *g_shm_ptr = NULL;
 static uint32_t g_last_frame_seq = 0;
 static uint32_t g_last_cell_seq[CB_DS_MAX_CELLS];
 
-/* Cached property name lookup (avoid querying kernel every atomic commit). */
+/* Cached property & plane-type lookups (avoid querying kernel every atomic commit). */
 static uint32_t g_known_fb_prop_ids[8];
 static size_t g_known_fb_prop_count = 0;
 static uint32_t g_non_fb_prop_ids[64];
 static size_t g_non_fb_prop_count = 0;
+typedef struct PlaneTypeEntry {
+  uint32_t obj_id;
+  int type; /* 0 = PRIMARY, 1 = OVERLAY, 2 = CURSOR, -1 = unknown */
+} PlaneTypeEntry;
+static PlaneTypeEntry g_plane_types[16];
+static size_t g_plane_type_count = 0;
+static uint32_t g_last_skip_obj = 0;
+static uint32_t g_last_skip_fb = 0;
 
 /* Touch grab state (worker thread owned while active). */
 static int g_touch_fd = -1;
@@ -123,6 +131,7 @@ static char g_debug_log_path[256];
 static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
 static size_t g_debug_log_bytes = 0u;
 static time_t g_last_log_sec[2] = {0, 0};
+static time_t g_last_commit_log_sec = 0;
 
 /* RawMIDI handle tracking (protected by g_midi_mu). */
 typedef struct MidiHandleEntry {
@@ -243,6 +252,41 @@ static void parse_env_config(void) {
   } else {
     g_debug_log_path[0] = '\0';
   }
+}
+
+static void ds_debug_log_event(const char *fmt, ...) {
+  if (g_debug_log_path[0] == '\0') return;
+  pthread_mutex_lock(&g_log_mu);
+  if (g_debug_log_bytes >= 524288u) {
+    pthread_mutex_unlock(&g_log_mu);
+    return;
+  }
+  int fd = open(g_debug_log_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+  if (fd >= 0) {
+    char line[320];
+    int pos = snprintf(line, sizeof(line), "t=%ld ev=", (long)time(NULL));
+    if (pos > 0 && (size_t)pos + 2u < sizeof(line)) {
+      va_list ap;
+      va_start(ap, fmt);
+      int n = vsnprintf(line + pos, sizeof(line) - (size_t)pos - 1u, fmt, ap);
+      va_end(ap);
+      if (n > 0) {
+        size_t avail = sizeof(line) - (size_t)pos - 1u;
+        pos += ((size_t)n < avail) ? n : (int)avail;
+      }
+      line[pos++] = '\n';
+      ssize_t wr = write(fd, line, (size_t)pos);
+      if (wr > 0) g_debug_log_bytes += (size_t)wr;
+    }
+    close(fd);
+  }
+  pthread_mutex_unlock(&g_log_mu);
+}
+
+static long file_mtime_diff_s(const char *path) {
+  struct stat st;
+  if (stat(path, &st) != 0) return -999999L;
+  return (long)(time(NULL) - st.st_mtime);
 }
 
 static void ds_debug_log_midi(uint8_t port_tag, int active,
@@ -524,6 +568,58 @@ static int prop_id_is_fb_id(int fd, uint32_t prop_id) {
   return 0;
 }
 
+static int lookup_plane_type(int fd, uint32_t obj_id) {
+  for (size_t i = 0u; i < g_plane_type_count; ++i) {
+    if (g_plane_types[i].obj_id == obj_id) return g_plane_types[i].type;
+  }
+  int detected = -1;
+  IoctlFn ri = get_real_ioctl();
+  if (ri) {
+    struct drm_mode_obj_get_properties gp;
+    memset(&gp, 0, sizeof(gp));
+    gp.obj_id = obj_id;
+    gp.obj_type = DRM_MODE_OBJECT_PLANE;
+    if (ri(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &gp) == 0 && gp.count_props > 0u) {
+      uint32_t prop_ids[64];
+      uint64_t prop_vals[64];
+      uint32_t n = (gp.count_props <= 64u) ? gp.count_props : 64u;
+      gp.count_props = n;
+      gp.props_ptr = (uint64_t)(uintptr_t)prop_ids;
+      gp.prop_values_ptr = (uint64_t)(uintptr_t)prop_vals;
+      if (ri(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &gp) == 0) {
+        for (uint32_t k = 0u; k < gp.count_props && k < n; ++k) {
+          struct drm_mode_get_property prop;
+          memset(&prop, 0, sizeof(prop));
+          prop.prop_id = prop_ids[k];
+          if (ri(fd, DRM_IOCTL_MODE_GETPROPERTY, &prop) == 0 &&
+              strcmp(prop.name, "type") == 0) {
+            detected = (int)prop_vals[k];
+            break;
+          }
+        }
+      }
+    }
+  }
+  if (g_plane_type_count < 16u) {
+    g_plane_types[g_plane_type_count].obj_id = obj_id;
+    g_plane_types[g_plane_type_count].type = detected;
+    ++g_plane_type_count;
+  }
+  return detected;
+}
+
+static int is_primary_plane_candidate(int fd, uint32_t obj_id, uint32_t fb_w, uint32_t fb_h,
+                                      int *out_type) {
+  int ptype = lookup_plane_type(fd, obj_id);
+  if (out_type) *out_type = ptype;
+  /* Stock MPC explicitly filters plane "type" == 0 (DRM_PLANE_TYPE_PRIMARY) and
+   * commits 64x64 cursor planes via drmModeAtomicCommit. Reject non-primary
+   * planes and tiny FBs even if a driver omits the "type" property. */
+  if (ptype > 0) return 0;
+  if (fb_w < 320u || fb_h < 240u) return 0;
+  return 1;
+}
+
 static int ensure_swap_buffer_locked(void) {
   if (g_swap_fb_id != 0u && g_swap_map != NULL) return 1;
   if (g_drm_fd < 0 || g_phys_w == 0u || g_phys_h == 0u) return 0;
@@ -607,10 +703,10 @@ static void destroy_swap_buffer_locked(void) {
   g_swap_size = 0u;
 }
 
-static void commit_plane_fb_locked(uint32_t fb_id) {
-  if (g_drm_fd < 0 || g_plane_id == 0u || g_fb_prop_id == 0u || fb_id == 0u) return;
+static int commit_plane_fb_locked(uint32_t fb_id, const char *phase) {
+  if (g_drm_fd < 0 || g_plane_id == 0u || g_fb_prop_id == 0u || fb_id == 0u) return -EINVAL;
   IoctlFn ri = get_real_ioctl();
-  if (!ri) return;
+  if (!ri) return -ENOSYS;
   uint32_t obj = g_plane_id;
   uint32_t cnt = 1u;
   uint32_t prop = g_fb_prop_id;
@@ -625,8 +721,14 @@ static void commit_plane_fb_locked(uint32_t fb_id) {
   req.prop_values_ptr = (uint64_t)(uintptr_t)&val;
   if (ri(g_drm_fd, DRM_IOCTL_MODE_ATOMIC, &req) != 0) {
     req.flags = 0u;
-    (void)ri(g_drm_fd, DRM_IOCTL_MODE_ATOMIC, &req);
+    if (ri(g_drm_fd, DRM_IOCTL_MODE_ATOMIC, &req) != 0) {
+      int e = errno;
+      ds_debug_log_event("commit_err phase=%s plane=%u fb=%u errno=%d",
+                         phase ? phase : "?", g_plane_id, fb_id, e);
+      return -e;
+    }
   }
+  return 0;
 }
 #endif /* CB_DS_HAVE_DRM_UAPI */
 
@@ -705,20 +807,10 @@ static int sync_dirty_cells_locked(void) {
       if (x1 > hdr->width) x1 = hdr->width;
       if (y1 > hdr->height) y1 = hdr->height;
 
-      for (uint32_t ly = y0; ly < y1; ++ly) {
-        const uint32_t *srow = src_base + (size_t)ly * hdr->stride_px;
-        for (uint32_t lx = x0; lx < x1; ++lx) {
-          uint32_t px = 0u, py = 0u;
-          cb_ds_logical_to_physical(lx, ly, hdr->width, hdr->height, rot, &px, &py);
-          if (px < g_phys_w && py < g_phys_h) {
-            size_t off = (size_t)py * g_swap_pitch + (size_t)px * 4u;
-            if (off + 4u <= g_swap_size) {
-              uint32_t v = srow[lx];
-              memcpy(g_swap_map + off, &v, 4u);
-            }
-          }
-        }
-      }
+      cb_ds_copy_cell_rotated(src_base, hdr->stride_px, hdr->width, hdr->height,
+                              x0, y0, x1, y1, rot,
+                              (uint32_t *)g_swap_map, g_swap_pitch / 4u,
+                              g_phys_w, g_phys_h, (size_t)(g_swap_size / 4u));
     }
   }
   g_last_frame_seq = seq;
@@ -730,12 +822,16 @@ static int sync_dirty_cells_locked(void) {
 
 static void deactivate_overlay_locked(void) {
   int was_active = g_overlay_active;
+  long open_diff = file_mtime_diff_s(kOpenPath);
+  int openmpc = is_file_fresh(kOpenMpcOpenPath);
+  ds_debug_log_event("deactivate was_active=%d open_diff=%ld openmpc=%d plane=%u orig_fb=%u swap_fb=%u",
+                     was_active, open_diff, openmpc, g_plane_id, g_orig_fb_id, g_swap_fb_id);
   g_overlay_active = 0;
   release_grab_touch();
   mark_all_midi_release_qlinks();
 #if CB_DS_HAVE_DRM_UAPI
   if (was_active && g_orig_fb_id != 0u) {
-    commit_plane_fb_locked(g_orig_fb_id);
+    (void)commit_plane_fb_locked(g_orig_fb_id, "restore");
   }
   destroy_swap_buffer_locked();
 #else
@@ -779,7 +875,11 @@ static void *worker_main(void *arg) {
 #if CB_DS_HAVE_DRM_UAPI
     if (just_activated || dirty) {
       g_overlay_active = 1;
-      commit_plane_fb_locked(g_swap_fb_id);
+      if (just_activated) {
+        ds_debug_log_event("activate plane=%u swap_fb=%u orig_fb=%u phys=%ux%u rot=%u",
+                           g_plane_id, g_swap_fb_id, g_orig_fb_id, phys_w, phys_h, rot);
+      }
+      (void)commit_plane_fb_locked(g_swap_fb_id, just_activated ? "activate" : "update");
     }
 #else
     (void)dirty;
@@ -858,15 +958,33 @@ static int handle_ioctl_common(int fd, unsigned long request, void *arg) {
             fbinfo.fb_id = fb_id;
             if (ri(fd, DRM_IOCTL_MODE_GETFB, &fbinfo) == 0 &&
                 fbinfo.width > 0u && fbinfo.height > 0u) {
+              int ptype = -1;
+              if (!is_primary_plane_candidate(fd, obj_id, fbinfo.width, fbinfo.height, &ptype)) {
+                if (obj_id != g_last_skip_obj || fb_id != g_last_skip_fb) {
+                  g_last_skip_obj = obj_id;
+                  g_last_skip_fb = fb_id;
+                  ds_debug_log_event("plane_skip obj=%u fb=%u size=%ux%u type=%d",
+                                     obj_id, fb_id, fbinfo.width, fbinfo.height, ptype);
+                }
+                continue;
+              }
+              uint32_t new_rot = (g_rot_override >= 0)
+                                     ? (uint32_t)g_rot_override
+                                     : ((fbinfo.width < fbinfo.height) ? 270u : 0u);
+              if (obj_id != g_plane_id || fb_id != g_orig_fb_id ||
+                  fbinfo.width != g_phys_w || fbinfo.height != g_phys_h ||
+                  new_rot != g_rotation) {
+                ds_debug_log_event("plane_set obj=%u prop=%u fb=%u size=%ux%u rot=%u type=%d active=%d",
+                                   obj_id, props[pi], fb_id, fbinfo.width, fbinfo.height,
+                                   new_rot, ptype, g_overlay_active);
+              }
               g_drm_fd = fd;
               g_plane_id = obj_id;
               g_fb_prop_id = props[pi];
               g_orig_fb_id = fb_id;
               g_phys_w = fbinfo.width;
               g_phys_h = fbinfo.height;
-              g_rotation = (g_rot_override >= 0)
-                               ? (uint32_t)g_rot_override
-                               : ((g_phys_w < g_phys_h) ? 270u : 0u);
+              g_rotation = new_rot;
               if (!g_ready_written) {
                 write_shim_ready(g_phys_w, g_phys_h, g_rotation);
                 g_ready_written = 1;
@@ -880,6 +998,12 @@ static int handle_ioctl_common(int fd, unsigned long request, void *arg) {
             saved_idx = pi;
             saved_val = vals[pi];
             vals[pi] = (uint64_t)g_swap_fb_id;
+            time_t now = time(NULL);
+            if (now != g_last_commit_log_sec) {
+              g_last_commit_log_sec = now;
+              ds_debug_log_event("atomic_swap obj=%u orig_fb=%llu swap_fb=%u flags=0x%x",
+                                 obj_id, (unsigned long long)saved_val, g_swap_fb_id, a->flags);
+            }
           }
         }
       }

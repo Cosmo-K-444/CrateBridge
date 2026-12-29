@@ -224,6 +224,42 @@ bool is_favorites_root_write_blocked(const std::string& norm_rel) {
   return norm_rel == kFavoritesFolderName;
 }
 
+bool should_expose_as_edisksd_drive(const std::string& folder_name) {
+  // Virtual cross-mount Favorites folder is not a physical block drive and
+  // blocks writes directly at its root.
+  return !folder_name.empty() && folder_name != kFavoritesFolderName;
+}
+
+std::string extract_mount_folder(const std::string& norm_rel) {
+  if (norm_rel.empty()) return "";
+  auto slash = norm_rel.find('/');
+  std::string first = (slash == std::string::npos) ? norm_rel : norm_rel.substr(0, slash);
+  if (first == kFavoritesFolderName) return "";
+  return first;
+}
+
+bool is_mount_root_rel(const std::string& norm_rel) {
+  return should_expose_as_edisksd_drive(norm_rel) &&
+         norm_rel.find('/') == std::string::npos;
+}
+
+std::uint32_t compute_mount_minor(const std::string& folder_name) {
+  if (!should_expose_as_edisksd_drive(folder_name)) return 0u;
+  std::uint64_t h = 14695981039346656037ULL;
+  for (unsigned char c : folder_name) {
+    h ^= static_cast<std::uint64_t>(c);
+    h *= 1099511628211ULL;
+  }
+  return static_cast<std::uint32_t>((h % 65534u) + 1u);
+}
+
+std::uint64_t encode_linux_dev_t(std::uint32_t dev_major, std::uint32_t dev_minor) {
+  return ((static_cast<std::uint64_t>(dev_minor) & 0xFFFFFF00ULL) << 12) |
+         (static_cast<std::uint64_t>(dev_minor) & 0xFFULL) |
+         ((static_cast<std::uint64_t>(dev_major) & 0xFFFULL) << 8) |
+         ((static_cast<std::uint64_t>(dev_major) & 0xFFFFF000ULL) << 32);
+}
+
 std::string sanitize_favorites_segment(const std::string& raw) {
   std::string out;
   out.reserve(raw.size());

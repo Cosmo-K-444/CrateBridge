@@ -2776,18 +2776,21 @@ void AppUi::hide_exit_copy_guard_modal() {
 }
 
 void AppUi::set_qlink_overlay_visible(bool visible) {
+  const bool was_visible = qlink_overlay_visible_;
   qlink_overlay_visible_ = visible;
   if (!visible) {
     qlink_hide_due_ms_ = 0;
   }
 #if CRATEBRIDGE_HAVE_LVGL
-  if (qlink_backdrop_) {
-    lv_obj_set_hidden(static_cast<lv_obj_t*>(qlink_backdrop_), !visible);
-    if (visible) lv_obj_move_foreground(static_cast<lv_obj_t*>(qlink_backdrop_));
-  }
-  if (qlink_overlay_) {
-    lv_obj_set_hidden(static_cast<lv_obj_t*>(qlink_overlay_), !visible);
-    if (visible) lv_obj_move_foreground(static_cast<lv_obj_t*>(qlink_overlay_));
+  if (visible != was_visible) {
+    if (qlink_backdrop_) {
+      lv_obj_set_hidden(static_cast<lv_obj_t*>(qlink_backdrop_), !visible);
+      if (visible) lv_obj_move_foreground(static_cast<lv_obj_t*>(qlink_backdrop_));
+    }
+    if (qlink_overlay_) {
+      lv_obj_set_hidden(static_cast<lv_obj_t*>(qlink_overlay_), !visible);
+      if (visible) lv_obj_move_foreground(static_cast<lv_obj_t*>(qlink_overlay_));
+    }
   }
 #endif
   if (visible) update_qlink_overlay();
@@ -4968,12 +4971,15 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
   }
 
   // Flush coalesced/dirty Q-Link and transport UI updates at most once per tick.
+  bool updated_qlink_this_tick = false;
   if (transport_ui_dirty_) {
     transport_ui_dirty_ = false;
     update_transport_labels();
+    updated_qlink_this_tick = true;
   } else if (qlink_overlay_dirty_) {
     qlink_overlay_dirty_ = false;
     update_qlink_overlay();
+    updated_qlink_this_tick = true;
   }
   if (waveform_seek_dirty_) {
     waveform_seek_dirty_ = false;
@@ -5022,7 +5028,7 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
       invalidate_waveform_for_node(loaded_waveform_node_id_);
     }
   }
-  if (qlink_overlay_visible_ && svc_.player && svc_.player->is_playing()) {
+  if (!updated_qlink_this_tick && qlink_overlay_visible_ && svc_.player && svc_.player->is_playing()) {
     update_qlink_overlay();
   }
 

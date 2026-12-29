@@ -267,7 +267,6 @@ int main(int argc, char** argv) {
   using clock = std::chrono::steady_clock;
   auto last_tick = clock::now();
   auto last_hb = last_tick;
-  auto last_open_touch = last_tick;
   bool overlay_visible = overlay_mode;
   if (overlay_mode) {
     overlay_display.set_visible(true);
@@ -281,9 +280,7 @@ int main(int argc, char** argv) {
         overlay_visible = !overlay_visible;
         rawmidi.reset_forwarded_state();
         overlay_display.set_visible(overlay_visible);
-        if (overlay_visible) {
-          last_open_touch = clock::now();
-        } else {
+        if (!overlay_visible) {
           ui.release_idle_preview_memory();
         }
       }
@@ -314,6 +311,8 @@ int main(int argc, char** argv) {
     }
 
     if (overlay_mode) {
+      // Background keepalive thread refreshes <dir>/open while UI stays alive.
+      overlay_display.note_ui_alive();
       if (overlay_display.take_exit_request()) {
         ui.request_exit();
       }
@@ -326,10 +325,7 @@ int main(int argc, char** argv) {
       for (const auto& ev : all_evs) {
         ui.handle_control_event(ev);
       }
-      if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_open_touch).count() >= 1000) {
-        overlay_display.touch_keepalive();
-        last_open_touch = now;
-      }
+      overlay_display.note_ui_alive();
     } else {
       for (const auto& ev : rawmidi.poll_events()) {
         ui.handle_control_event(ev);

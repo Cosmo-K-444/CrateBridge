@@ -1195,40 +1195,79 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(ov_pp.position_sec() == 0.0);
   }
 
-  // Phase 2.1 fixes: per-port forwarded MIDI isolation, reset_forwarded_state,
-  // full CC 100 two's-complement decoding, touch-flicker preservation + leap guard,
-  // fractional Pitch/BPM + live Seek seeding, and mountinfo formatter.
+  // Phase 2.2 fixes: relative two's-complement CC 16-19 on Private, Public dedup
+  // + fallback, cb_ds_copy_cell_rotated equivalence across 0/90/180/270, touch-flicker
+  // preservation + leap guard, fractional Pitch/BPM + live Seek seeding, mountinfo
+  // formatting, and per-mount VFS dev_t / Favorites exclusion helpers.
   {
-    RawMidiInput rm;
-    // Seed Q-Link 1 on port hw:1,0,0 at d2=10, then interleave hw:1,0,1 at d2=110.
-    // Neither port may contaminate the other's last_qlink_cc or running status.
-    const std::uint8_t p0_seed[] = {0xB0, 16, 10};
-    const std::uint8_t p1_seed[] = {0xB0, 16, 110};
-    const std::uint8_t p0_step[] = {16, 12};   // running status on hw:1,0,0 -> delta +2
-    const std::uint8_t p1_step[] = {16, 107};  // running status on hw:1,0,1 -> delta -3
-    CHECK(rm.feed_bytes_from("hw:1,0,0", p0_seed, sizeof(p0_seed)).empty());
-    CHECK(rm.feed_bytes_from("hw:1,0,1", p1_seed, sizeof(p1_seed)).empty());
-    auto e0 = rm.feed_bytes_from("hw:1,0,0", p0_step, sizeof(p0_step));
-    auto e1 = rm.feed_bytes_from("hw:1,0,1", p1_step, sizeof(p1_step));
-    CHECK(e0.size() == 1u && e0[0].action == ControlAction::AdjustSeekOffset && e0[0].value == 2);
-    CHECK(e1.size() == 1u && e1[0].action == ControlAction::AdjustSeekOffset && e1[0].value == -3);
+    // 1) cb_ds_copy_cell_rotated equivalence against cb_ds_logical_to_physical().
+    const std::uint32_t lw2 = 64u, lh2 = 32u;
+    std::vector<std::uint32_t> src(lw2 * lh2);
+    for (std::uint32_t y = 0u; y < lh2; ++y) {
+      for (std::uint32_t x = 0u; x < lw2; ++x) {
+        src[y * lw2 + x] = 0x10000000u | (y << 8) | x;
+      }
+    }
+    const std::uint32_t rots2[4] = {0u, 90u, 180u, 270u};
+    for (std::uint32_t rot : rots2) {
+      const std::uint32_t pw = (rot == 90u || rot == 270u) ? lh2 : lw2;
+      const std::uint32_t ph = (rot == 90u || rot == 270u) ? lw2 : lh2;
+      std::vector<std::uint32_t> dst_fast(pw * ph, 0u);
+      std::vector<std::uint32_t> dst_ref(pw * ph, 0u);
+      cb_ds_copy_cell_rotated(src.data(), lw2, lw2, lh2, 7u, 5u, 49u, 21u, rot,
+                              dst_fast.data(), pw, pw, ph, dst_fast.size());
+      for (std::uint32_t ly = 5u; ly < 21u; ++ly) {
+        for (std::uint32_t lx = 7u; lx < 49u; ++lx) {
+          std::uint32_t px = 0u, py = 0u;
+          cb_ds_logical_to_physical(lx, ly, lw2, lh2, rot, &px, &py);
+          dst_ref[py * pw + px] = src[ly * lw2 + lx];
+        }
+      }
+      CHECK(dst_fast == dst_ref);
+    }
 
-    // Capacitive touch flicker MUST NOT swallow next CC tick.
+    // 2) Public-only fallback (before Private emits Q-Link traffic).
+    RawMidiInput rm;
+    const std::uint8_t p0_seed[] = {0xB0, 16, 10};
+    const std::uint8_t p0_step[] = {16, 12};   // running status -> delta +2
+    CHECK(rm.feed_bytes_from("hw:1,0,0", p0_seed, sizeof(p0_seed)).empty());
+    auto e0 = rm.feed_bytes_from("hw:1,0,0", p0_step, sizeof(p0_step));
+    CHECK(e0.size() == 1u && e0[0].action == ControlAction::AdjustSeekOffset && e0[0].value == 2);
+
+    // Capacitive touch flicker MUST NOT swallow next CC tick on Public fallback.
     const std::uint8_t flicker[] = {0x80, 84, 0, 0x90, 84, 127, 0xB0, 16, 13};
     auto ef = rm.feed_bytes_from("hw:1,0,0", flicker, sizeof(flicker));
     CHECK(ef.size() == 3u && ef[2].action == ControlAction::AdjustSeekOffset && ef[2].value == 1);
 
-    // Large single-tick leap (>16) reseeds silently without jumping.
+    // Large single-tick leap (>16) reseeds silently on Public fallback.
     const std::uint8_t leap[] = {0xB0, 16, 90};
     CHECK(rm.feed_bytes_from("hw:1,0,0", leap, sizeof(leap)).empty());
     const std::uint8_t after_leap[] = {0xB0, 16, 91};
     auto eal = rm.feed_bytes_from("hw:1,0,0", after_leap, sizeof(after_leap));
     CHECK(eal.size() == 1u && eal[0].value == 1);
 
-    // reset_forwarded_state() clears per-port tracking across overlay hide/reopen.
+    // 3) Private (hw:1,0,1) emits relative two's-complement CC 16-19:
+    //    no swallowed first tick, instant wrap reversal (1 <-> 127), 0/64 ignored.
+    const std::uint8_t priv_rel[] = {0xB0, 16, 1, 16, 2, 16, 127, 16, 126, 16, 0, 16, 64, 17, 125};
+    auto ep = rm.feed_bytes_from("hw:1,0,1", priv_rel, sizeof(priv_rel));
+    CHECK(ep.size() == 5u);
+    CHECK(ep[0].action == ControlAction::AdjustSeekOffset && ep[0].value == 1);
+    CHECK(ep[1].action == ControlAction::AdjustSeekOffset && ep[1].value == 2);
+    CHECK(ep[2].action == ControlAction::AdjustSeekOffset && ep[2].value == -1);
+    CHECK(ep[3].action == ControlAction::AdjustSeekOffset && ep[3].value == -2);
+    CHECK(ep[4].action == ControlAction::AdjustTargetBpm && ep[4].value == -3);
+
+    // Once Private has emitted Q-Link CC traffic, Public CC 16-19 is suppressed (no double-fire).
+    const std::uint8_t pub_dup[] = {0xB0, 16, 92};
+    CHECK(rm.feed_bytes_from("hw:1,0,0", pub_dup, sizeof(pub_dup)).empty());
+
+    // reset_forwarded_state() clears both per-port tracking and Private suppression.
     rm.reset_forwarded_state();
     const std::uint8_t reseed[] = {0xB0, 16, 50};
+    const std::uint8_t after_reseed[] = {16, 52};
     CHECK(rm.feed_bytes_from("hw:1,0,0", reseed, sizeof(reseed)).empty());
+    auto ear = rm.feed_bytes_from("hw:1,0,0", after_reseed, sizeof(after_reseed));
+    CHECK(ear.size() == 1u && ear[0].value == 2);
 
     // Wheel CC 100 full relative two's-complement decoding (1..63 -> +n, 65..127 -> -(128-n)).
     const std::uint8_t wh_raw[] = {0xB0, 100, 3, 100, 124, 100, 63, 100, 65, 100, 0, 100, 64};
@@ -1238,6 +1277,10 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(ew[1].action == ControlAction::ScrollList && ew[1].value == -4);
     CHECK(ew[2].action == ControlAction::ScrollList && ew[2].value == 63);
     CHECK(ew[3].action == ControlAction::ScrollList && ew[3].value == -63);
+    CHECK(RawMidiInput::decode_relative_cc(0) == 0);
+    CHECK(RawMidiInput::decode_relative_cc(64) == 0);
+    CHECK(RawMidiInput::decode_relative_cc(127) == -1);
+    CHECK(RawMidiInput::decode_relative_cc(1) == 1);
 
     // dispswap_midi.h strips multi-step CC 100 as well.
     CbDsMidiState ms2;
@@ -1275,7 +1318,7 @@ void test_vault_controls_ui_web_and_kit_builder() {
     AppUi::apply_qlink_bpm_delta(bpm, -3);
     CHECK(std::abs(bpm - 119.0) < 0.001);
 
-    // mountinfo path recognition and column formatting.
+    // mountinfo path recognition, column formatting, and per-mount dev_t helpers.
     CHECK(vfs::is_mountinfo_path("/proc/self/mountinfo"));
     CHECK(vfs::is_mountinfo_path("/proc/mountinfo"));
     CHECK(!vfs::is_mountinfo_path("/proc/mounts"));
@@ -1287,6 +1330,24 @@ void test_vault_controls_ui_web_and_kit_builder() {
         901, 1, 100, 200, "/dev/cratebridge_1", "/media/CrateBridge/Share", false);
     CHECK(mi_ro.find(" ro,nosuid,") != std::string::npos);
     CHECK(mi_ro.find(" - exfat /dev/cratebridge_1 ro,") != std::string::npos);
+
+    CHECK(!vfs::should_expose_as_edisksd_drive(""));
+    CHECK(!vfs::should_expose_as_edisksd_drive("Favorites"));
+    CHECK(vfs::should_expose_as_edisksd_drive("ShareA"));
+    CHECK(vfs::extract_mount_folder("").empty());
+    CHECK(vfs::extract_mount_folder("Favorites").empty());
+    CHECK(vfs::extract_mount_folder("Favorites/Drums").empty());
+    CHECK(vfs::extract_mount_folder("ShareA") == "ShareA");
+    CHECK(vfs::extract_mount_folder("ShareA/Drums/Kick.wav") == "ShareA");
+    CHECK(vfs::is_mount_root_rel("ShareA"));
+    CHECK(!vfs::is_mount_root_rel("ShareA/Drums"));
+    CHECK(!vfs::is_mount_root_rel("Favorites"));
+    const std::uint32_t min_a = vfs::compute_mount_minor("ShareA");
+    const std::uint32_t min_b = vfs::compute_mount_minor("ShareB");
+    CHECK(min_a >= 1u && min_b >= 1u && min_a != min_b);
+    CHECK(vfs::compute_mount_minor("Favorites") == 0u);
+    CHECK(vfs::encode_linux_dev_t(240u, 1u) == ((240ULL << 8) | 1ULL));
+    CHECK(vfs::encode_linux_dev_t(240u, 300u) == (((300ULL & 0xFFFFFF00ULL) << 12) | (300ULL & 0xFFULL) | (240ULL << 8)));
   }
 
   fs::remove_all(tmp);

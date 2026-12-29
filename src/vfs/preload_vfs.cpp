@@ -276,8 +276,43 @@ void vfs_log(const std::string& line) {
   errno = saved_errno;
 }
 
-static constexpr dev_t kSyntheticDev = 0x43425244;
 static constexpr std::int64_t kFallbackTimestamp = 1704067200;  // 2024-01-01T00:00:00Z
+
+std::mutex g_mount_dev_mutex;
+std::unordered_map<std::string, std::uint32_t> g_mount_minors;
+std::unordered_set<std::uint32_t> g_used_minors;
+
+std::uint32_t minor_for_mount_folder(const std::string& folder_name) {
+  if (!cratebridge::vfs::should_expose_as_edisksd_drive(folder_name)) return 0u;
+  std::lock_guard<std::mutex> lock(g_mount_dev_mutex);
+  auto it = g_mount_minors.find(folder_name);
+  if (it != g_mount_minors.end()) return it->second;
+  std::uint32_t m = cratebridge::vfs::compute_mount_minor(folder_name);
+  while (g_used_minors.count(m) > 0) {
+    m = (m % 65534u) + 1u;
+  }
+  g_mount_minors[folder_name] = m;
+  g_used_minors.insert(m);
+  return m;
+}
+
+dev_t dev_for_mount_folder(const std::string& folder_name) {
+  const std::uint32_t min = minor_for_mount_folder(folder_name);
+  return static_cast<dev_t>(
+      cratebridge::vfs::encode_linux_dev_t(cratebridge::vfs::kSyntheticDevMajor, min));
+}
+
+std::uint32_t minor_for_rel(const std::string& norm_rel) {
+  return minor_for_mount_folder(cratebridge::vfs::extract_mount_folder(norm_rel));
+}
+
+dev_t dev_for_rel(const std::string& norm_rel) {
+  return dev_for_mount_folder(cratebridge::vfs::extract_mount_folder(norm_rel));
+}
+
+int mount_id_for_rel(const std::string& norm_rel) {
+  return cratebridge::vfs::kSyntheticMountIdBase + static_cast<int>(minor_for_rel(norm_rel));
+}
 
 std::uint64_t fnv1a_64(const std::string& s) {
   std::uint64_t h = 14695981039346656037ULL;
@@ -641,27 +676,19 @@ std::unordered_map<FILE*, WriteFdInfo> g_write_fps;
 std::unordered_map<std::string, SessionTempInfo> g_session_temps;
 std::atomic<std::uint64_t> g_write_seq{0};
 
-bool is_tracked_vfs_fd(int fd) {
-  if (fd < 0) return false;
-  std::string rel;
-  if (lookup_dirfd(fd, rel)) return true;
-  std::lock_guard<std::mutex> lock(g_write_mutex);
-  return g_write_fds.find(fd) != g_write_fds.end();
-}
-
-std::uint32_t synthetic_dev_major() {
+std::uint32_t dev_major_of(dev_t dev) {
 #if defined(__linux__)
-  return static_cast<std::uint32_t>(major(kSyntheticDev));
+  return static_cast<std::uint32_t>(major(dev));
 #else
-  return static_cast<std::uint32_t>((kSyntheticDev >> 8) & 0xFFFu);
+  return static_cast<std::uint32_t>((dev >> 8) & 0xFFFu);
 #endif
 }
 
-std::uint32_t synthetic_dev_minor() {
+std::uint32_t dev_minor_of(dev_t dev) {
 #if defined(__linux__)
-  return static_cast<std::uint32_t>(minor(kSyntheticDev));
+  return static_cast<std::uint32_t>(minor(dev));
 #else
-  return static_cast<std::uint32_t>((kSyntheticDev & 0xFFu) | ((kSyntheticDev >> 12) & 0xFFF00u));
+  return static_cast<std::uint32_t>((dev & 0xFFu) | ((dev >> 12) & 0xFFF00u));
 #endif
 }
 
@@ -683,7 +710,7 @@ unsigned long synthetic_stat_flags() {
 }
 
 template <typename T>
-void fill_synthetic_statvfs(T* buf) {
+void fill_synthetic_statvfs(T* buf, dev_t dev) {
   std::memset(buf, 0, sizeof(*buf));
   buf->f_bsize = 4096;
   buf->f_frsize = 4096;
@@ -693,13 +720,13 @@ void fill_synthetic_statvfs(T* buf) {
   buf->f_files = 1000000;
   buf->f_ffree = 900000;
   buf->f_favail = 900000;
-  buf->f_fsid = static_cast<decltype(buf->f_fsid)>(kSyntheticDev);
+  buf->f_fsid = static_cast<decltype(buf->f_fsid)>(dev);
   buf->f_namemax = 255;
   buf->f_flag = synthetic_stat_flags();
 }
 
 template <typename T>
-void fill_synthetic_statfs(T* buf) {
+void fill_synthetic_statfs(T* buf, dev_t dev) {
   std::memset(buf, 0, sizeof(*buf));
   buf->f_type = 0x2011BAB0;  // exFAT
   buf->f_bsize = 4096;
@@ -709,8 +736,9 @@ void fill_synthetic_statfs(T* buf) {
   buf->f_bavail = 20971520;
   buf->f_files = 1000000;
   buf->f_ffree = 900000;
-  buf->f_fsid.__val[0] = static_cast<int>(kSyntheticDev & 0xFFFFFFFFu);
-  buf->f_fsid.__val[1] = static_cast<int>((static_cast<std::uint64_t>(kSyntheticDev) >> 32) ^ 0x43420001u);
+  const std::uint64_t fsid64 = static_cast<std::uint64_t>(dev);
+  buf->f_fsid.__val[0] = static_cast<int>(fsid64 & 0xFFFFFFFFULL);
+  buf->f_fsid.__val[1] = static_cast<int>((fsid64 >> 32) & 0xFFFFFFFFULL);
   buf->f_namelen = 255;
   buf->f_flags = static_cast<decltype(buf->f_flags)>(synthetic_stat_flags());
 }
@@ -933,7 +961,7 @@ time_t resolve_timestamp(std::int64_t mtime_sec) {
 void fill_stat_buf(struct stat* st, const std::string& norm_rel, const StatInfo& info) {
   const bool rw = allow_save_enabled();
   std::memset(st, 0, sizeof(*st));
-  st->st_dev = kSyntheticDev;
+  st->st_dev = dev_for_rel(norm_rel);
   st->st_ino = static_cast<ino_t>(compute_virtual_ino(norm_rel));
   st->st_mode = info.is_dir ? (S_IFDIR | (rw ? 0755 : 0555))
                             : (S_IFREG | (rw ? 0644 : 0444));
@@ -950,7 +978,7 @@ void fill_stat_buf(struct stat* st, const std::string& norm_rel, const StatInfo&
 void fill_stat64_buf(struct stat64* st, const std::string& norm_rel, const StatInfo& info) {
   const bool rw = allow_save_enabled();
   std::memset(st, 0, sizeof(*st));
-  st->st_dev = kSyntheticDev;
+  st->st_dev = dev_for_rel(norm_rel);
   st->st_ino = compute_virtual_ino(norm_rel);
   st->st_mode = info.is_dir ? (S_IFDIR | (rw ? 0755 : 0555))
                             : (S_IFREG | (rw ? 0644 : 0444));
@@ -967,19 +995,33 @@ void fill_stat64_buf(struct stat64* st, const std::string& norm_rel, const StatI
 #if defined(STATX_BASIC_STATS) && defined(SYS_statx)
 void fill_statx_buf(struct statx* stx, const std::string& norm_rel, const StatInfo& info) {
   const bool rw = allow_save_enabled();
+  const dev_t dev = dev_for_rel(norm_rel);
   std::memset(stx, 0, sizeof(*stx));
-  stx->stx_mask = STATX_TYPE | STATX_MODE | STATX_NLINK | STATX_INO | STATX_SIZE |
-                  STATX_BLOCKS | STATX_ATIME | STATX_MTIME | STATX_CTIME;
+  stx->stx_mask = STATX_TYPE | STATX_MODE | STATX_NLINK | STATX_UID | STATX_GID |
+                  STATX_INO | STATX_SIZE | STATX_BLOCKS |
+                  STATX_ATIME | STATX_MTIME | STATX_CTIME;
   stx->stx_blksize = 4096;
   stx->stx_nlink = info.is_dir ? 2 : 1;
+  stx->stx_uid = 0;
+  stx->stx_gid = 0;
   stx->stx_ino = static_cast<std::uint64_t>(compute_virtual_ino(norm_rel));
   stx->stx_mode = static_cast<std::uint16_t>(
       info.is_dir ? (S_IFDIR | (rw ? 0755 : 0555))
                   : (S_IFREG | (rw ? 0644 : 0444)));
   stx->stx_size = info.size;
   stx->stx_blocks = (info.size + 511) / 512;
-  stx->stx_dev_major = synthetic_dev_major();
-  stx->stx_dev_minor = synthetic_dev_minor();
+  stx->stx_dev_major = dev_major_of(dev);
+  stx->stx_dev_minor = dev_minor_of(dev);
+#ifdef STATX_MNT_ID
+  stx->stx_mask |= STATX_MNT_ID;
+  stx->stx_mnt_id = static_cast<std::uint64_t>(mount_id_for_rel(norm_rel));
+#endif
+#ifdef STATX_ATTR_MOUNT_ROOT
+  if (info.is_dir && cratebridge::vfs::is_mount_root_rel(norm_rel)) {
+    stx->stx_attributes_mask |= STATX_ATTR_MOUNT_ROOT;
+    stx->stx_attributes |= STATX_ATTR_MOUNT_ROOT;
+  }
+#endif
   std::int64_t ts = static_cast<std::int64_t>(resolve_timestamp(info.mtime));
   stx->stx_atime.tv_sec = ts;
   stx->stx_mtime.tv_sec = ts;
@@ -1018,12 +1060,14 @@ int check_access_virtual(const std::string& full_path, int mode, const char* hoo
   }
   if (((mode & W_OK) != 0 && !allow_save_enabled()) || ((mode & X_OK) != 0 && !info.is_dir)) {
     vfs_log(std::string("hook=") + hook_name + " path=" + full_path +
-            " mode=" + std::to_string(mode) + " rc=-1 errno=13");
+            " mode=" + std::to_string(mode) +
+            " allow_save=" + (allow_save_enabled() ? "1" : "0") + " rc=-1 errno=13");
     errno = EACCES;
     return -1;
   }
   vfs_log(std::string("hook=") + hook_name + " path=" + full_path +
-          " mode=" + std::to_string(mode) + " rc=0 errno=0");
+          " mode=" + std::to_string(mode) +
+          " allow_save=" + (allow_save_enabled() ? "1" : "0") + " rc=0 errno=0");
   return 0;
 }
 
@@ -1350,6 +1394,8 @@ struct MountDescriptor {
   std::string label;
   std::string uuid;
   std::string mountpoint;
+  std::uint32_t dev_major = cratebridge::vfs::kSyntheticDevMajor;
+  std::uint32_t dev_minor = 0;
   std::uint64_t dev_number = 0;
 };
 
@@ -1366,26 +1412,30 @@ std::vector<MountDescriptor> query_daemon_mounts() {
   if (daemon_rpc({{"op", "list"}, {"path", ""}}, resp, err, 1500) &&
       resp.contains("entries") && resp["entries"].is_array()) {
     std::string root = normalized_vfs_root();
-    std::size_t index = 0;
     for (const auto& item : resp["entries"]) {
       if (!item.is_object()) continue;
       std::string folder = item.value("name", std::string{});
-      if (folder.empty()) continue;
-      ++index;
+      // Exclude virtual Favorites group root from synthetic edisksd drive objects.
+      if (!cratebridge::vfs::should_expose_as_edisksd_drive(folder)) continue;
       std::string label = item.value("label", std::string{});
       std::string share = item.value("share", std::string{});
       std::string subpath = item.value("subpath", std::string{});
       std::string display_label = cratebridge::vfs::format_display_label(label, share, subpath);
       if (display_label.empty()) display_label = folder;
-      std::string idx_str = std::to_string(index);
+      const std::uint32_t dmin = minor_for_mount_folder(folder);
+      const std::uint64_t dnum = cratebridge::vfs::encode_linux_dev_t(
+          cratebridge::vfs::kSyntheticDevMajor, dmin);
+      std::string idx_str = std::to_string(dmin);
       MountDescriptor md;
       md.obj_path = std::string(cratebridge::vfs::kSyntheticDriveObjectPrefix) + "_" + idx_str;
       md.sys_path = std::string(cratebridge::vfs::kSyntheticDriveSysPath) + "_" + idx_str;
       md.dev_node = std::string(cratebridge::vfs::kSyntheticDriveDevNode) + "_" + idx_str;
       md.label = display_label;
-      md.uuid = format_synthetic_uuid(index);
+      md.uuid = format_synthetic_uuid(dmin);
       md.mountpoint = join_rel(root, folder);
-      md.dev_number = static_cast<std::uint64_t>(kSyntheticDev);
+      md.dev_major = cratebridge::vfs::kSyntheticDevMajor;
+      md.dev_minor = dmin;
+      md.dev_number = dnum;
       out.push_back(std::move(md));
     }
   }
@@ -1397,7 +1447,10 @@ std::vector<MountDescriptor> query_daemon_mounts() {
     fallback.label = cratebridge::vfs::kSyntheticDriveLabel;
     fallback.uuid = cratebridge::vfs::kSyntheticDriveUuid;
     fallback.mountpoint = normalized_vfs_root();
-    fallback.dev_number = static_cast<std::uint64_t>(kSyntheticDev);
+    fallback.dev_major = cratebridge::vfs::kSyntheticDevMajor;
+    fallback.dev_minor = 0u;
+    fallback.dev_number = cratebridge::vfs::encode_linux_dev_t(
+        cratebridge::vfs::kSyntheticDevMajor, 0u);
     out.push_back(std::move(fallback));
   }
   return out;
@@ -1474,6 +1527,9 @@ bool dbus_append_synthetic_object(LibDbusApi& a, DbusIterBuf* root_arr,
     if (!ok) return false;
   }
 
+  vfs_log("edisksd_obj lib=libdbus-1 mp=" + md.mountpoint +
+          " dev=" + std::to_string(md.dev_major) + ":" + std::to_string(md.dev_minor) +
+          " allow_save=" + (allow_save_enabled() ? "1" : "0"));
   bool ok = a.iter_close_container(&obj_ent, &ifaces_arr) != 0;
   if (!a.iter_close_container(root_arr, &obj_ent)) ok = false;
   return ok;
@@ -1712,6 +1768,9 @@ bool sdbus_append_synthetic_object(SdBusApi& a, void* dst, const MountDescriptor
       a.msg_close_container(dst) < 0) {
     return false;
   }
+  vfs_log("edisksd_obj lib=sd-bus mp=" + md.mountpoint +
+          " dev=" + std::to_string(md.dev_major) + ":" + std::to_string(md.dev_minor) +
+          " allow_save=" + (allow_save_enabled() ? "1" : "0"));
   return a.msg_close_container(dst) >= 0 && a.msg_close_container(dst) >= 0;
 }
 
@@ -1765,6 +1824,8 @@ struct SyntheticMntEnt {
   std::string dir;
   std::string type;
   std::string opts;
+  std::uint32_t dev_major = cratebridge::vfs::kSyntheticDevMajor;
+  std::uint32_t dev_minor = 0;
 };
 
 struct SyntheticMntState {
@@ -1791,6 +1852,8 @@ std::vector<SyntheticMntEnt> build_synthetic_mnt_entries() {
         md.mountpoint,
         cratebridge::vfs::kSyntheticDriveFsType,
         opts,
+        md.dev_major,
+        md.dev_minor,
     });
   }
   return out;
@@ -1817,14 +1880,12 @@ int open_synthetic_mounts_fd(const char* orig_path, int flags, bool is_mountinfo
 
   auto extras = build_synthetic_mnt_entries();
   const bool rw = allow_save_enabled();
-  const std::uint32_t dmaj = synthetic_dev_major();
-  const std::uint32_t dmin = synthetic_dev_minor();
-  int mount_id = 900;
   for (const auto& e : extras) {
     if (content.find(" " + e.dir + " ") != std::string::npos) continue;
     if (is_mountinfo) {
+      const int mount_id = cratebridge::vfs::kSyntheticMountIdBase + static_cast<int>(e.dev_minor);
       content += cratebridge::vfs::format_mountinfo_entry(
-          mount_id++, 1, dmaj, dmin, e.fsname, e.dir, rw);
+          mount_id, 1, e.dev_major, e.dev_minor, e.fsname, e.dir, rw);
     } else {
       content += cratebridge::vfs::format_mtab_entry(e.fsname, e.dir, rw);
     }
@@ -2643,7 +2704,7 @@ int fstat(int fd, struct stat* statbuf) noexcept {
   int rc = rf(fd, statbuf);
   if (rc == 0) {
     const bool rw = allow_save_enabled();
-    statbuf->st_dev = kSyntheticDev;
+    statbuf->st_dev = dev_for_rel(rel);
     statbuf->st_ino = static_cast<ino_t>(compute_virtual_ino(rel));
     statbuf->st_mode = S_IFREG | (rw ? 0644 : 0444);
   }
@@ -2671,7 +2732,7 @@ int fstat64(int fd, struct stat64* statbuf) noexcept {
   int rc = rf(fd, statbuf);
   if (rc == 0) {
     const bool rw = allow_save_enabled();
-    statbuf->st_dev = kSyntheticDev;
+    statbuf->st_dev = dev_for_rel(rel);
     statbuf->st_ino = compute_virtual_ino(rel);
     statbuf->st_mode = S_IFREG | (rw ? 0644 : 0444);
   }
@@ -2698,7 +2759,7 @@ int __fxstat(int ver, int fd, struct stat* statbuf) noexcept {
   int rc = rf(ver, fd, statbuf);
   if (rc == 0) {
     const bool rw = allow_save_enabled();
-    statbuf->st_dev = kSyntheticDev;
+    statbuf->st_dev = dev_for_rel(rel);
     statbuf->st_ino = static_cast<ino_t>(compute_virtual_ino(rel));
     statbuf->st_mode = S_IFREG | (rw ? 0644 : 0444);
   }
@@ -2725,7 +2786,7 @@ int __fxstat64(int ver, int fd, struct stat64* statbuf) noexcept {
   int rc = rf(ver, fd, statbuf);
   if (rc == 0) {
     const bool rw = allow_save_enabled();
-    statbuf->st_dev = kSyntheticDev;
+    statbuf->st_dev = dev_for_rel(rel);
     statbuf->st_ino = compute_virtual_ino(rel);
     statbuf->st_mode = S_IFREG | (rw ? 0644 : 0444);
   }
@@ -3251,9 +3312,12 @@ int statvfs(const char* path, struct statvfs* buf) noexcept {
     return rs(path, buf);
   }
   HookGuard guard;
-  fill_synthetic_statvfs(buf);
+  auto rel = cratebridge::vfs::strip_vfs_prefix(path, vfs_root());
+  const dev_t dev = dev_for_rel(rel.ok() ? rel.value : "");
+  fill_synthetic_statvfs(buf, dev);
   vfs_log(std::string("hook=statvfs path=") + path + " rc=0 f_flag=" +
-          std::to_string(buf->f_flag) + " f_fsid=" + std::to_string(buf->f_fsid));
+          std::to_string(buf->f_flag) + " f_fsid=" + std::to_string(buf->f_fsid) +
+          " allow_save=" + (allow_save_enabled() ? "1" : "0"));
   return 0;
 }
 
@@ -3266,9 +3330,12 @@ int statvfs64(const char* path, struct statvfs64* buf) noexcept {
     return rs(path, buf);
   }
   HookGuard guard;
-  fill_synthetic_statvfs(buf);
+  auto rel = cratebridge::vfs::strip_vfs_prefix(path, vfs_root());
+  const dev_t dev = dev_for_rel(rel.ok() ? rel.value : "");
+  fill_synthetic_statvfs(buf, dev);
   vfs_log(std::string("hook=statvfs64 path=") + path + " rc=0 f_flag=" +
-          std::to_string(buf->f_flag) + " f_fsid=" + std::to_string(buf->f_fsid));
+          std::to_string(buf->f_flag) + " f_fsid=" + std::to_string(buf->f_fsid) +
+          " allow_save=" + (allow_save_enabled() ? "1" : "0"));
   return 0;
 }
 
@@ -3281,10 +3348,13 @@ int statfs(const char* path, struct statfs* buf) noexcept {
     return rs(path, buf);
   }
   HookGuard guard;
-  fill_synthetic_statfs(buf);
+  auto rel = cratebridge::vfs::strip_vfs_prefix(path, vfs_root());
+  const dev_t dev = dev_for_rel(rel.ok() ? rel.value : "");
+  fill_synthetic_statfs(buf, dev);
   vfs_log(std::string("hook=statfs path=") + path + " rc=0 f_flags=" +
           std::to_string(buf->f_flags) + " f_fsid=" +
-          std::to_string(buf->f_fsid.__val[0]) + ":" + std::to_string(buf->f_fsid.__val[1]));
+          std::to_string(buf->f_fsid.__val[0]) + ":" + std::to_string(buf->f_fsid.__val[1]) +
+          " allow_save=" + (allow_save_enabled() ? "1" : "0"));
   return 0;
 }
 
@@ -3297,10 +3367,13 @@ int statfs64(const char* path, struct statfs64* buf) noexcept {
     return rs(path, buf);
   }
   HookGuard guard;
-  fill_synthetic_statfs(buf);
+  auto rel = cratebridge::vfs::strip_vfs_prefix(path, vfs_root());
+  const dev_t dev = dev_for_rel(rel.ok() ? rel.value : "");
+  fill_synthetic_statfs(buf, dev);
   vfs_log(std::string("hook=statfs64 path=") + path + " rc=0 f_flags=" +
           std::to_string(buf->f_flags) + " f_fsid=" +
-          std::to_string(buf->f_fsid.__val[0]) + ":" + std::to_string(buf->f_fsid.__val[1]));
+          std::to_string(buf->f_fsid.__val[0]) + ":" + std::to_string(buf->f_fsid.__val[1]) +
+          " allow_save=" + (allow_save_enabled() ? "1" : "0"));
   return 0;
 }
 
@@ -3308,13 +3381,16 @@ int statfs64(const char* path, struct statfs64* buf) noexcept {
 int fstatvfs(int fd, struct statvfs* buf) noexcept {
   FstatvfsFn rs = real_fstatvfs();
   if (!rs) { errno = EIO; return -1; }
-  if (!buf || g_in_hook || !hooks_enabled_for_process() || !is_tracked_vfs_fd(fd)) {
+  std::string rel;
+  bool is_dir = false;
+  if (!buf || g_in_hook || !hooks_enabled_for_process() || !lookup_tracked_fd_stat(fd, rel, is_dir)) {
     return rs(fd, buf);
   }
   HookGuard guard;
-  fill_synthetic_statvfs(buf);
+  fill_synthetic_statvfs(buf, dev_for_rel(rel));
   vfs_log("hook=fstatvfs fd=" + std::to_string(fd) + " rc=0 f_flag=" +
-          std::to_string(buf->f_flag) + " f_fsid=" + std::to_string(buf->f_fsid));
+          std::to_string(buf->f_flag) + " f_fsid=" + std::to_string(buf->f_fsid) +
+          " allow_save=" + (allow_save_enabled() ? "1" : "0"));
   return 0;
 }
 
@@ -3322,13 +3398,16 @@ int fstatvfs(int fd, struct statvfs* buf) noexcept {
 int fstatvfs64(int fd, struct statvfs64* buf) noexcept {
   Fstatvfs64Fn rs = real_fstatvfs64();
   if (!rs) { errno = EIO; return -1; }
-  if (!buf || g_in_hook || !hooks_enabled_for_process() || !is_tracked_vfs_fd(fd)) {
+  std::string rel;
+  bool is_dir = false;
+  if (!buf || g_in_hook || !hooks_enabled_for_process() || !lookup_tracked_fd_stat(fd, rel, is_dir)) {
     return rs(fd, buf);
   }
   HookGuard guard;
-  fill_synthetic_statvfs(buf);
+  fill_synthetic_statvfs(buf, dev_for_rel(rel));
   vfs_log("hook=fstatvfs64 fd=" + std::to_string(fd) + " rc=0 f_flag=" +
-          std::to_string(buf->f_flag) + " f_fsid=" + std::to_string(buf->f_fsid));
+          std::to_string(buf->f_flag) + " f_fsid=" + std::to_string(buf->f_fsid) +
+          " allow_save=" + (allow_save_enabled() ? "1" : "0"));
   return 0;
 }
 
@@ -3336,14 +3415,17 @@ int fstatvfs64(int fd, struct statvfs64* buf) noexcept {
 int fstatfs(int fd, struct statfs* buf) noexcept {
   FstatfsFn rs = real_fstatfs();
   if (!rs) { errno = EIO; return -1; }
-  if (!buf || g_in_hook || !hooks_enabled_for_process() || !is_tracked_vfs_fd(fd)) {
+  std::string rel;
+  bool is_dir = false;
+  if (!buf || g_in_hook || !hooks_enabled_for_process() || !lookup_tracked_fd_stat(fd, rel, is_dir)) {
     return rs(fd, buf);
   }
   HookGuard guard;
-  fill_synthetic_statfs(buf);
+  fill_synthetic_statfs(buf, dev_for_rel(rel));
   vfs_log("hook=fstatfs fd=" + std::to_string(fd) + " rc=0 f_flags=" +
           std::to_string(buf->f_flags) + " f_fsid=" +
-          std::to_string(buf->f_fsid.__val[0]) + ":" + std::to_string(buf->f_fsid.__val[1]));
+          std::to_string(buf->f_fsid.__val[0]) + ":" + std::to_string(buf->f_fsid.__val[1]) +
+          " allow_save=" + (allow_save_enabled() ? "1" : "0"));
   return 0;
 }
 
@@ -3351,14 +3433,17 @@ int fstatfs(int fd, struct statfs* buf) noexcept {
 int fstatfs64(int fd, struct statfs64* buf) noexcept {
   Fstatfs64Fn rs = real_fstatfs64();
   if (!rs) { errno = EIO; return -1; }
-  if (!buf || g_in_hook || !hooks_enabled_for_process() || !is_tracked_vfs_fd(fd)) {
+  std::string rel;
+  bool is_dir = false;
+  if (!buf || g_in_hook || !hooks_enabled_for_process() || !lookup_tracked_fd_stat(fd, rel, is_dir)) {
     return rs(fd, buf);
   }
   HookGuard guard;
-  fill_synthetic_statfs(buf);
+  fill_synthetic_statfs(buf, dev_for_rel(rel));
   vfs_log("hook=fstatfs64 fd=" + std::to_string(fd) + " rc=0 f_flags=" +
           std::to_string(buf->f_flags) + " f_fsid=" +
-          std::to_string(buf->f_fsid.__val[0]) + ":" + std::to_string(buf->f_fsid.__val[1]));
+          std::to_string(buf->f_fsid.__val[0]) + ":" + std::to_string(buf->f_fsid.__val[1]) +
+          " allow_save=" + (allow_save_enabled() ? "1" : "0"));
   return 0;
 }
 

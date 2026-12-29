@@ -37,6 +37,12 @@ bool is_qlink_adjust_action(ControlAction a) {
 
 }  // namespace
 
+int RawMidiInput::decode_relative_cc(std::uint8_t d2) {
+  if (d2 >= 1u && d2 <= 63u) return static_cast<int>(d2);
+  if (d2 >= 65u && d2 <= 127u) return -static_cast<int>(128u - d2);
+  return 0;
+}
+
 void RawMidiInput::coalesce_qlink_events(std::vector<MappedEvent>& events) {
   if (events.size() < 2) return;
   std::vector<MappedEvent> out;
@@ -354,15 +360,17 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
       // are never swallowed; reset only on overlay hide/reopen or unseeded (<0).
       events.push_back(ControlMap::map(HardwareControlId::QLinkTouch,
                                        (qidx << 1) | (touched ? 1 : 0), shift_held_));
-    } else if (msg_type == 0xB0u && d1 == 100u &&
-               ((d2 >= 1u && d2 <= 63u) || (d2 >= 65u && d2 <= 127u))) {
-      int delta = (d2 <= 63u) ? static_cast<int>(d2)
-                              : -static_cast<int>(128u - d2);
-      events.push_back(ControlMap::map(HardwareControlId::DataEncoderTurn, delta, shift_held_));
+    } else if (msg_type == 0xB0u && d1 == 100u) {
+      int delta = decode_relative_cc(d2);
+      if (delta != 0) {
+        events.push_back(ControlMap::map(HardwareControlId::DataEncoderTurn, delta, shift_held_));
+      }
     } else if (msg_type == 0x90u && d1 == 111u && d2 == 127u) {
       events.push_back(ControlMap::map(HardwareControlId::DataEncoderPush, 1, shift_held_));
     } else if (msg_type == 0xB0u && d1 >= 16u && d1 <= 19u) {
       int qidx = static_cast<int>(d1 - 16u);
+      const bool is_private = (ps.device_id == "hw:1,0,1") ||
+                              (ps.name.find("Private") != std::string::npos);
       const std::int64_t now_ms = steady_now_ms();
       if (now_ms - ps.last_cc_log_ms[qidx] >= 100) {
         ps.last_cc_log_ms[qidx] = now_ms;
@@ -371,17 +379,26 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
            << " d2=" << static_cast<int>(d2) << " (0x" << hex_byte(d2) << ")";
         Logger::instance().log(LogLevel::Debug, "rawmidi", ss.str());
       }
-      if (ps.last_qlink_cc[qidx] < 0) {
-        // Seed on first CC (or after hide/reopen reset) with zero delta (no jump).
-        ps.last_qlink_cc[qidx] = static_cast<int>(d2);
-      } else {
-        int delta = static_cast<int>(d2) - ps.last_qlink_cc[qidx];
-        ps.last_qlink_cc[qidx] = static_cast<int>(d2);
-        // Guard against implausible single-tick leaps (e.g., bank switch while untouched).
-        if (delta != 0 && std::abs(delta) <= 16) {
-          HardwareControlId cid = static_cast<HardwareControlId>(
-              static_cast<int>(HardwareControlId::QLink1) + qidx);
+      HardwareControlId cid = static_cast<HardwareControlId>(
+          static_cast<int>(HardwareControlId::QLink1) + qidx);
+      if (is_private) {
+        // MPC Private port emits signed two's-complement relative deltas (1..63 / 65..127),
+        // matching stock MPC Q-Link rotation and data wheel CC 100.
+        private_qlink_seen_ = true;
+        int delta = decode_relative_cc(d2);
+        if (delta != 0) {
           events.push_back(ControlMap::map(cid, delta, shift_held_));
+        }
+      } else if (!private_qlink_seen_) {
+        // Fallback for Public-only setups where CC 16-19 sweep absolute 0..127.
+        if (ps.last_qlink_cc[qidx] < 0) {
+          ps.last_qlink_cc[qidx] = static_cast<int>(d2);
+        } else {
+          int delta = static_cast<int>(d2) - ps.last_qlink_cc[qidx];
+          ps.last_qlink_cc[qidx] = static_cast<int>(d2);
+          if (delta != 0 && std::abs(delta) <= 16) {
+            events.push_back(ControlMap::map(cid, delta, shift_held_));
+          }
         }
       }
     } else {
@@ -425,6 +442,7 @@ std::vector<MappedEvent> RawMidiInput::feed_bytes_from(const std::string& port_i
 
 void RawMidiInput::reset_forwarded_state() {
   forwarded_ports_.clear();
+  private_qlink_seen_ = false;
 }
 
 std::vector<std::string> RawMidiInput::recent_unmapped(std::size_t max_count) const {

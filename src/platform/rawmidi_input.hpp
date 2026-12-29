@@ -60,6 +60,7 @@ class RawMidiInput {
                                            std::size_t len);
   // Clears per-port forwarded overlay MIDI parser and Q-Link delta state.
   void reset_forwarded_state();
+  static int decode_relative_cc(std::uint8_t d2);
   static void coalesce_qlink_events(std::vector<MappedEvent>& events);
 
   // Recent unmapped MIDI messages for the Diagnostics view.
@@ -89,6 +90,7 @@ class RawMidiInput {
   std::vector<PortState> open_ports_;
   PortState test_port_{nullptr, "test", "test", 0, {0, 0}, 0, false, {}, {-1, -1, -1, -1}, {0, 0, 0, 0}, 0};
   std::map<std::string, PortState> forwarded_ports_;
+  bool private_qlink_seen_ = false;
   bool shift_held_ = false;
   std::atomic<std::uint64_t> bytes_rx_{0};
   std::atomic<std::uint64_t> msgs_rx_{0};

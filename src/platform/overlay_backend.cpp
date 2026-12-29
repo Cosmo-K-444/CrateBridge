@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -174,19 +175,66 @@ Error OverlayBackend::initialize(const std::string& dir,
   mode_.probe_summary = "OpenMPC-style SHM overlay rot=" + std::to_string(rot);
   active_ = true;
   visible_ = false;
+  keepalive_visible_.store(false);
+  note_ui_alive();
   touch_queue_.clear();
+#if defined(__linux__)
+  if (!memory_only_) {
+    keepalive_stop_.store(false);
+    keepalive_thread_ = std::thread([this]() { keepalive_loop(); });
+  }
+#endif
   return Error::success();
+}
+
+void OverlayBackend::note_ui_alive() {
+  using namespace std::chrono;
+  const auto ms = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+  ui_alive_ms_.store(ms);
+}
+
+void OverlayBackend::touch_keepalive_file() {
+#if defined(__linux__)
+  if (memory_only_ || open_path_.empty()) return;
+  int fd = ::open(open_path_.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+  if (fd >= 0) {
+    (void)::futimens(fd, nullptr);
+    ::close(fd);
+  }
+#endif
+}
+
+void OverlayBackend::keepalive_loop() {
+  using namespace std::chrono;
+  auto last_touch = steady_clock::now() - milliseconds(500);
+  while (!keepalive_stop_.load()) {
+    if (keepalive_visible_.load()) {
+      const auto now = steady_clock::now();
+      const auto now_ms = duration_cast<milliseconds>(now.time_since_epoch()).count();
+      const auto alive_age_ms = now_ms - ui_alive_ms_.load();
+      // Keep <dir>/open fresh during brief 2-3 s LVGL/render bursts, while
+      // still releasing MPC's framebuffer if the UI loop genuinely hangs (>5 s).
+      if (alive_age_ms < 5000 &&
+          duration_cast<milliseconds>(now - last_touch).count() >= 500) {
+        touch_keepalive_file();
+        last_touch = now;
+      }
+    }
+    std::this_thread::sleep_for(milliseconds(100));
+  }
 }
 
 void OverlayBackend::set_visible(bool visible) {
   visible_ = visible;
+  keepalive_visible_.store(visible);
+  if (visible) note_ui_alive();
   if (memory_only_ || open_path_.empty()) {
     if (visible && hdr_) cb_ds_mark_all_dirty(hdr_);
     return;
   }
 #if defined(__linux__)
   if (visible) {
-    touch_keepalive();
+    touch_keepalive_file();
     if (hdr_) {
       std::lock_guard<std::mutex> lock(fb_mutex_);
       cb_ds_mark_all_dirty(hdr_);
@@ -202,13 +250,8 @@ void OverlayBackend::set_visible(bool visible) {
 
 void OverlayBackend::touch_keepalive() {
   if (!visible_ || memory_only_ || open_path_.empty()) return;
-#if defined(__linux__)
-  int fd = ::open(open_path_.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
-  if (fd >= 0) {
-    (void)::futimens(fd, nullptr);
-    ::close(fd);
-  }
-#endif
+  note_ui_alive();
+  touch_keepalive_file();
 }
 
 void OverlayBackend::wake_shim() {
@@ -322,6 +365,11 @@ bool OverlayBackend::take_exit_request() {
 }
 
 void OverlayBackend::shutdown() {
+  keepalive_visible_.store(false);
+  keepalive_stop_.store(true);
+  if (keepalive_thread_.joinable()) {
+    keepalive_thread_.join();
+  }
   std::lock_guard<std::mutex> lock(fb_mutex_);
   visible_ = false;
 #if defined(__linux__)

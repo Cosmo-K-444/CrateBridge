@@ -30,6 +30,8 @@ inline constexpr const char* kSyntheticDriveFsType = "exfat";
 inline constexpr const char* kSyntheticDriveSysPath = "/sys/devices/virtual/block/cratebridge";
 inline constexpr const char* kSyntheticDriveDevNode = "/dev/cratebridge";
 inline constexpr const char* kFavoritesFolderName = "Favorites";
+inline constexpr std::uint32_t kSyntheticDevMajor = 240u;  // Linux local/experimental block major
+inline constexpr int kSyntheticMountIdBase = 900;
 
 struct VfsFrame {
   std::string json_control;
@@ -57,6 +59,11 @@ std::string format_mount_folder_name(const std::string& label,
                                      const std::string& subpath = "");
 bool is_favorites_path(const std::string& norm_rel);
 bool is_favorites_root_write_blocked(const std::string& norm_rel);
+bool should_expose_as_edisksd_drive(const std::string& folder_name);
+std::string extract_mount_folder(const std::string& norm_rel);
+bool is_mount_root_rel(const std::string& norm_rel);
+std::uint32_t compute_mount_minor(const std::string& folder_name);
+std::uint64_t encode_linux_dev_t(std::uint32_t dev_major, std::uint32_t dev_minor);
 std::string sanitize_favorites_segment(const std::string& raw);
 std::string normalize_favorites_mount_label(const std::string& raw_label);
 std::string make_unique_favorites_name(const std::string& raw_name,
