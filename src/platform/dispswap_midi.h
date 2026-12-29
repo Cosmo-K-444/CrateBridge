@@ -225,8 +225,9 @@ static inline void cb_ds_midi_filter(CbDsMidiState *st,
       cb_ds_emit_pass_msg(st, st->in_status, st->data, 2u, pass_buf, pass_cap, pass_len);
       continue;
     }
-    if (msg_type == 0xB0u && d1 == 100u && (d2 == 1u || d2 == 127u)) {
-      /* Data encoder turn: intercept & strip from MPC. */
+    if (msg_type == 0xB0u && d1 == 100u &&
+        ((d2 >= 1u && d2 <= 63u) || (d2 >= 65u && d2 <= 127u))) {
+      /* Data encoder turn (two's-complement relative 1..63 / 65..127): intercept & strip. */
       cb_ds_emit_fwd_msg(st->in_status, st->data, 2u, fwd_buf, fwd_cap, fwd_len);
       continue;
     }

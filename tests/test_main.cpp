@@ -1195,6 +1195,100 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(ov_pp.position_sec() == 0.0);
   }
 
+  // Phase 2.1 fixes: per-port forwarded MIDI isolation, reset_forwarded_state,
+  // full CC 100 two's-complement decoding, touch-flicker preservation + leap guard,
+  // fractional Pitch/BPM + live Seek seeding, and mountinfo formatter.
+  {
+    RawMidiInput rm;
+    // Seed Q-Link 1 on port hw:1,0,0 at d2=10, then interleave hw:1,0,1 at d2=110.
+    // Neither port may contaminate the other's last_qlink_cc or running status.
+    const std::uint8_t p0_seed[] = {0xB0, 16, 10};
+    const std::uint8_t p1_seed[] = {0xB0, 16, 110};
+    const std::uint8_t p0_step[] = {16, 12};   // running status on hw:1,0,0 -> delta +2
+    const std::uint8_t p1_step[] = {16, 107};  // running status on hw:1,0,1 -> delta -3
+    CHECK(rm.feed_bytes_from("hw:1,0,0", p0_seed, sizeof(p0_seed)).empty());
+    CHECK(rm.feed_bytes_from("hw:1,0,1", p1_seed, sizeof(p1_seed)).empty());
+    auto e0 = rm.feed_bytes_from("hw:1,0,0", p0_step, sizeof(p0_step));
+    auto e1 = rm.feed_bytes_from("hw:1,0,1", p1_step, sizeof(p1_step));
+    CHECK(e0.size() == 1u && e0[0].action == ControlAction::AdjustSeekOffset && e0[0].value == 2);
+    CHECK(e1.size() == 1u && e1[0].action == ControlAction::AdjustSeekOffset && e1[0].value == -3);
+
+    // Capacitive touch flicker MUST NOT swallow next CC tick.
+    const std::uint8_t flicker[] = {0x80, 84, 0, 0x90, 84, 127, 0xB0, 16, 13};
+    auto ef = rm.feed_bytes_from("hw:1,0,0", flicker, sizeof(flicker));
+    CHECK(ef.size() == 3u && ef[2].action == ControlAction::AdjustSeekOffset && ef[2].value == 1);
+
+    // Large single-tick leap (>16) reseeds silently without jumping.
+    const std::uint8_t leap[] = {0xB0, 16, 90};
+    CHECK(rm.feed_bytes_from("hw:1,0,0", leap, sizeof(leap)).empty());
+    const std::uint8_t after_leap[] = {0xB0, 16, 91};
+    auto eal = rm.feed_bytes_from("hw:1,0,0", after_leap, sizeof(after_leap));
+    CHECK(eal.size() == 1u && eal[0].value == 1);
+
+    // reset_forwarded_state() clears per-port tracking across overlay hide/reopen.
+    rm.reset_forwarded_state();
+    const std::uint8_t reseed[] = {0xB0, 16, 50};
+    CHECK(rm.feed_bytes_from("hw:1,0,0", reseed, sizeof(reseed)).empty());
+
+    // Wheel CC 100 full relative two's-complement decoding (1..63 -> +n, 65..127 -> -(128-n)).
+    const std::uint8_t wh_raw[] = {0xB0, 100, 3, 100, 124, 100, 63, 100, 65, 100, 0, 100, 64};
+    auto ew = rm.feed_bytes_from("hw:1,0,1", wh_raw, sizeof(wh_raw));
+    CHECK(ew.size() == 4u);
+    CHECK(ew[0].action == ControlAction::ScrollList && ew[0].value == 3);
+    CHECK(ew[1].action == ControlAction::ScrollList && ew[1].value == -4);
+    CHECK(ew[2].action == ControlAction::ScrollList && ew[2].value == 63);
+    CHECK(ew[3].action == ControlAction::ScrollList && ew[3].value == -63);
+
+    // dispswap_midi.h strips multi-step CC 100 as well.
+    CbDsMidiState ms2;
+    cb_ds_midi_init(&ms2);
+    CbDsExitNotes no_ex{};
+    std::uint8_t pass2[64]{}, fwd2[64]{};
+    std::size_t p2 = 0u, f2 = 0u;
+    int er2 = 0;
+    const std::uint8_t wh_fast[] = {0xB0, 100, 4, 100, 125};
+    cb_ds_midi_filter(&ms2, 1, &no_ex, wh_fast, sizeof(wh_fast),
+                      pass2, sizeof(pass2), &p2, fwd2, sizeof(fwd2), &f2, &er2);
+    CHECK(p2 == 0u && f2 == 6u && fwd2[2] == 4 && fwd2[5] == 125);
+
+    // Live-playback Seek seeding prevents jump-back from stale seek_ratio_.
+    float sr = 0.0f;
+    AppUi::apply_qlink_seek_delta(sr, true, 0.60, 1);
+    CHECK(std::abs(sr - (0.60f + 1.0f / 127.0f)) < 0.001f);
+    AppUi::apply_qlink_seek_delta(sr, false, 0.10, -2);
+    CHECK(std::abs(sr - (0.60f - 1.0f / 127.0f)) < 0.001f);
+
+    // Fractional accumulators: Pitch (4 ticks/st) and BPM (0.5 BPM/tick).
+    int p_acc = 0, p_semi = 0;
+    AppUi::apply_qlink_pitch_delta(p_acc, p_semi, 3);
+    CHECK(p_semi == 0 && p_acc == 3);
+    AppUi::apply_qlink_pitch_delta(p_acc, p_semi, 1);
+    CHECK(p_semi == 1 && p_acc == 0);
+    AppUi::apply_qlink_pitch_delta(p_acc, p_semi, -4);
+    CHECK(p_semi == 0 && p_acc == 0);
+    AppUi::apply_qlink_pitch_delta(p_acc, p_semi, -50);
+    CHECK(p_semi == -12 && p_acc == 0);  // rail clears accumulator for instant reverse
+
+    double bpm = 120.0;
+    AppUi::apply_qlink_bpm_delta(bpm, 1);
+    CHECK(std::abs(bpm - 120.5) < 0.001);
+    AppUi::apply_qlink_bpm_delta(bpm, -3);
+    CHECK(std::abs(bpm - 119.0) < 0.001);
+
+    // mountinfo path recognition and column formatting.
+    CHECK(vfs::is_mountinfo_path("/proc/self/mountinfo"));
+    CHECK(vfs::is_mountinfo_path("/proc/mountinfo"));
+    CHECK(!vfs::is_mountinfo_path("/proc/mounts"));
+    std::string mi_rw = vfs::format_mountinfo_entry(
+        900, 1, 100, 200, "/dev/cratebridge_1", "/media/CrateBridge/Test Share", true);
+    CHECK(mi_rw.find("900 1 100:200 / /media/CrateBridge/Test\\040Share rw,") == 0);
+    CHECK(mi_rw.find(" - exfat /dev/cratebridge_1 rw,fmask=0022,dmask=0022") != std::string::npos);
+    std::string mi_ro = vfs::format_mountinfo_entry(
+        901, 1, 100, 200, "/dev/cratebridge_1", "/media/CrateBridge/Share", false);
+    CHECK(mi_ro.find(" ro,nosuid,") != std::string::npos);
+    CHECK(mi_ro.find(" - exfat /dev/cratebridge_1 ro,") != std::string::npos);
+  }
+
   fs::remove_all(tmp);
 }
 

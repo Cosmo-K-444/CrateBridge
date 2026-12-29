@@ -118,6 +118,11 @@ static int g_touch_min_y = 0, g_touch_max_y = 4095;
 static int g_touch_raw_x = 0, g_touch_raw_y = 0;
 static int g_touch_pressed = 0;
 static int g_send_sock = -1;
+static pthread_mutex_t g_sock_mu = PTHREAD_MUTEX_INITIALIZER;
+static char g_debug_log_path[256];
+static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
+static size_t g_debug_log_bytes = 0u;
+static time_t g_last_log_sec[2] = {0, 0};
 
 /* RawMIDI handle tracking (protected by g_midi_mu). */
 typedef struct MidiHandleEntry {
@@ -227,34 +232,81 @@ static void parse_env_config(void) {
       while (*p == ',' || *p == ' ' || *p == '\t') ++p;
     }
   }
+  const char *dlp = getenv("CRATEBRIDGE_DISPSWAP_LOG");
+  if (dlp && dlp[0] != '\0') {
+    strncpy(g_debug_log_path, dlp, sizeof(g_debug_log_path) - 1u);
+    g_debug_log_path[sizeof(g_debug_log_path) - 1u] = '\0';
+    struct stat st;
+    if (stat(g_debug_log_path, &st) == 0 && st.st_size > 0) {
+      g_debug_log_bytes = (size_t)st.st_size;
+    }
+  } else {
+    g_debug_log_path[0] = '\0';
+  }
+}
+
+static void ds_debug_log_midi(uint8_t port_tag, int active,
+                              const uint8_t *raw, size_t raw_len,
+                              size_t pass_len, size_t fwd_len) {
+  if (g_debug_log_path[0] == '\0') return;
+  size_t tidx = (port_tag == 1u) ? 1u : 0u;
+  time_t now = time(NULL);
+  pthread_mutex_lock(&g_log_mu);
+  /* Cap log at 512 KB and rate-limit per port (1 line/sec) to avoid flooding /tmp. */
+  if (g_debug_log_bytes >= 524288u || now == g_last_log_sec[tidx]) {
+    pthread_mutex_unlock(&g_log_mu);
+    return;
+  }
+  g_last_log_sec[tidx] = now;
+  int fd = open(g_debug_log_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+  if (fd >= 0) {
+    size_t stripped = (raw_len > pass_len) ? (raw_len - pass_len) : 0u;
+    char line[256];
+    int pos = snprintf(line, sizeof(line),
+                       "t=%ld port=%u active=%d rx=%zu pass=%zu fwd=%zu strip=%zu bytes=",
+                       (long)now, (unsigned)port_tag, active, raw_len, pass_len, fwd_len, stripped);
+    size_t show = (raw_len < 12u) ? raw_len : 12u;
+    for (size_t i = 0u; i < show && pos > 0 && (size_t)pos + 4u < sizeof(line); ++i) {
+      pos += snprintf(line + pos, sizeof(line) - (size_t)pos, "%02X ", raw[i]);
+    }
+    if (pos > 0 && (size_t)pos + 1u < sizeof(line)) {
+      line[pos++] = '\n';
+      ssize_t wr = write(fd, line, (size_t)pos);
+      if (wr > 0) g_debug_log_bytes += (size_t)wr;
+    }
+    close(fd);
+  }
+  pthread_mutex_unlock(&g_log_mu);
 }
 
 static int is_matching_mpc_midi_name(const char *name, uint8_t *out_tag) {
   if (!name || name[0] == '\0') return 0;
-  if (strstr(name, "Private") != NULL || strcmp(name, "hw:1,0,1") == 0) {
+  /* Tighten matching to MPC controller names or ALSA hw:<card>,0,<subdev> so
+   * unrelated USB MIDI devices containing "Public"/"Private" are ignored. */
+  int is_mpc = (strstr(name, "MPC") != NULL);
+  int is_hw0 = (strncmp(name, "hw:", 3) == 0 && strstr(name, ",0,") != NULL);
+  if (!is_mpc && !is_hw0) return 0;
+  if (strstr(name, "Private") != NULL || strstr(name, ",0,1") != NULL) {
     if (out_tag) *out_tag = 1u;
     return 1;
   }
-  if (strstr(name, "Public") != NULL ||
-      strstr(name, "MPC Studio") != NULL ||
-      strstr(name, "MPC ") != NULL ||
-      strcmp(name, "hw:1,0,0") == 0) {
-    if (out_tag) *out_tag = 0u;
-    return 1;
-  }
-  return 0;
+  if (out_tag) *out_tag = 0u;
+  return 1;
 }
 
 static void send_input_packet(const CbDsInputPacket *pkt) {
+  pthread_mutex_lock(&g_sock_mu);
   if (g_send_sock < 0) {
     g_send_sock = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (g_send_sock < 0) return;
   }
+  int sfd = g_send_sock;
+  pthread_mutex_unlock(&g_sock_mu);
+  if (sfd < 0) return;
   struct sockaddr_un addr;
   memset(&addr, 0, sizeof(addr));
   addr.sun_family = AF_UNIX;
   strncpy(addr.sun_path, kSockPath, sizeof(addr.sun_path) - 1);
-  (void)sendto(g_send_sock, pkt, sizeof(*pkt), MSG_DONTWAIT,
+  (void)sendto(sfd, pkt, sizeof(*pkt), MSG_DONTWAIT,
                (const struct sockaddr *)&addr, sizeof(addr));
 }
 
@@ -310,7 +362,9 @@ static void write_shim_ready(uint32_t phys_w, uint32_t phys_h, uint32_t rot) {
     (void)wr;
   }
   close(fd);
-  rename(tmp_path, kReadyPath);
+  if (rename(tmp_path, kReadyPath) != 0) {
+    unlink(tmp_path);
+  }
 }
 
 /* ---------- Touch grab (slot 0 multitouch -> input.sock) ---------- */
@@ -996,6 +1050,7 @@ ssize_t snd_rawmidi_read(void *rmidi, void *buffer, size_t size) {
   if (exit_req) {
     send_exit_request();
   }
+  ds_debug_log_midi(port_tag, active, raw, (size_t)n, pass_len, fwd_len);
   g_in_hook = 0;
 
   if (pass_len == 0u) {
@@ -1018,10 +1073,12 @@ static void cb_dispswap_dtor(void) {
     pthread_join(g_worker_thread, NULL);
     g_worker_started = 0;
   }
+  pthread_mutex_lock(&g_sock_mu);
   if (g_send_sock >= 0) {
     close(g_send_sock);
     g_send_sock = -1;
   }
+  pthread_mutex_unlock(&g_sock_mu);
   if (g_ready_written) {
     unlink(kReadyPath);
     g_ready_written = 0;

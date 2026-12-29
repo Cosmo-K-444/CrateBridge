@@ -25,6 +25,9 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/syscall.h>
+#if defined(__linux__)
+#include <sys/sysmacros.h>
+#endif
 #include <sys/time.h>
 #include <sys/un.h>
 #include <sys/vfs.h>
@@ -79,10 +82,14 @@ using MkdiratFn = int (*)(int, const char*, mode_t);
 using RenameFn = int (*)(const char*, const char*);
 using StatFn = int (*)(const char*, struct stat*);
 using Stat64Fn = int (*)(const char*, struct stat64*);
+using FstatFn = int (*)(int, struct stat*);
+using Fstat64Fn = int (*)(int, struct stat64*);
 using FstatatFn = int (*)(int, const char*, struct stat*, int);
 using Fstatat64Fn = int (*)(int, const char*, struct stat64*, int);
 using XstatFn = int (*)(int, const char*, struct stat*);
 using Xstat64Fn = int (*)(int, const char*, struct stat64*);
+using FxstatFn = int (*)(int, int, struct stat*);
+using Fxstat64Fn = int (*)(int, int, struct stat64*);
 using FxstatatFn = int (*)(int, int, const char*, struct stat*, int);
 using Fxstatat64Fn = int (*)(int, int, const char*, struct stat64*, int);
 #if defined(STATX_BASIC_STATS) && defined(SYS_statx)
@@ -139,12 +146,16 @@ StatFn real_stat() { static auto fn = reinterpret_cast<StatFn>(resolve_next("sta
 StatFn real_lstat() { static auto fn = reinterpret_cast<StatFn>(resolve_next("lstat")); return fn; }
 Stat64Fn real_stat64() { static auto fn = reinterpret_cast<Stat64Fn>(resolve_next("stat64")); return fn; }
 Stat64Fn real_lstat64() { static auto fn = reinterpret_cast<Stat64Fn>(resolve_next("lstat64")); return fn; }
+FstatFn real_fstat() { static auto fn = reinterpret_cast<FstatFn>(resolve_next("fstat")); return fn; }
+Fstat64Fn real_fstat64() { static auto fn = reinterpret_cast<Fstat64Fn>(resolve_next("fstat64")); return fn; }
 FstatatFn real_fstatat() { static auto fn = reinterpret_cast<FstatatFn>(resolve_next("fstatat")); return fn; }
 Fstatat64Fn real_fstatat64() { static auto fn = reinterpret_cast<Fstatat64Fn>(resolve_next("fstatat64")); return fn; }
 XstatFn real_xstat() { static auto fn = reinterpret_cast<XstatFn>(resolve_next("__xstat")); return fn; }
 Xstat64Fn real_xstat64() { static auto fn = reinterpret_cast<Xstat64Fn>(resolve_next("__xstat64")); return fn; }
 XstatFn real_lxstat() { static auto fn = reinterpret_cast<XstatFn>(resolve_next("__lxstat")); return fn; }
 Xstat64Fn real_lxstat64() { static auto fn = reinterpret_cast<Xstat64Fn>(resolve_next("__lxstat64")); return fn; }
+FxstatFn real_fxstat() { static auto fn = reinterpret_cast<FxstatFn>(resolve_next("__fxstat")); return fn; }
+Fxstat64Fn real_fxstat64() { static auto fn = reinterpret_cast<Fxstat64Fn>(resolve_next("__fxstat64")); return fn; }
 FxstatatFn real_fxstatat() { static auto fn = reinterpret_cast<FxstatatFn>(resolve_next("__fxstatat")); return fn; }
 Fxstatat64Fn real_fxstatat64() { static auto fn = reinterpret_cast<Fxstatat64Fn>(resolve_next("__fxstatat64")); return fn; }
 #if defined(STATX_BASIC_STATS) && defined(SYS_statx)
@@ -638,6 +649,39 @@ bool is_tracked_vfs_fd(int fd) {
   return g_write_fds.find(fd) != g_write_fds.end();
 }
 
+std::uint32_t synthetic_dev_major() {
+#if defined(__linux__)
+  return static_cast<std::uint32_t>(major(kSyntheticDev));
+#else
+  return static_cast<std::uint32_t>((kSyntheticDev >> 8) & 0xFFFu);
+#endif
+}
+
+std::uint32_t synthetic_dev_minor() {
+#if defined(__linux__)
+  return static_cast<std::uint32_t>(minor(kSyntheticDev));
+#else
+  return static_cast<std::uint32_t>((kSyntheticDev & 0xFFu) | ((kSyntheticDev >> 12) & 0xFFF00u));
+#endif
+}
+
+unsigned long synthetic_stat_flags() {
+  unsigned long f = allow_save_enabled() ? 0ul : static_cast<unsigned long>(ST_RDONLY);
+#ifdef ST_NOSUID
+  f |= static_cast<unsigned long>(ST_NOSUID);
+#endif
+#ifdef ST_NODEV
+  f |= static_cast<unsigned long>(ST_NODEV);
+#endif
+#ifdef ST_NOEXEC
+  f |= static_cast<unsigned long>(ST_NOEXEC);
+#endif
+#ifdef ST_RELATIME
+  f |= static_cast<unsigned long>(ST_RELATIME);
+#endif
+  return f;
+}
+
 template <typename T>
 void fill_synthetic_statvfs(T* buf) {
   std::memset(buf, 0, sizeof(*buf));
@@ -651,7 +695,7 @@ void fill_synthetic_statvfs(T* buf) {
   buf->f_favail = 900000;
   buf->f_fsid = static_cast<decltype(buf->f_fsid)>(kSyntheticDev);
   buf->f_namemax = 255;
-  buf->f_flag = allow_save_enabled() ? 0 : ST_RDONLY;
+  buf->f_flag = synthetic_stat_flags();
 }
 
 template <typename T>
@@ -668,6 +712,7 @@ void fill_synthetic_statfs(T* buf) {
   buf->f_fsid.__val[0] = static_cast<int>(kSyntheticDev & 0xFFFFFFFFu);
   buf->f_fsid.__val[1] = static_cast<int>((static_cast<std::uint64_t>(kSyntheticDev) >> 32) ^ 0x43420001u);
   buf->f_namelen = 255;
+  buf->f_flags = static_cast<decltype(buf->f_flags)>(synthetic_stat_flags());
 }
 
 bool lookup_session_temp_path(const std::string& rel_path, std::string& out_temp_path) {
@@ -933,8 +978,8 @@ void fill_statx_buf(struct statx* stx, const std::string& norm_rel, const StatIn
                   : (S_IFREG | (rw ? 0644 : 0444)));
   stx->stx_size = info.size;
   stx->stx_blocks = (info.size + 511) / 512;
-  stx->stx_dev_major = static_cast<std::uint32_t>((kSyntheticDev >> 16) & 0xFFFFu);
-  stx->stx_dev_minor = static_cast<std::uint32_t>(kSyntheticDev & 0xFFFFu);
+  stx->stx_dev_major = synthetic_dev_major();
+  stx->stx_dev_minor = synthetic_dev_minor();
   std::int64_t ts = static_cast<std::int64_t>(resolve_timestamp(info.mtime));
   stx->stx_atime.tv_sec = ts;
   stx->stx_mtime.tv_sec = ts;
@@ -1340,7 +1385,7 @@ std::vector<MountDescriptor> query_daemon_mounts() {
       md.label = display_label;
       md.uuid = format_synthetic_uuid(index);
       md.mountpoint = join_rel(root, folder);
-      md.dev_number = static_cast<std::uint64_t>(kSyntheticDev) + static_cast<std::uint64_t>(index);
+      md.dev_number = static_cast<std::uint64_t>(kSyntheticDev);
       out.push_back(std::move(md));
     }
   }
@@ -1751,7 +1796,7 @@ std::vector<SyntheticMntEnt> build_synthetic_mnt_entries() {
   return out;
 }
 
-int open_synthetic_mounts_fd(const char* orig_path, int flags) {
+int open_synthetic_mounts_fd(const char* orig_path, int flags, bool is_mountinfo) {
   OpenFn ro = real_open();
   CloseFn rc = real_close();
   UnlinkFn ru = real_unlink();
@@ -1772,14 +1817,22 @@ int open_synthetic_mounts_fd(const char* orig_path, int flags) {
 
   auto extras = build_synthetic_mnt_entries();
   const bool rw = allow_save_enabled();
+  const std::uint32_t dmaj = synthetic_dev_major();
+  const std::uint32_t dmin = synthetic_dev_minor();
+  int mount_id = 900;
   for (const auto& e : extras) {
     if (content.find(" " + e.dir + " ") != std::string::npos) continue;
-    content += cratebridge::vfs::format_mtab_entry(e.fsname, e.dir, rw);
+    if (is_mountinfo) {
+      content += cratebridge::vfs::format_mountinfo_entry(
+          mount_id++, 1, dmaj, dmin, e.fsname, e.dir, rw);
+    } else {
+      content += cratebridge::vfs::format_mtab_entry(e.fsname, e.dir, rw);
+    }
   }
 
   int fd = -1;
 #if defined(SYS_memfd_create)
-  fd = static_cast<int>(::syscall(SYS_memfd_create, "cb_mounts", 0));
+  fd = static_cast<int>(::syscall(SYS_memfd_create, is_mountinfo ? "cb_mountinfo" : "cb_mounts", 0));
 #endif
   if (fd < 0) {
     std::uint64_t seq = ++g_mounts_seq;
@@ -1805,8 +1858,8 @@ int open_synthetic_mounts_fd(const char* orig_path, int flags) {
   return fd;
 }
 
-FILE* open_synthetic_mounts_fp(const char* orig_path, const char* mode) {
-  int fd = open_synthetic_mounts_fd(orig_path, O_RDONLY | O_CLOEXEC);
+FILE* open_synthetic_mounts_fp(const char* orig_path, const char* mode, bool is_mountinfo) {
+  int fd = open_synthetic_mounts_fd(orig_path, O_RDONLY | O_CLOEXEC, is_mountinfo);
   if (fd < 0) return nullptr;
   FILE* fp = ::fdopen(fd, (mode && mode[0] != '\0') ? mode : "r");
   if (!fp) {
@@ -1815,6 +1868,22 @@ FILE* open_synthetic_mounts_fp(const char* orig_path, const char* mode) {
     return nullptr;
   }
   return fp;
+}
+
+bool lookup_tracked_fd_stat(int fd, std::string& out_rel, bool& out_is_dir) {
+  if (fd < 0) return false;
+  if (lookup_dirfd(fd, out_rel)) {
+    out_is_dir = true;
+    return true;
+  }
+  std::lock_guard<std::mutex> lock(g_write_mutex);
+  auto it = g_write_fds.find(fd);
+  if (it != g_write_fds.end()) {
+    out_rel = it->second.rel_path;
+    out_is_dir = false;
+    return true;
+  }
+  return false;
 }
 
 struct SyntheticDirEntry {
@@ -1978,9 +2047,11 @@ int open(const char* pathname, int flags, ...) {
   if (!pathname || g_in_hook || !hooks_enabled_for_process()) {
     return (flags & O_CREAT) ? ro(pathname, flags, mode) : ro(pathname, flags);
   }
-  if (cratebridge::vfs::is_mounts_table_path(pathname) && !is_write_open_flags(flags)) {
+  const bool is_mnt = cratebridge::vfs::is_mounts_table_path(pathname);
+  const bool is_minfo = cratebridge::vfs::is_mountinfo_path(pathname);
+  if ((is_mnt || is_minfo) && !is_write_open_flags(flags)) {
     HookGuard guard;
-    int sfd = open_synthetic_mounts_fd(pathname, flags);
+    int sfd = open_synthetic_mounts_fd(pathname, flags, is_minfo);
     if (sfd >= 0) return sfd;
     return ro(pathname, flags);
   }
@@ -2000,9 +2071,11 @@ int open64(const char* pathname, int flags, ...) {
   if (!pathname || g_in_hook || !hooks_enabled_for_process()) {
     return (flags & O_CREAT) ? ro(pathname, flags, mode) : ro(pathname, flags);
   }
-  if (cratebridge::vfs::is_mounts_table_path(pathname) && !is_write_open_flags(flags)) {
+  const bool is_mnt = cratebridge::vfs::is_mounts_table_path(pathname);
+  const bool is_minfo = cratebridge::vfs::is_mountinfo_path(pathname);
+  if ((is_mnt || is_minfo) && !is_write_open_flags(flags)) {
     HookGuard guard;
-    int sfd = open_synthetic_mounts_fd(pathname, flags);
+    int sfd = open_synthetic_mounts_fd(pathname, flags, is_minfo);
     if (sfd >= 0) return sfd;
     return ro(pathname, flags);
   }
@@ -2022,9 +2095,11 @@ int openat(int dirfd, const char* pathname, int flags, ...) {
   if (!pathname || g_in_hook || !hooks_enabled_for_process()) {
     return (flags & O_CREAT) ? ro(dirfd, pathname, flags, mode) : ro(dirfd, pathname, flags);
   }
-  if (cratebridge::vfs::is_mounts_table_path(pathname) && !is_write_open_flags(flags)) {
+  const bool is_mnt = cratebridge::vfs::is_mounts_table_path(pathname);
+  const bool is_minfo = cratebridge::vfs::is_mountinfo_path(pathname);
+  if ((is_mnt || is_minfo) && !is_write_open_flags(flags)) {
     HookGuard guard;
-    int sfd = open_synthetic_mounts_fd(pathname, flags);
+    int sfd = open_synthetic_mounts_fd(pathname, flags, is_minfo);
     if (sfd >= 0) return sfd;
     return ro(dirfd, pathname, flags);
   }
@@ -2045,6 +2120,14 @@ int openat64(int dirfd, const char* pathname, int flags, ...) {
   if (!pathname || g_in_hook || !hooks_enabled_for_process()) {
     return (flags & O_CREAT) ? ro(dirfd, pathname, flags, mode) : ro(dirfd, pathname, flags);
   }
+  const bool is_mnt = cratebridge::vfs::is_mounts_table_path(pathname);
+  const bool is_minfo = cratebridge::vfs::is_mountinfo_path(pathname);
+  if ((is_mnt || is_minfo) && !is_write_open_flags(flags)) {
+    HookGuard guard;
+    int sfd = open_synthetic_mounts_fd(pathname, flags, is_minfo);
+    if (sfd >= 0) return sfd;
+    return ro(dirfd, pathname, flags);
+  }
   if (!resolve_vfs_path_at(dirfd, pathname, full_path)) {
     return (flags & O_CREAT) ? ro(dirfd, pathname, flags, mode) : ro(dirfd, pathname, flags);
   }
@@ -2058,9 +2141,11 @@ FILE* fopen(const char* pathname, const char* mode) {
   if (!pathname || g_in_hook || !hooks_enabled_for_process()) {
     return rf(pathname, mode);
   }
-  if (cratebridge::vfs::is_mounts_table_path(pathname) && !is_write_stdio_mode(mode)) {
+  const bool is_mnt = cratebridge::vfs::is_mounts_table_path(pathname);
+  const bool is_minfo = cratebridge::vfs::is_mountinfo_path(pathname);
+  if ((is_mnt || is_minfo) && !is_write_stdio_mode(mode)) {
     HookGuard guard;
-    FILE* sfp = open_synthetic_mounts_fp(pathname, mode);
+    FILE* sfp = open_synthetic_mounts_fp(pathname, mode, is_minfo);
     if (sfp) return sfp;
     return rf(pathname, mode);
   }
@@ -2126,9 +2211,11 @@ FILE* fopen64(const char* pathname, const char* mode) {
   if (!pathname || g_in_hook || !hooks_enabled_for_process()) {
     return rf(pathname, mode);
   }
-  if (cratebridge::vfs::is_mounts_table_path(pathname) && !is_write_stdio_mode(mode)) {
+  const bool is_mnt = cratebridge::vfs::is_mounts_table_path(pathname);
+  const bool is_minfo = cratebridge::vfs::is_mountinfo_path(pathname);
+  if ((is_mnt || is_minfo) && !is_write_stdio_mode(mode)) {
     HookGuard guard;
-    FILE* sfp = open_synthetic_mounts_fp(pathname, mode);
+    FILE* sfp = open_synthetic_mounts_fp(pathname, mode, is_minfo);
     if (sfp) return sfp;
     return rf(pathname, mode);
   }
@@ -2534,6 +2621,116 @@ int statx(int dirfd, const char* pathname, int flags, unsigned int mask,
   return 0;
 }
 #endif
+
+int fstat(int fd, struct stat* statbuf) noexcept {
+  FstatFn rf = real_fstat();
+  if (!rf) { errno = EIO; return -1; }
+  if (!statbuf || g_in_hook || !hooks_enabled_for_process()) {
+    return rf(fd, statbuf);
+  }
+  std::string rel;
+  bool is_dir = false;
+  if (!lookup_tracked_fd_stat(fd, rel, is_dir)) {
+    return rf(fd, statbuf);
+  }
+  HookGuard guard;
+  if (is_dir) {
+    StatInfo info{true, 0, static_cast<std::int64_t>(std::time(nullptr))};
+    fill_stat_buf(statbuf, rel, info);
+    vfs_log("hook=fstat fd=" + std::to_string(fd) + " is_dir=1 rc=0");
+    return 0;
+  }
+  int rc = rf(fd, statbuf);
+  if (rc == 0) {
+    const bool rw = allow_save_enabled();
+    statbuf->st_dev = kSyntheticDev;
+    statbuf->st_ino = static_cast<ino_t>(compute_virtual_ino(rel));
+    statbuf->st_mode = S_IFREG | (rw ? 0644 : 0444);
+  }
+  return rc;
+}
+
+int fstat64(int fd, struct stat64* statbuf) noexcept {
+  Fstat64Fn rf = real_fstat64();
+  if (!rf) { errno = EIO; return -1; }
+  if (!statbuf || g_in_hook || !hooks_enabled_for_process()) {
+    return rf(fd, statbuf);
+  }
+  std::string rel;
+  bool is_dir = false;
+  if (!lookup_tracked_fd_stat(fd, rel, is_dir)) {
+    return rf(fd, statbuf);
+  }
+  HookGuard guard;
+  if (is_dir) {
+    StatInfo info{true, 0, static_cast<std::int64_t>(std::time(nullptr))};
+    fill_stat64_buf(statbuf, rel, info);
+    vfs_log("hook=fstat64 fd=" + std::to_string(fd) + " is_dir=1 rc=0");
+    return 0;
+  }
+  int rc = rf(fd, statbuf);
+  if (rc == 0) {
+    const bool rw = allow_save_enabled();
+    statbuf->st_dev = kSyntheticDev;
+    statbuf->st_ino = compute_virtual_ino(rel);
+    statbuf->st_mode = S_IFREG | (rw ? 0644 : 0444);
+  }
+  return rc;
+}
+
+int __fxstat(int ver, int fd, struct stat* statbuf) noexcept {
+  FxstatFn rf = real_fxstat();
+  if (!rf) { errno = EIO; return -1; }
+  if (!statbuf || g_in_hook || !hooks_enabled_for_process()) {
+    return rf(ver, fd, statbuf);
+  }
+  std::string rel;
+  bool is_dir = false;
+  if (!lookup_tracked_fd_stat(fd, rel, is_dir)) {
+    return rf(ver, fd, statbuf);
+  }
+  HookGuard guard;
+  if (is_dir) {
+    StatInfo info{true, 0, static_cast<std::int64_t>(std::time(nullptr))};
+    fill_stat_buf(statbuf, rel, info);
+    return 0;
+  }
+  int rc = rf(ver, fd, statbuf);
+  if (rc == 0) {
+    const bool rw = allow_save_enabled();
+    statbuf->st_dev = kSyntheticDev;
+    statbuf->st_ino = static_cast<ino_t>(compute_virtual_ino(rel));
+    statbuf->st_mode = S_IFREG | (rw ? 0644 : 0444);
+  }
+  return rc;
+}
+
+int __fxstat64(int ver, int fd, struct stat64* statbuf) noexcept {
+  Fxstat64Fn rf = real_fxstat64();
+  if (!rf) { errno = EIO; return -1; }
+  if (!statbuf || g_in_hook || !hooks_enabled_for_process()) {
+    return rf(ver, fd, statbuf);
+  }
+  std::string rel;
+  bool is_dir = false;
+  if (!lookup_tracked_fd_stat(fd, rel, is_dir)) {
+    return rf(ver, fd, statbuf);
+  }
+  HookGuard guard;
+  if (is_dir) {
+    StatInfo info{true, 0, static_cast<std::int64_t>(std::time(nullptr))};
+    fill_stat64_buf(statbuf, rel, info);
+    return 0;
+  }
+  int rc = rf(ver, fd, statbuf);
+  if (rc == 0) {
+    const bool rw = allow_save_enabled();
+    statbuf->st_dev = kSyntheticDev;
+    statbuf->st_ino = compute_virtual_ino(rel);
+    statbuf->st_mode = S_IFREG | (rw ? 0644 : 0444);
+  }
+  return rc;
+}
 
 int __xstat(int ver, const char* pathname, struct stat* statbuf) noexcept {
   XstatFn rx = real_xstat();

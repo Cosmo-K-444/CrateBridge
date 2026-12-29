@@ -63,9 +63,17 @@ std::string make_unique_favorites_name(const std::string& raw_name,
                                        const std::vector<std::string>& existing,
                                        bool preserve_ext = false);
 bool is_mounts_table_path(const char* path);
+bool is_mountinfo_path(const char* path);
 std::string format_mtab_entry(const std::string& dev_node,
                               const std::string& mountpoint,
                               bool allow_save);
+std::string format_mountinfo_entry(int mount_id,
+                                   int parent_id,
+                                   std::uint32_t dev_major,
+                                   std::uint32_t dev_minor,
+                                   const std::string& dev_node,
+                                   const std::string& mountpoint,
+                                   bool allow_save);
 
 std::vector<std::uint8_t> encode_vfs_frame(const VfsFrame& frame);
 Result<VfsFrame> decode_vfs_frame(const std::vector<std::uint8_t>& wire);

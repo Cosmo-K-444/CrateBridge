@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -57,6 +58,8 @@ class RawMidiInput {
   std::vector<MappedEvent> feed_bytes_from(const std::string& port_id,
                                            const std::uint8_t* data,
                                            std::size_t len);
+  // Clears per-port forwarded overlay MIDI parser and Q-Link delta state.
+  void reset_forwarded_state();
   static void coalesce_qlink_events(std::vector<MappedEvent>& events);
 
   // Recent unmapped MIDI messages for the Diagnostics view.
@@ -73,7 +76,7 @@ class RawMidiInput {
     bool in_sysex = false;
     std::vector<std::uint8_t> sysex_buf;
     int last_qlink_cc[4] = {-1, -1, -1, -1};
-    std::int64_t last_cc_log_ms = 0;
+    std::int64_t last_cc_log_ms[4] = {0, 0, 0, 0};
     std::int64_t last_private_log_ms = 0;
   };
 
@@ -84,7 +87,8 @@ class RawMidiInput {
 
   std::vector<RawMidiPortInfo> discovered_ports_;
   std::vector<PortState> open_ports_;
-  PortState test_port_{nullptr, "test", "test", 0, {0, 0}, 0, false, {}, {-1, -1, -1, -1}, 0, 0};
+  PortState test_port_{nullptr, "test", "test", 0, {0, 0}, 0, false, {}, {-1, -1, -1, -1}, {0, 0, 0, 0}, 0};
+  std::map<std::string, PortState> forwarded_ports_;
   bool shift_held_ = false;
   std::atomic<std::uint64_t> bytes_rx_{0};
   std::atomic<std::uint64_t> msgs_rx_{0};

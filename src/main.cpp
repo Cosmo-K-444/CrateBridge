@@ -279,6 +279,7 @@ int main(int argc, char** argv) {
       g_show_requested = 0;
       if (overlay_mode) {
         overlay_visible = !overlay_visible;
+        rawmidi.reset_forwarded_state();
         overlay_display.set_visible(overlay_visible);
         if (overlay_visible) {
           last_open_touch = clock::now();
@@ -290,6 +291,7 @@ int main(int argc, char** argv) {
     if (overlay_mode && ui.hide_requested()) {
       ui.clear_hide_request();
       overlay_visible = false;
+      rawmidi.reset_forwarded_state();
       overlay_display.set_visible(false);
       ui.release_idle_preview_memory();
     }
@@ -315,12 +317,14 @@ int main(int argc, char** argv) {
       if (overlay_display.take_exit_request()) {
         ui.request_exit();
       }
+      std::vector<cratebridge::MappedEvent> all_evs;
       for (const auto& chunk : overlay_display.drain_midi_packets()) {
         auto evs = rawmidi.feed_bytes_from(chunk.port_id, chunk.bytes.data(), chunk.bytes.size());
-        cratebridge::RawMidiInput::coalesce_qlink_events(evs);
-        for (const auto& ev : evs) {
-          ui.handle_control_event(ev);
-        }
+        all_evs.insert(all_evs.end(), evs.begin(), evs.end());
+      }
+      cratebridge::RawMidiInput::coalesce_qlink_events(all_evs);
+      for (const auto& ev : all_evs) {
+        ui.handle_control_event(ev);
       }
       if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_open_touch).count() >= 1000) {
         overlay_display.touch_keepalive();

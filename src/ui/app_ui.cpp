@@ -636,6 +636,7 @@ void AppUi::start_audio_playback(double start_ratio) {
 void AppUi::stop_audio_playback() {
   if (svc_.player && svc_.player->metadata().duration_sec > 0.0) {
     last_stopped_ratio_ = svc_.player->position_ratio();
+    seek_ratio_ = static_cast<float>(std::clamp(last_stopped_ratio_, 0.0, 1.0));
   }
   playback_starting_ = false;
   if (svc_.player) {
@@ -662,6 +663,7 @@ void AppUi::sync_transport_from_sample(const AudioMetadata&, const SampleMusical
     state_.settings.warp.target_bpm = std::clamp(info.bpm, 40.0, 220.0);
   }
   pitch_override_semitones_ = 0;
+  qlink_pitch_accum_ = 0;
   if (svc_.player) {
     svc_.player->set_live_warp(state_.settings.warp, 0.0);
   }
@@ -910,6 +912,7 @@ bool AppUi::initialize(std::uint32_t width, std::uint32_t height) {
   last_ui_vol_pct_ = -999;
   last_ui_playing_ = -1;
   last_ui_loop_ = -1;
+  qlink_pitch_accum_ = 0;
   last_ql_seek_pct_ = -999;
   last_ql_bpm_ = -999;
   last_ql_pitch_ = -999;
@@ -3747,6 +3750,7 @@ void AppUi::trigger_encoder_click() {
     invalidate_waveform_for_node(n.id);
   } else {
     last_stopped_ratio_ = 0.0;
+    seek_ratio_ = 0.0f;
     trigger_preview_play_stop();
   }
 }
@@ -4958,6 +4962,7 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
         static_cast<std::size_t>(autoplay_index_) < entries_.size() &&
         is_audio_node(entries_[static_cast<std::size_t>(autoplay_index_)])) {
       last_stopped_ratio_ = 0.0;
+      seek_ratio_ = 0.0f;
       trigger_preview_play_stop();
     }
   }
@@ -5179,6 +5184,34 @@ void AppUi::apply_manual_switch_to_signalsmith() {
   update_top_bar();
 }
 
+void AppUi::apply_qlink_seek_delta(float& seek_ratio, bool can_seed_live,
+                                   double live_ratio, int delta) {
+  if (can_seed_live) {
+    seek_ratio = static_cast<float>(std::clamp(live_ratio, 0.0, 1.0));
+  }
+  seek_ratio = std::clamp(seek_ratio + static_cast<float>(delta) * (1.0f / 127.0f),
+                          0.0f, 1.0f);
+}
+
+void AppUi::apply_qlink_pitch_delta(int& accum, int& pitch_semi, int delta) {
+  accum += delta;
+  constexpr int kTicksPerSemi = 4;
+  while (accum >= kTicksPerSemi) {
+    accum -= kTicksPerSemi;
+    pitch_semi = std::clamp(pitch_semi + 1, -12, 12);
+    if (pitch_semi == 12) accum = 0;
+  }
+  while (accum <= -kTicksPerSemi) {
+    accum += kTicksPerSemi;
+    pitch_semi = std::clamp(pitch_semi - 1, -12, 12);
+    if (pitch_semi == -12) accum = 0;
+  }
+}
+
+void AppUi::apply_qlink_bpm_delta(double& bpm, int delta) {
+  bpm = std::clamp(bpm + static_cast<double>(delta) * 0.5, 40.0, 220.0);
+}
+
 void AppUi::handle_control_event(const MappedEvent& ev) {
   switch (ev.action) {
     case ControlAction::ScrollList: {
@@ -5272,8 +5305,11 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
       qlink_overlay_dirty_ = true;
       break;
     case ControlAction::AdjustSeekOffset: {
-      seek_ratio_ = std::clamp(seek_ratio_ + static_cast<float>(ev.value) * (1.0f / 127.0f),
-                               0.0f, 1.0f);
+      const bool can_seed_live = (!pending_seek_apply_ && svc_.player &&
+                                  svc_.player->is_playing() &&
+                                  svc_.player->metadata().duration_sec > 0.0);
+      const double live_ratio = can_seed_live ? svc_.player->position_ratio() : 0.0;
+      apply_qlink_seek_delta(seek_ratio_, can_seed_live, live_ratio, ev.value);
       last_stopped_ratio_ = static_cast<double>(seek_ratio_);
       pending_seek_ratio_ = seek_ratio_;
       pending_seek_apply_ = true;
@@ -5285,8 +5321,7 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
     }
     case ControlAction::AdjustTargetBpm:
       if (!state_.settings.warp.bpm_warp_enabled) break;
-      state_.settings.warp.target_bpm =
-          std::clamp(state_.settings.warp.target_bpm + static_cast<double>(ev.value), 40.0, 220.0);
+      apply_qlink_bpm_delta(state_.settings.warp.target_bpm, ev.value);
       if (svc_.player) {
         svc_.player->set_live_warp(state_.settings.warp,
                                    static_cast<double>(pitch_override_semitones_));
@@ -5298,7 +5333,7 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
       break;
     case ControlAction::AdjustPitchSemi:
       if (!state_.settings.warp.bpm_warp_enabled) break;
-      pitch_override_semitones_ = std::clamp(pitch_override_semitones_ + ev.value, -12, 12);
+      apply_qlink_pitch_delta(qlink_pitch_accum_, pitch_override_semitones_, ev.value);
       if (svc_.player) {
         svc_.player->set_live_warp(state_.settings.warp,
                                    static_cast<double>(pitch_override_semitones_));

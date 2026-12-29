@@ -350,32 +350,35 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
                 (msg_type == 0x90u && d2 == 0u))) {
       int qidx = static_cast<int>(d1 - 84u);
       bool touched = (msg_type == 0x90u && d2 > 0u);
-      // Reset delta tracker on touch/release so pickup from current UI value never jumps.
-      ps.last_qlink_cc[qidx] = -1;
+      // Do NOT reset last_qlink_cc on touch/release flicker so reversal ticks
+      // are never swallowed; reset only on overlay hide/reopen or unseeded (<0).
       events.push_back(ControlMap::map(HardwareControlId::QLinkTouch,
                                        (qidx << 1) | (touched ? 1 : 0), shift_held_));
-    } else if (msg_type == 0xB0u && d1 == 100u && (d2 == 1u || d2 == 127u)) {
-      int delta = (d2 == 1u) ? 1 : -1;
+    } else if (msg_type == 0xB0u && d1 == 100u &&
+               ((d2 >= 1u && d2 <= 63u) || (d2 >= 65u && d2 <= 127u))) {
+      int delta = (d2 <= 63u) ? static_cast<int>(d2)
+                              : -static_cast<int>(128u - d2);
       events.push_back(ControlMap::map(HardwareControlId::DataEncoderTurn, delta, shift_held_));
     } else if (msg_type == 0x90u && d1 == 111u && d2 == 127u) {
       events.push_back(ControlMap::map(HardwareControlId::DataEncoderPush, 1, shift_held_));
     } else if (msg_type == 0xB0u && d1 >= 16u && d1 <= 19u) {
+      int qidx = static_cast<int>(d1 - 16u);
       const std::int64_t now_ms = steady_now_ms();
-      if (now_ms - ps.last_cc_log_ms >= 250) {
-        ps.last_cc_log_ms = now_ms;
+      if (now_ms - ps.last_cc_log_ms[qidx] >= 100) {
+        ps.last_cc_log_ms[qidx] = now_ms;
         std::ostringstream ss;
         ss << "[" << ps.device_id << "] CC" << static_cast<int>(d1)
            << " d2=" << static_cast<int>(d2) << " (0x" << hex_byte(d2) << ")";
         Logger::instance().log(LogLevel::Debug, "rawmidi", ss.str());
       }
-      int qidx = static_cast<int>(d1 - 16u);
       if (ps.last_qlink_cc[qidx] < 0) {
-        // Seed on first CC after touch/release with zero delta (no jump).
+        // Seed on first CC (or after hide/reopen reset) with zero delta (no jump).
         ps.last_qlink_cc[qidx] = static_cast<int>(d2);
       } else {
         int delta = static_cast<int>(d2) - ps.last_qlink_cc[qidx];
         ps.last_qlink_cc[qidx] = static_cast<int>(d2);
-        if (delta != 0) {
+        // Guard against implausible single-tick leaps (e.g., bank switch while untouched).
+        if (delta != 0 && std::abs(delta) <= 16) {
           HardwareControlId cid = static_cast<HardwareControlId>(
               static_cast<int>(HardwareControlId::QLink1) + qidx);
           events.push_back(ControlMap::map(cid, delta, shift_held_));
@@ -412,8 +415,16 @@ std::vector<MappedEvent> RawMidiInput::feed_bytes(const std::uint8_t* data,
 std::vector<MappedEvent> RawMidiInput::feed_bytes_from(const std::string& port_id,
                                                        const std::uint8_t* data,
                                                        std::size_t len) {
-  test_port_.device_id = port_id;
-  return parse_port_bytes(test_port_, data, len);
+  auto& ps = forwarded_ports_[port_id];
+  if (ps.device_id.empty()) {
+    ps.device_id = port_id;
+    ps.name = (port_id == "hw:1,0,1") ? "Private" : port_id;
+  }
+  return parse_port_bytes(ps, data, len);
+}
+
+void RawMidiInput::reset_forwarded_state() {
+  forwarded_ports_.clear();
 }
 
 std::vector<std::string> RawMidiInput::recent_unmapped(std::size_t max_count) const {

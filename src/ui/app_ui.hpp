@@ -108,6 +108,12 @@ class AppUi {
   void apply_manual_switch_to_signalsmith();
   void handle_control_event(const MappedEvent& ev);
 
+  // Pure Q-Link scaling/sync helpers (unit-testable without LVGL).
+  static void apply_qlink_seek_delta(float& seek_ratio, bool can_seed_live,
+                                     double live_ratio, int delta);
+  static void apply_qlink_pitch_delta(int& accum, int& pitch_semi, int delta);
+  static void apply_qlink_bpm_delta(double& bpm, int delta);
+
   // Thread-safe hooks invoked from Web Companion HTTP handler threads.
   // Never touch LVGL widgets directly; all work is queued onto the UI thread.
   void enqueue_web_refresh_ui();
@@ -346,6 +352,7 @@ class AppUi {
   bool exit_after_copies_ = false;
   bool qlink_overlay_visible_ = false;
   std::uint8_t qlink_touched_mask_ = 0;
+  int qlink_pitch_accum_ = 0;
   std::uint32_t qlink_hide_due_ms_ = 0;
   std::uint32_t status_clear_due_ms_ = 0;
   bool status_is_error_ = false;

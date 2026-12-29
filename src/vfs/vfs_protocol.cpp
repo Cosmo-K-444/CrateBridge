@@ -280,24 +280,50 @@ bool is_mounts_table_path(const char* path) {
          std::strcmp(path, "/etc/mtab") == 0;
 }
 
+bool is_mountinfo_path(const char* path) {
+  if (!path) return false;
+  return std::strcmp(path, "/proc/self/mountinfo") == 0 ||
+         std::strcmp(path, "/proc/mountinfo") == 0;
+}
+
+namespace {
+std::string escape_mount_field(const std::string& s) {
+  std::string out;
+  out.reserve(s.size());
+  for (char c : s) {
+    if (c == ' ') out += "\\040";
+    else if (c == '\t') out += "\\011";
+    else if (c == '\n') out += "\\012";
+    else if (c == '\\') out += "\\134";
+    else out.push_back(c);
+  }
+  return out;
+}
+}  // namespace
+
 std::string format_mtab_entry(const std::string& dev_node,
                               const std::string& mountpoint,
                               bool allow_save) {
-  auto escape_mnt = [](const std::string& s) {
-    std::string out;
-    out.reserve(s.size());
-    for (char c : s) {
-      if (c == ' ') out += "\\040";
-      else if (c == '\t') out += "\\011";
-      else if (c == '\n') out += "\\012";
-      else if (c == '\\') out += "\\134";
-      else out.push_back(c);
-    }
-    return out;
-  };
   const char* rw = allow_save ? "rw" : "ro";
-  return escape_mnt(dev_node) + " " + escape_mnt(mountpoint) + " exfat " +
+  return escape_mount_field(dev_node) + " " + escape_mount_field(mountpoint) + " exfat " +
          rw + ",nosuid,nodev,noexec,relatime,nosymfollow,fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro 0 0\n";
+}
+
+std::string format_mountinfo_entry(int mount_id,
+                                   int parent_id,
+                                   std::uint32_t dev_major,
+                                   std::uint32_t dev_minor,
+                                   const std::string& dev_node,
+                                   const std::string& mountpoint,
+                                   bool allow_save) {
+  const char* rw = allow_save ? "rw" : "ro";
+  return std::to_string(mount_id) + " " +
+         std::to_string(parent_id) + " " +
+         std::to_string(dev_major) + ":" + std::to_string(dev_minor) +
+         " / " + escape_mount_field(mountpoint) + " " +
+         rw + ",nosuid,nodev,noexec,relatime,nosymfollow - exfat " +
+         escape_mount_field(dev_node) + " " +
+         rw + ",fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro\n";
 }
 
 std::vector<std::uint8_t> encode_vfs_frame(const VfsFrame& frame) {
