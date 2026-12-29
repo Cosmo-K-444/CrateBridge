@@ -1,0 +1,146 @@
+#!/bin/sh
+# POSIX sh smoke test verifying install-addin.sh and uninstall-addin.sh
+# append-only 90-mpc-addins.conf behavior against isolated temp directories.
+
+set -eu
+
+SRC_ADDIN_DIR="$(cd "$(dirname "$0")" && pwd)"
+TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/cb-addins-test.XXXXXX")"
+trap 'rm -rf "${TMP_ROOT}"' EXIT
+
+FAKE_BIN="${TMP_ROOT}/bin"
+RUN_SD="${TMP_ROOT}/run-systemd"
+ETC_SD="${TMP_ROOT}/etc-systemd"
+FAKE_LAUNCHER="${TMP_ROOT}/Launchers/CrateBridge"
+INSTALL_SH="${FAKE_LAUNCHER}/startup-addin/install-addin.sh"
+UNINSTALL_SH="${FAKE_LAUNCHER}/startup-addin/uninstall-addin.sh"
+AUTORUN="${TMP_ROOT}/autorun.sh"
+mkdir -p "${FAKE_BIN}" "${RUN_SD}/acvs.service.d" "${ETC_SD}/acvs.service.d" \
+  "${FAKE_LAUNCHER}/lib" "${FAKE_LAUNCHER}/startup-addin"
+cp "${SRC_ADDIN_DIR}/install-addin.sh" "${INSTALL_SH}"
+cp "${SRC_ADDIN_DIR}/uninstall-addin.sh" "${UNINSTALL_SH}"
+chmod +x "${INSTALL_SH}" "${UNINSTALL_SH}"
+
+# Minimal mock systemctl so tests never touch host systemd state.
+cat > "${FAKE_BIN}/systemctl" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "list-unit-files" ]; then
+  echo "acvs.service enabled"
+  exit 0
+fi
+exit 0
+EOF
+chmod +x "${FAKE_BIN}/systemctl"
+
+# Dummy launcher payload.
+: > "${FAKE_LAUNCHER}/cratebridge-daemon"
+: > "${FAKE_LAUNCHER}/lib/libcratebridge_vfs.so"
+printf '#!/bin/sh\necho existing-mod\n' > "${AUTORUN}"
+
+# Case 1: Existing 90-mpc-addins.conf with # base: and another # lib:.
+ADDINS_CONF="${RUN_SD}/acvs.service.d/90-mpc-addins.conf"
+cat > "${ADDINS_CONF}" <<'EOF'
+[Service]
+# base: /data/mpc-addins/cratebridge/cb_restore.so:/data/mpc-addins/dummy-a/a.so
+# lib: /data/mpc-addins/dummy-b/b.so
+Environment="LD_PRELOAD=/data/mpc-addins/cratebridge/cb_restore.so:/data/mpc-addins/dummy-a/a.so:/data/mpc-addins/dummy-b/b.so"
+Environment="DUMMY_KEEP=1"
+EOF
+
+PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+  sh "${INSTALL_SH}" --install --no-device-script --autorun "${AUTORUN}" >/dev/null
+
+# cratebridge.conf must NOT set LD_PRELOAD.
+DROPIN_CONF="${RUN_SD}/acvs.service.d/cratebridge.conf"
+test -s "${DROPIN_CONF}"
+if grep -q 'LD_PRELOAD' "${DROPIN_CONF}"; then
+  echo "FAIL: cratebridge.conf must not contain LD_PRELOAD" >&2
+  exit 1
+fi
+grep -q 'CRATEBRIDGE_DBUS_DRIVE=1' "${DROPIN_CONF}"
+
+# 90-mpc-addins.conf must preserve existing add-ins and append libcratebridge_vfs.so.
+grep -q '/data/mpc-addins/dummy-a/a.so' "${ADDINS_CONF}"
+grep -q '/data/mpc-addins/dummy-b/b.so' "${ADDINS_CONF}"
+grep -q '^# lib: /tmp/cratebridge-vfs-runtime/lib/libcratebridge_vfs.so$' "${ADDINS_CONF}"
+grep -q '^Environment="DUMMY_KEEP=1"$' "${ADDINS_CONF}"
+grep -q '^Environment="LD_PRELOAD=.*dummy-a/a.so.*dummy-b/b.so.*libcratebridge_vfs.so"$' "${ADDINS_CONF}"
+
+# Idempotency check: running install a second time must not duplicate entries.
+SNAP1="${TMP_ROOT}/snap1.conf"
+cp "${ADDINS_CONF}" "${SNAP1}"
+PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+  sh "${INSTALL_SH}" --install --no-device-script --autorun "${AUTORUN}" >/dev/null
+cmp -s "${SNAP1}" "${ADDINS_CONF}"
+
+# autorun.sh must preserve existing mod line and not write LD_PRELOAD into cratebridge.conf.
+grep -q '^echo existing-mod$' "${AUTORUN}"
+grep -q '90-mpc-addins.conf' "${AUTORUN}"
+
+# Uninstall must keep dummy-a, dummy-b, and DUMMY_KEEP=1 while stripping CrateBridge libs.
+PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" \
+  sh "${UNINSTALL_SH}" --autorun "${AUTORUN}" >/dev/null
+test -f "${ADDINS_CONF}"
+grep -q '/data/mpc-addins/dummy-a/a.so' "${ADDINS_CONF}"
+grep -q '/data/mpc-addins/dummy-b/b.so' "${ADDINS_CONF}"
+grep -q '^Environment="DUMMY_KEEP=1"$' "${ADDINS_CONF}"
+if grep -q 'libcratebridge_vfs.so' "${ADDINS_CONF}"; then
+  echo "FAIL: uninstall left libcratebridge_vfs.so in 90-mpc-addins.conf" >&2
+  exit 1
+fi
+if grep -q 'cb_restore.so' "${ADDINS_CONF}"; then
+  echo "FAIL: uninstall left cb_restore.so in 90-mpc-addins.conf" >&2
+  exit 1
+fi
+test ! -f "${DROPIN_CONF}"
+grep -q '^echo existing-mod$' "${AUTORUN}"
+
+# Case 2: Seed read-only /etc plain space-separated LD_PRELOAD when /run file absent.
+rm -f "${ADDINS_CONF}"
+cat > "${ETC_SD}/acvs.service.d/90-mpc-addins.conf" <<'EOF'
+[Service]
+Environment="LD_PRELOAD=/data/mpc-addins/seed-one/one.so /data/mpc-addins/seed-two/two.so"
+EOF
+PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+  sh "${INSTALL_SH}" --install --no-device-script --autorun "${AUTORUN}" >/dev/null
+grep -q '^# base: /data/mpc-addins/seed-one/one.so:/data/mpc-addins/seed-two/two.so$' "${ADDINS_CONF}"
+grep -q '^# lib: /tmp/cratebridge-vfs-runtime/lib/libcratebridge_vfs.so$' "${ADDINS_CONF}"
+# /etc seed file must remain untouched.
+grep -q '^Environment="LD_PRELOAD=/data/mpc-addins/seed-one/one.so /data/mpc-addins/seed-two/two.so"$' \
+  "${ETC_SD}/acvs.service.d/90-mpc-addins.conf"
+
+# Case 3: CrateBridge sole entry -> uninstall deletes 90-mpc-addins.conf cleanly.
+rm -f "${ADDINS_CONF}" "${ETC_SD}/acvs.service.d/90-mpc-addins.conf"
+PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+  sh "${INSTALL_SH}" --install --no-device-script --autorun "${AUTORUN}" >/dev/null
+test -f "${ADDINS_CONF}"
+PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" \
+  sh "${UNINSTALL_SH}" --autorun "${AUTORUN}" >/dev/null
+test ! -f "${ADDINS_CONF}"
+
+# Case 4: Re-install, verify generated autorun.sh block passes sh -n, runs cleanly, and preserves existing add-ins.
+PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+  sh "${INSTALL_SH}" --install --no-device-script --autorun "${AUTORUN}" >/dev/null
+sh -n "${INSTALL_SH}"
+sh -n "${UNINSTALL_SH}"
+sh -n "${AUTORUN}"
+mkdir -p "${RUN_SD}/acvs.service.d"
+rm -f "${ADDINS_CONF}" "${DROPIN_CONF}"
+cat > "${ADDINS_CONF}" <<'EOF'
+[Service]
+Environment="LD_PRELOAD=/data/mpc-addins/boot-keep/keep.so"
+EOF
+PATH="${FAKE_BIN}:${PATH}" sh "${AUTORUN}" >/dev/null
+test -s "${DROPIN_CONF}"
+if grep -q 'LD_PRELOAD' "${DROPIN_CONF}"; then
+  echo "FAIL: autorun.sh wrote LD_PRELOAD into cratebridge.conf" >&2
+  exit 1
+fi
+grep -q '/data/mpc-addins/boot-keep/keep.so' "${ADDINS_CONF}"
+grep -q '^# lib: /tmp/cratebridge-vfs-runtime/lib/libcratebridge_vfs.so$' "${ADDINS_CONF}"
+
+# Also verify dry-run output previews 90-mpc-addins.conf cleanly.
+PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+  sh "${INSTALL_SH}" --dry-run --no-device-script --autorun "${AUTORUN}" | grep -q '90-mpc-addins.conf'
+
+echo "PASS: 90-mpc-addins.conf append/idempotency/seed/autorun/uninstall smoke tests"

@@ -1,8 +1,10 @@
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "afp/afp_source.hpp"
@@ -959,6 +961,99 @@ void test_vault_controls_ui_web_and_kit_builder() {
     auto png = read_file_bytes(shot_path);
     CHECK(png.size() > 24 && png[0] == 0x89 && png[1] == 'P' &&
           png[2] == 'N' && png[3] == 'G');
+  }
+
+  // Phase 1 tests: atomic settings write/replace, logger rotation, ALSA write
+  // recovery error helper, Signalsmith no-dup buffer, and silent playhead fallback.
+  {
+    fs::path p1_dir = tmp / "phase1";
+    fs::create_directories(p1_dir);
+    fs::path sp = p1_dir / "settings.json";
+    AppSettings s1;
+    s1.preview_loop = true;
+    s1.warp.target_bpm = 128.0;
+    CHECK(s1.save_to_file(sp.string()).ok());
+    s1.warp.target_bpm = 135.0;
+    CHECK(s1.save_to_file(sp.string()).ok());  // atomic replace-existing
+    auto sl = AppSettings::load_from_file(sp.string());
+    CHECK(sl.ok() && sl.value.preview_loop && std::abs(sl.value.warp.target_bpm - 135.0) < 0.01);
+    bool leftover_tmp = false;
+    for (const auto& ent : fs::directory_iterator(p1_dir)) {
+      if (ent.path().filename().string().find(".tmp.") != std::string::npos) {
+        leftover_tmp = true;
+      }
+    }
+    CHECK(!leftover_tmp);
+
+    // Logger size cap + single-backup (.1) rotation.
+    fs::path lp = p1_dir / "cratebridge.log";
+    auto& log = Logger::instance();
+    log.set_log_file(lp.string());
+    log.set_max_file_bytes(160);
+    for (int i = 0; i < 8; ++i) {
+      log.log(LogLevel::Info, "rot", "line " + std::to_string(i) + " payload_0123456789abcdef");
+    }
+    log.set_log_file("");
+    log.set_max_file_bytes(0);
+    CHECK(log.max_file_bytes() == Logger::kDefaultMaxFileBytes);
+    CHECK(fs::exists(lp));
+    CHECK(fs::exists(p1_dir / "cratebridge.log.1"));
+    std::error_code sz_ec;
+    CHECK(fs::file_size(lp, sz_ec) <= 160);
+    CHECK(!sz_ec);
+
+    // ALSA write recovery propagation helper.
+    CHECK(evaluate_alsa_write_result(512, 0, "").ok());
+    CHECK(evaluate_alsa_write_result(-32, 0, "").ok());
+    Error rec_err = evaluate_alsa_write_result(-32, -19, "No such device");
+    CHECK(rec_err.code == ErrorCode::IoError);
+    CHECK(rec_err.message.find("No such device") != std::string::npos);
+
+    // Busy/failing audio output triggers silent visual playhead fallback + no prepared_ dup.
+    struct BusyAudioOutput final : AudioOutput {
+      bool is_real_hardware_backend() const override { return true; }
+      std::vector<AudioDeviceInfo> enumerate_devices() const override { return {}; }
+      Error open_preferred() override {
+        return Error::make(ErrorCode::IoError, "Device or resource busy");
+      }
+      Error write_stereo_float(const StereoFloatBuffer&, float) override {
+        return Error::make(ErrorCode::IoError, "Device or resource busy");
+      }
+      void close() override {}
+      bool is_open() const override { return false; }
+      AudioDeviceInfo active_device() const override { return {}; }
+    };
+    BusyAudioOutput busy_audio;
+    PreviewCache busy_cache(1024 * 1024);
+    PreviewPlayer busy_pp(busy_cache, busy_audio);
+    WarpSettings ws;
+    ws.engine = "signalsmith";
+    Node kick_node{"test_kick_120bpm_C.wav", "test_kick_120bpm_C.wav", "", NodeKind::File};
+    CHECK(busy_pp.load_and_prepare(fake, kick_node, ws).ok());
+    CHECK(busy_pp.has_loaded_audio());
+    CHECK(busy_pp.prepared_audio().empty());  // Signalsmith skips raw_decoded_ copy
+    busy_pp.clear_stop_request();
+    busy_pp.set_loop(true);
+    std::thread play_thr([&busy_pp]() { busy_pp.play(); });
+    bool saw_playing = false;
+    bool saw_advance = false;
+    for (int i = 0; i < 20; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+      if (busy_pp.is_playing()) saw_playing = true;
+      if (busy_pp.position_sec() > 0.01) {
+        saw_advance = true;
+        break;
+      }
+    }
+    busy_pp.seek(0.25);
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    double after_seek = busy_pp.position_sec();
+    busy_pp.stop();
+    play_thr.join();
+    CHECK(saw_playing);
+    CHECK(saw_advance);
+    CHECK(after_seek >= 0.20 || busy_pp.metadata().duration_sec < 0.25);
+    CHECK(!busy_pp.is_playing());
   }
 
   fs::remove_all(tmp);

@@ -1845,6 +1845,9 @@ SyntheticDir* lookup_synthetic_dir(DIR* dirp) {
 }  // namespace
 
 extern "C" {
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility push(default)
+#endif
 
 int close(int fd) {
   CloseFn rc = real_close();
@@ -3404,4 +3407,7 @@ int sd_bus_call_methodv(void* bus, const char* destination, const char* path,
   return a.call_methodv(bus, destination, path, interface, member, ret_error, reply, types, ap);
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility pop
+#endif
 }  // extern "C"

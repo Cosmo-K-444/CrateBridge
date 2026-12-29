@@ -5,6 +5,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 
 #include "preview/audio_decoder.hpp"
 #include "preview/bpm_key_analyzer.hpp"
@@ -99,7 +100,7 @@ Error PreviewPlayer::load_and_prepare(RemoteSource& source, const Node& node,
     LiveWarpParams lp = compute_live_warp_params(
         sample_info_, warp_settings.bpm_warp_enabled, warp_settings.pitch_warp_enabled,
         warp_settings.target_bpm, warp_settings.target_key, manual_pitch_semitones);
-    prepared_ = raw_decoded_;
+    prepared_ = StereoFloatBuffer{};
     warp_readout_ = WarpReadout{};
     warp_readout_.engine_used = "signalsmith";
     warp_readout_.orig_bpm = sample_info_.bpm;
@@ -165,7 +166,16 @@ void PreviewPlayer::play() {
   }
   if (!output_.is_open()) {
     if (!output_.open_preferred().ok()) {
-      playing_.store(false);
+      // Keep visual playhead, seek, loop, and BPM readout responsive when audio
+      // output is unavailable or busy (e.g., MPC holds exclusive ALSA device).
+      double dur_sec = meta_.duration_sec;
+      if (dur_sec <= 0.0) {
+        const StereoFloatBuffer& ref = raw_decoded_.empty() ? prepared_ : raw_decoded_;
+        if (ref.sample_rate > 0 && !ref.empty()) {
+          dur_sec = static_cast<double>(ref.frames()) / static_cast<double>(ref.sample_rate);
+        }
+      }
+      play_silent_clock(dur_sec);
       return;
     }
   }
@@ -186,6 +196,7 @@ void PreviewPlayer::play() {
                                         ? resample_stereo(raw_decoded_, out_rate)
                                         : raw_decoded_;
     play_signalsmith_stream(raw_at_rate, out_rate);
+    output_.close();
     return;
   }
 
@@ -193,6 +204,58 @@ void PreviewPlayer::play() {
                                   ? resample_stereo(prepared_, out_rate)
                                   : prepared_;
   play_prerendered_buffer(out_buf, out_rate);
+  output_.close();
+}
+
+void PreviewPlayer::play_silent_clock(double dur_sec) {
+  if (dur_sec <= 0.0) {
+    playing_.store(false);
+    return;
+  }
+  using clock = std::chrono::steady_clock;
+  playing_.store(true);
+  do {
+    double pos = std::clamp(position_sec_.load(), 0.0, dur_sec);
+    if (pos >= dur_sec) pos = 0.0;
+    auto prev = clock::now();
+    while (pos < dur_sec) {
+      if (stop_requested_.load()) {
+        playing_.store(false);
+        return;
+      }
+      if (seek_pending_.exchange(false)) {
+        pos = std::clamp(seek_target_sec_.load(), 0.0, dur_sec);
+        if (pos >= dur_sec) pos = 0.0;
+        position_sec_.store(pos);
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(16));
+      if (stop_requested_.load()) {
+        playing_.store(false);
+        return;
+      }
+      auto now = clock::now();
+      double elapsed = std::chrono::duration<double>(now - prev).count();
+      prev = now;
+      if (elapsed < 0.0) elapsed = 0.0;
+
+      WarpSettings ws;
+      double manual_semi = 0.0;
+      {
+        std::lock_guard<std::mutex> lock(live_mutex_);
+        ws = live_warp_;
+        manual_semi = live_manual_pitch_semitones_;
+      }
+      LiveWarpParams lp = compute_live_warp_params(
+          sample_info_, ws.bpm_warp_enabled, ws.pitch_warp_enabled,
+          ws.target_bpm, ws.target_key, manual_semi);
+      const double ratio = std::clamp(lp.time_ratio, 0.25, 4.0);
+      const double step = (lp.do_bpm || lp.do_pitch) ? (elapsed / ratio) : elapsed;
+      pos = std::min(dur_sec, pos + step);
+      position_sec_.store(pos);
+    }
+    position_sec_.store(0.0);
+  } while (loop_.load() && !stop_requested_.load());
+  playing_.store(false);
 }
 
 void PreviewPlayer::play_prerendered_buffer(const StereoFloatBuffer& out_buf,

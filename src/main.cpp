@@ -1,3 +1,4 @@
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <ctime>
@@ -6,6 +7,9 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include "core/app_state.hpp"
 #include "core/logger.hpp"
@@ -24,7 +28,11 @@
 
 namespace {
 volatile std::sig_atomic_t g_stop_requested = 0;
+volatile std::sig_atomic_t g_show_requested = 0;
 void handle_signal(int) { g_stop_requested = 1; }
+#ifndef _WIN32
+void handle_usr1(int) { g_show_requested = 1; }
+#endif
 
 void write_heartbeat(const char* path) {
   std::ofstream ofs(path, std::ios::trunc);
@@ -51,6 +59,9 @@ std::string choose_persistent_dir(const std::string& explicit_settings_path,
 int main(int argc, char** argv) {
   std::signal(SIGINT, handle_signal);
   std::signal(SIGTERM, handle_signal);
+#ifndef _WIN32
+  std::signal(SIGUSR1, handle_usr1);
+#endif
 
   const char* kHeartbeatPath = "/tmp/cratebridge.heartbeat";
 
@@ -79,6 +90,16 @@ int main(int argc, char** argv) {
   }
 
   const std::string persist_dir = choose_persistent_dir(explicit_settings_path, log_file_path);
+#ifndef _WIN32
+  if (state.health.mode == cratebridge::RunMode::OverlayAddIn) {
+    errno = 0;
+    if (::nice(10) == -1 && errno != 0) {
+      cratebridge::Logger::instance().log(
+          cratebridge::LogLevel::Warn, "main",
+          "nice(10) did not adjust priority in overlay mode");
+    }
+  }
+#endif
   state.settings_path = explicit_settings_path.empty()
                             ? (std::filesystem::path(persist_dir) / "cratebridge-settings.json").string()
                             : explicit_settings_path;
@@ -219,6 +240,11 @@ int main(int argc, char** argv) {
   write_heartbeat(kHeartbeatPath);
 
   while (!g_stop_requested && !ui.exit_requested()) {
+    if (g_show_requested) {
+      g_show_requested = 0;
+      // Standalone mode treats SIGUSR1 as a harmless refocus signal instead of exiting.
+      // Phase 2 overlay mode will wire this flag to show/toggle the overlay window.
+    }
     auto now = clock::now();
     auto elapsed_ms = static_cast<std::uint32_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(now - last_tick).count());

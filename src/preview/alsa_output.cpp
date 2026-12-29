@@ -27,6 +27,15 @@ std::int16_t float_sample_to_s16(float sample, float linear_gain) {
   return static_cast<std::int16_t>(scaled);
 }
 
+Error evaluate_alsa_write_result(long write_rc, int recover_rc, const char* recover_err_msg) {
+  if (write_rc >= 0) return Error::success();
+  if (recover_rc >= 0) return Error::success();
+  std::string detail = (recover_err_msg && recover_err_msg[0] != '\0')
+                           ? std::string(recover_err_msg)
+                           : ("code " + std::to_string(recover_rc));
+  return Error::make(ErrorCode::IoError, "ALSA write recovery failed: " + detail);
+}
+
 namespace {
 
 #if CRATEBRIDGE_HAVE_ALSA
@@ -118,7 +127,12 @@ class AlsaAudioOutput : public AudioOutput {
         inter[i * 2 + 1] = float_sample_to_s32(buf.right[i], vol);
       }
       snd_pcm_sframes_t w = snd_pcm_writei(handle_, inter.data(), buf.frames());
-      if (w < 0) snd_pcm_recover(handle_, static_cast<int>(w), 1);
+      if (w < 0) {
+        int rec = snd_pcm_recover(handle_, static_cast<int>(w), 1);
+        Error err = evaluate_alsa_write_result(
+            static_cast<long>(w), rec, rec < 0 ? snd_strerror(rec) : "");
+        if (!err.ok()) return err;
+      }
     } else {
       std::vector<std::int16_t> inter(buf.frames() * 2);
       for (std::size_t i = 0; i < buf.frames(); ++i) {
@@ -126,7 +140,12 @@ class AlsaAudioOutput : public AudioOutput {
         inter[i * 2 + 1] = float_sample_to_s16(buf.right[i], vol);
       }
       snd_pcm_sframes_t w = snd_pcm_writei(handle_, inter.data(), buf.frames());
-      if (w < 0) snd_pcm_recover(handle_, static_cast<int>(w), 1);
+      if (w < 0) {
+        int rec = snd_pcm_recover(handle_, static_cast<int>(w), 1);
+        Error err = evaluate_alsa_write_result(
+            static_cast<long>(w), rec, rec < 0 ? snd_strerror(rec) : "");
+        if (!err.ok()) return err;
+      }
     }
     return Error::success();
   }

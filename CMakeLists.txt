@@ -187,7 +187,15 @@ if(UNIX AND NOT APPLE)
     target_link_libraries(cratebridge_vfs PRIVATE nlohmann_json::nlohmann_json)
   endif()
   target_link_libraries(cratebridge_vfs PRIVATE dl)
-  set_target_properties(cratebridge_vfs PROPERTIES OUTPUT_NAME "cratebridge_vfs")
+  set_target_properties(cratebridge_vfs PROPERTIES
+    OUTPUT_NAME "cratebridge_vfs"
+    C_VISIBILITY_PRESET hidden
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+  )
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(cratebridge_vfs PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden)
+  endif()
 endif()
 
 # Separate GPL-2.0 AFP helper process (NEVER linked into GPL-3.0 cratebridge)

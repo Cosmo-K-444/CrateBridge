@@ -4,6 +4,7 @@
 #include <cctype>
 #include <chrono>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -73,6 +74,24 @@ Logger& Logger::instance() {
 void Logger::set_log_file(const std::string& path) {
   std::lock_guard<std::mutex> lock(mutex_);
   log_file_ = path;
+  log_file_bytes_ = 0;
+  if (!log_file_.empty()) {
+    std::error_code ec;
+    auto sz = std::filesystem::file_size(log_file_, ec);
+    if (!ec) {
+      log_file_bytes_ = static_cast<std::size_t>(sz);
+    }
+  }
+}
+
+void Logger::set_max_file_bytes(std::size_t max_bytes) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  max_file_bytes_ = (max_bytes == 0) ? kDefaultMaxFileBytes : max_bytes;
+}
+
+std::size_t Logger::max_file_bytes() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return max_file_bytes_;
 }
 
 void Logger::register_secret(const std::string& secret) {
@@ -120,9 +139,22 @@ void Logger::log(LogLevel level, const std::string& component,
     ring_.erase(ring_.begin());
   }
   if (!log_file_.empty()) {
-    std::ofstream ofs(log_file_, std::ios::app);
+    const std::size_t entry_bytes = line.size() + 1u;
+    if (max_file_bytes_ > 0 && log_file_bytes_ > 0 &&
+        log_file_bytes_ + entry_bytes > max_file_bytes_) {
+      std::error_code ec;
+      const std::string backup = log_file_ + ".1";
+      std::filesystem::remove(backup, ec);
+      ec.clear();
+      std::filesystem::rename(log_file_, backup, ec);
+      log_file_bytes_ = 0;
+    }
+    std::ofstream ofs(log_file_, std::ios::app | std::ios::binary);
     if (ofs) {
       ofs << line << '\n';
+      if (ofs.good()) {
+        log_file_bytes_ += entry_bytes;
+      }
     }
   }
 }

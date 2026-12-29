@@ -65,6 +65,7 @@ class PreviewPlayer {
  private:
   void play_signalsmith_stream(const StereoFloatBuffer& raw_at_rate, std::uint32_t out_rate);
   void play_prerendered_buffer(const StereoFloatBuffer& out_buf, std::uint32_t out_rate);
+  void play_silent_clock(double dur_sec);
 
   PreviewCache& cache_;
   AudioOutput& output_;

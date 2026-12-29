@@ -13,10 +13,12 @@ DAEMON_BIN="${SCRIPT_DIR}/cratebridge-daemon"
 PRELOAD_SO="${SCRIPT_DIR}/lib/libcratebridge_vfs.so"
 SETTINGS_FILE="${SCRIPT_DIR}/cratebridge-settings.json"
 VFS_RUNTIME_DIR="/tmp/cratebridge-vfs-runtime"
+VFS_SO_RUNTIME="${VFS_RUNTIME_DIR}/lib/libcratebridge_vfs.so"
 VFS_CACHE_DIR="/tmp/cratebridge-vfs-cache"
 DAEMON_SOCK="/tmp/cratebridge-daemon.sock"
 VFS_ROOT="/media/CrateBridge"
-RUN_SYSTEMD_DIR="/run/systemd/system"
+RUN_SYSTEMD_DIR="${CB_RUN_SYSTEMD_DIR:-/run/systemd/system}"
+ETC_SYSTEMD_DIR="${CB_ETC_SYSTEMD_DIR:-/etc/systemd/system}"
 DAEMON_UNIT_PATH="${RUN_SYSTEMD_DIR}/cratebridge-daemon.service"
 ADDIN_MARKER="/tmp/cratebridge-addin.boundary-checked"
 BEGIN_MARK="# BEGIN CrateBridge"
@@ -108,6 +110,8 @@ detect_mpc_unit() {
 MPC_UNIT="$(detect_mpc_unit)"
 DROPIN_DIR="${RUN_SYSTEMD_DIR}/${MPC_UNIT}.service.d"
 DROPIN_PATH="${DROPIN_DIR}/cratebridge.conf"
+ADDINS_CONF_PATH="${DROPIN_DIR}/90-mpc-addins.conf"
+ETC_ADDINS_CONF_PATH="${ETC_SYSTEMD_DIR}/${MPC_UNIT}.service.d/90-mpc-addins.conf"
 
 render_daemon_unit() {
   cat <<EOF
@@ -139,7 +143,6 @@ Wants=cratebridge-daemon.service
 After=cratebridge-daemon.service
 
 [Service]
-Environment="LD_PRELOAD=${VFS_RUNTIME_DIR}/lib/libcratebridge_vfs.so"
 Environment="CRATEBRIDGE_DBUS_DRIVE=1"
 Environment="CRATEBRIDGE_VFS_ROOT=${VFS_ROOT}"
 EOF
@@ -151,6 +154,107 @@ EOF
   fi
 }
 
+# Build an updated 90-mpc-addins.conf on stdout using append-only "# base:" / "# lib:"
+# tracking (never overwrites other OpenMPC add-ins; never writes to /etc).
+render_addins_conf() {
+  SRC_FILE=""
+  if [ -f "${ADDINS_CONF_PATH}" ]; then
+    SRC_FILE="${ADDINS_CONF_PATH}"
+  elif [ -f "${ETC_ADDINS_CONF_PATH}" ]; then
+    SRC_FILE="${ETC_ADDINS_CONF_PATH}"
+  fi
+  if [ -n "${SRC_FILE}" ]; then
+    awk -v target="${VFS_SO_RUNTIME}" '
+      function trim(s) {
+        sub(/^[ \t\r]+/, "", s)
+        sub(/[ \t\r]+$/, "", s)
+        return s
+      }
+      function add_base(tok) {
+        if (tok == "" || tok == target || seen_base[tok]) return
+        seen_base[tok] = 1
+        base_items[++n_base] = tok
+      }
+      function add_lib(tok) {
+        if (tok == "" || tok == target || seen_base[tok] || seen_lib[tok]) return
+        seen_lib[tok] = 1
+        lib_items[++n_lib] = tok
+      }
+      {
+        line = $0
+        sub(/\r$/, "", line)
+        if (line == "[Service]") next
+        if (line ~ /^# base:[ \t]*/) {
+          has_base = 1
+          val = line
+          sub(/^# base:[ \t]*/, "", val)
+          base_raw = (base_raw == "" ? trim(val) : base_raw ":" trim(val))
+          next
+        }
+        if (line ~ /^# lib:[ \t]*/) {
+          val = line
+          sub(/^# lib:[ \t]*/, "", val)
+          raw_libs[++n_raw_libs] = trim(val)
+          next
+        }
+        if (line ~ /^Environment="?LD_PRELOAD=/) {
+          val = line
+          sub(/^Environment="?LD_PRELOAD=/, "", val)
+          sub(/"$/, "", val)
+          env_raw = (env_raw == "" ? trim(val) : env_raw ":" trim(val))
+          next
+        }
+        if (trim(line) != "") {
+          extras[++n_extras] = line
+        }
+      }
+      END {
+        if (!has_base && env_raw != "") {
+          base_raw = env_raw
+        }
+        if (base_raw != "") {
+          nb = split(base_raw, bp, /[: \t]+/)
+          for (i = 1; i <= nb; i++) add_base(bp[i])
+        }
+        for (i = 1; i <= n_raw_libs; i++) {
+          nl = split(raw_libs[i], lp, /[: \t]+/)
+          for (j = 1; j <= nl; j++) add_lib(lp[j])
+        }
+        lib_items[++n_lib] = target
+
+        print "[Service]"
+        base_out = ""
+        for (i = 1; i <= n_base; i++) {
+          base_out = (base_out == "" ? base_items[i] : base_out ":" base_items[i])
+        }
+        print (base_out == "" ? "# base:" : "# base: " base_out)
+        preload = base_out
+        for (i = 1; i <= n_lib; i++) {
+          print "# lib: " lib_items[i]
+          preload = (preload == "" ? lib_items[i] : preload ":" lib_items[i])
+        }
+        for (i = 1; i <= n_extras; i++) {
+          print extras[i]
+        }
+        print "Environment=\"LD_PRELOAD=" preload "\""
+      }
+    ' "${SRC_FILE}"
+  else
+    cat <<EOF
+[Service]
+# base:
+# lib: ${VFS_SO_RUNTIME}
+Environment="LD_PRELOAD=${VFS_SO_RUNTIME}"
+EOF
+  fi
+}
+
+update_addins_conf() {
+  TMP_ADDINS="${ADDINS_CONF_PATH}.cb.tmp.$$"
+  render_addins_conf > "${TMP_ADDINS}"
+  mv -f "${TMP_ADDINS}" "${ADDINS_CONF_PATH}"
+}
+
 render_autorun_block() {
   cat <<EOF
 ${BEGIN_MARK}
@@ -160,7 +264,9 @@ ${BEGIN_MARK}
   CB_SO="\${CB_DIR}/lib/libcratebridge_vfs.so"
   CB_SETTINGS="${SETTINGS_FILE}"
   CB_RT="${VFS_RUNTIME_DIR}"
-  CB_RUN="/run/systemd/system"
+  CB_SO_RT="\${CB_RT}/lib/libcratebridge_vfs.so"
+  CB_RUN="${RUN_SYSTEMD_DIR}"
+  CB_ETC="${ETC_SYSTEMD_DIR}"
   CB_UNIT="${MPC_UNIT}"
   CB_BOOT_MARK="/tmp/cratebridge-boot-restarted"
   if [ -f "\${CB_DAEMON}" ] && [ -f "\${CB_SO}" ]; then
@@ -173,23 +279,66 @@ CB_UNIT_EOF
     cat > "\${CB_RUN}/\${CB_UNIT}.service.d/cratebridge.conf" <<'CB_DROPIN_EOF'
 EOF
   render_dropin
-  cat <<EOF
+  cat <<'CB_ADDIN_EOF'
 CB_DROPIN_EOF
+    CB_ADDINS="${CB_RUN}/${CB_UNIT}.service.d/90-mpc-addins.conf"
+    CB_ETC_ADDINS="${CB_ETC}/${CB_UNIT}.service.d/90-mpc-addins.conf"
+    CB_ADDINS_SRC=""
+    if [ -f "${CB_ADDINS}" ]; then
+      CB_ADDINS_SRC="${CB_ADDINS}"
+    elif [ -f "${CB_ETC_ADDINS}" ]; then
+      CB_ADDINS_SRC="${CB_ETC_ADDINS}"
+    fi
+    CB_ADDINS_TMP="${CB_ADDINS}.cb.tmp.$$"
+    if [ -n "${CB_ADDINS_SRC}" ]; then
+      awk -v target="${CB_SO_RT}" '
+        function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+        function add_base(tok) { if (tok == "" || tok == target || seen_base[tok]) return; seen_base[tok] = 1; base_items[++n_base] = tok }
+        function add_lib(tok) { if (tok == "" || tok == target || seen_base[tok] || seen_lib[tok]) return; seen_lib[tok] = 1; lib_items[++n_lib] = tok }
+        {
+          line = $0; sub(/\r$/, "", line)
+          if (line == "[Service]") next
+          if (line ~ /^# base:[ \t]*/) { has_base = 1; val = line; sub(/^# base:[ \t]*/, "", val); base_raw = (base_raw == "" ? trim(val) : base_raw ":" trim(val)); next }
+          if (line ~ /^# lib:[ \t]*/) { val = line; sub(/^# lib:[ \t]*/, "", val); raw_libs[++n_raw_libs] = trim(val); next }
+          if (line ~ /^Environment="?LD_PRELOAD=/) { val = line; sub(/^Environment="?LD_PRELOAD=/, "", val); sub(/"$/, "", val); env_raw = (env_raw == "" ? trim(val) : env_raw ":" trim(val)); next }
+          if (trim(line) != "") extras[++n_extras] = line
+        }
+        END {
+          if (!has_base && env_raw != "") base_raw = env_raw
+          if (base_raw != "") { nb = split(base_raw, bp, /[: \t]+/); for (i = 1; i <= nb; i++) add_base(bp[i]) }
+          for (i = 1; i <= n_raw_libs; i++) { nl = split(raw_libs[i], lp, /[: \t]+/); for (j = 1; j <= nl; j++) add_lib(lp[j]) }
+          lib_items[++n_lib] = target
+          print "[Service]"
+          base_out = ""
+          for (i = 1; i <= n_base; i++) base_out = (base_out == "" ? base_items[i] : base_out ":" base_items[i])
+          print (base_out == "" ? "# base:" : "# base: " base_out)
+          preload = base_out
+          for (i = 1; i <= n_lib; i++) { print "# lib: " lib_items[i]; preload = (preload == "" ? lib_items[i] : preload ":" lib_items[i]) }
+          for (i = 1; i <= n_extras; i++) print extras[i]
+          print "Environment=\"LD_PRELOAD=" preload "\""
+        }
+      ' "${CB_ADDINS_SRC}" > "${CB_ADDINS_TMP}"
+    else
+      printf '[Service]\n# base:\n# lib: %s\nEnvironment="LD_PRELOAD=%s"\n' "${CB_SO_RT}" "${CB_SO_RT}" > "${CB_ADDINS_TMP}"
+    fi
+    mv -f "${CB_ADDINS_TMP}" "${CB_ADDINS}"
     if command -v systemctl >/dev/null 2>&1; then
       systemctl daemon-reload
       systemctl start cratebridge-daemon.service || true
-      if [ ! -f "\${CB_BOOT_MARK}" ]; then
-        CB_MPC_PID="\$(pidof MPC 2>/dev/null | awk '{print \$1}' || true)"
-        if [ -n "\${CB_MPC_PID}" ] && [ -r "/proc/\${CB_MPC_PID}/environ" ]; then
-          if ! tr '\0' '\n' < "/proc/\${CB_MPC_PID}/environ" | grep -q '^CRATEBRIDGE_DBUS_DRIVE=1\$'; then
-            : > "\${CB_BOOT_MARK}"
-            systemctl restart "\${CB_UNIT}" || true
+      if [ ! -f "${CB_BOOT_MARK}" ]; then
+        CB_MPC_PID="$(pidof MPC 2>/dev/null | awk '{print $1}' || true)"
+        if [ -n "${CB_MPC_PID}" ] && [ -r "/proc/${CB_MPC_PID}/environ" ]; then
+          if ! tr '\0' '\n' < "/proc/${CB_MPC_PID}/environ" | grep -q '^CRATEBRIDGE_DBUS_DRIVE=1$'; then
+            : > "${CB_BOOT_MARK}"
+            systemctl restart "${CB_UNIT}" || true
           fi
         fi
       fi
     fi
   fi
 )
+CB_ADDIN_EOF
+  cat <<EOF
 ${END_MARK}
 EOF
 }
@@ -225,8 +374,11 @@ if [ "${MODE}" = "dry-run" ]; then
   echo "OK (dry-run): autorun_target=${AUTORUN_PATH}"
   echo "OK (dry-run): runtime_unit=${DAEMON_UNIT_PATH}"
   echo "OK (dry-run): runtime_dropin=${DROPIN_PATH}"
+  echo "OK (dry-run): addins_conf=${ADDINS_CONF_PATH}"
   echo "OK (dry-run): vfs_runtime=${VFS_RUNTIME_DIR} (isolated from /tmp/cratebridge-runtime)"
   echo "OK (dry-run): allow_save=${ALLOW_SAVE} debug_log=${DEBUG_LOG}"
+  echo "--- 90-mpc-addins.conf preview ---"
+  render_addins_conf
   echo "--- marked block for ${AUTORUN_PATH} ---"
   render_autorun_block
   : > "${ADDIN_MARKER}" 2>/dev/null || true
@@ -254,14 +406,15 @@ fi
 # 1. Persist marked block in the attached drive's Developer Mode autorun.sh.
 update_autorun_file "${AUTORUN_PATH}"
 
-# 2. Apply runtime systemd units immediately into writable /run/systemd/system/.
+# 2. Apply runtime systemd units immediately into writable /run/systemd/system/ (never /etc).
 mkdir -p "${DROPIN_DIR}"
 render_daemon_unit > "${DAEMON_UNIT_PATH}"
 render_dropin > "${DROPIN_PATH}"
+update_addins_conf
 
 # Verify files were written cleanly and non-empty.
-if [ ! -s "${DAEMON_UNIT_PATH}" ] || [ ! -s "${DROPIN_PATH}" ]; then
-  echo "ERROR: failed writing runtime systemd unit or drop-in under ${RUN_SYSTEMD_DIR}" >&2
+if [ ! -s "${DAEMON_UNIT_PATH}" ] || [ ! -s "${DROPIN_PATH}" ] || [ ! -s "${ADDINS_CONF_PATH}" ]; then
+  echo "ERROR: failed writing runtime systemd unit or drop-ins under ${RUN_SYSTEMD_DIR}" >&2
   exit 1
 fi
 
@@ -304,6 +457,7 @@ echo "Installed Cratebridge Places (via /run/systemd/system/ and cold-boot Devic
 echo "  Autorun: ${AUTORUN_PATH}"
 echo "  Unit:    ${DAEMON_UNIT_PATH}"
 echo "  Dropin:  ${DROPIN_PATH}"
+echo "  Addins:  ${ADDINS_CONF_PATH}"
 echo "  Save:    $( [ "${ALLOW_SAVE}" -eq 1 ] && echo enabled || echo read-only )"
 echo "  Log:     $( [ "${DEBUG_LOG}" -eq 1 ] && echo /tmp/cb-vfs.log || echo off )"
 exit 0

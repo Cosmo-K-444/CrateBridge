@@ -19,10 +19,11 @@ struct AudioDeviceInfo {
   bool preferred_mpc = false;
 };
 
-// Pure perceptual gain and PCM conversion helpers (unit-testable on any host).
+// Pure perceptual gain, PCM conversion, and write-error helpers (unit-testable on any host).
 float perceptual_gain(float slider_norm);
 std::int32_t float_sample_to_s32(float sample, float linear_gain);
 std::int16_t float_sample_to_s16(float sample, float linear_gain);
+Error evaluate_alsa_write_result(long write_rc, int recover_rc, const char* recover_err_msg);
 
 // Direct ALSA audio output abstraction (D10).
 // On non-Linux hosts or without alsa-lib, uses explicit NullAudioOutput status.

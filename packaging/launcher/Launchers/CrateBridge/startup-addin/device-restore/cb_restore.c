@@ -135,6 +135,36 @@ static int environ_has_vfs_flag(void) {
   return 0;
 }
 
+static int unit_file_present(const char *unit_name) {
+  static const char *kDirs[] = {
+      "/run/systemd/system",
+      "/etc/systemd/system",
+      "/lib/systemd/system",
+      "/usr/lib/systemd/system",
+      NULL,
+  };
+  char path[256];
+  for (int i = 0; kDirs[i] != NULL; ++i) {
+    snprintf(path, sizeof(path), "%s/%s.service", kDirs[i], unit_name);
+    if (file_exists(path)) return 1;
+  }
+  return 0;
+}
+
+static const char *detect_mpc_unit(void) {
+  char *acvs_status[] = {"systemctl", "status", "acvs", NULL};
+  if (unit_file_present("acvs") && run_argv_rc(acvs_status) == 0) {
+    return "acvs";
+  }
+  if (unit_file_present("acvs")) {
+    return "acvs";
+  }
+  if (unit_file_present("inmusic-mpc")) {
+    return "inmusic-mpc";
+  }
+  return "acvs";
+}
+
 static int daemon_unit_present(void) {
   return file_exists(kDaemonUnitPath);
 }
@@ -259,15 +289,18 @@ int cb_restore_check(void *lua_state) {
               start_rc, daemon_is_active_rc());
 
     sleep(1);
-    log_trace("invoking detached systemctl restart acvs");
-    char *restart_acvs[] = {"systemctl", "restart", "acvs", NULL};
-    int restart_rc = run_argv_rc(restart_acvs);
-    log_trace("systemctl restart acvs rc=%d", restart_rc);
+    const char *primary_unit = detect_mpc_unit();
+    const char *fallback_unit =
+        (strcmp(primary_unit, "acvs") == 0) ? "inmusic-mpc" : "acvs";
+    log_trace("invoking detached systemctl restart %s", primary_unit);
+    char *restart_primary[] = {"systemctl", "restart", (char *)primary_unit, NULL};
+    int restart_rc = run_argv_rc(restart_primary);
+    log_trace("systemctl restart %s rc=%d", primary_unit, restart_rc);
     if (restart_rc != 0) {
-      log_trace("invoking fallback systemctl restart inmusic-mpc");
-      char *restart_fb[] = {"systemctl", "restart", "inmusic-mpc", NULL};
+      log_trace("invoking fallback systemctl restart %s", fallback_unit);
+      char *restart_fb[] = {"systemctl", "restart", (char *)fallback_unit, NULL};
       int fb_rc = run_argv_rc(restart_fb);
-      log_trace("systemctl restart inmusic-mpc rc=%d", fb_rc);
+      log_trace("systemctl restart %s rc=%d", fallback_unit, fb_rc);
     }
     _exit(0);
   }
