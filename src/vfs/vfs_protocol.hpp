@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -38,8 +39,19 @@ struct VfsFrame {
   std::vector<std::uint8_t> binary_data;
 };
 
+struct NullablePathView {
+  std::string value;
+  bool is_null = false;
+  NullablePathView(std::nullptr_t) noexcept : is_null(true) {}
+  NullablePathView(const char* s) : value(s ? s : ""), is_null(s == nullptr) {}
+  NullablePathView(const std::string& s) : value(s), is_null(false) {}
+};
+
 // Pure helpers (unit-testable on Windows & Linux).
 bool is_vfs_path(const std::string& path, const std::string& vfs_root = kDefaultVfsRoot);
+std::string vfs_root_basename(const NullablePathView& vfs_root = kDefaultVfsRoot);
+bool is_vfs_parent_dir_path(const NullablePathView& path,
+                            const NullablePathView& vfs_root = kDefaultVfsRoot);
 Result<std::string> strip_vfs_prefix(const std::string& path,
                                      const std::string& vfs_root = kDefaultVfsRoot);
 bool is_disallowed_remote_op(const std::string& op);

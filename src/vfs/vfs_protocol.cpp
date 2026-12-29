@@ -38,6 +38,24 @@ std::uint32_t read_u32_be(const std::uint8_t* p) {
 
 }  // namespace
 
+std::string clean_posix_path(std::string p) {
+  std::replace(p.begin(), p.end(), '\\', '/');
+  std::string collapsed;
+  collapsed.reserve(p.size());
+  bool prev_slash = false;
+  for (char c : p) {
+    if (c == '/') {
+      if (!prev_slash) collapsed.push_back(c);
+      prev_slash = true;
+    } else {
+      collapsed.push_back(c);
+      prev_slash = false;
+    }
+  }
+  while (collapsed.size() > 1 && collapsed.back() == '/') collapsed.pop_back();
+  return collapsed;
+}
+
 bool is_vfs_path(const std::string& path, const std::string& vfs_root) {
   std::string norm_path = normalize_slashes(path);
   std::string norm_root = normalize_slashes(vfs_root);
@@ -45,6 +63,31 @@ bool is_vfs_path(const std::string& path, const std::string& vfs_root) {
   if (norm_path == norm_root) return true;
   if (norm_path.compare(0, norm_root.size(), norm_root) != 0) return false;
   return norm_path[norm_root.size()] == '/';
+}
+
+std::string vfs_root_basename(const NullablePathView& vfs_root) {
+  if (vfs_root.is_null || vfs_root.value.empty()) return "";
+  std::string norm_root = clean_posix_path(vfs_root.value);
+  if (norm_root.empty() || norm_root == "/") return "";
+  auto slash = norm_root.rfind('/');
+  std::string base = (slash == std::string::npos) ? norm_root : norm_root.substr(slash + 1);
+  if (base.empty() || base == "." || base == "..") return "";
+  return base;
+}
+
+bool is_vfs_parent_dir_path(const NullablePathView& path,
+                            const NullablePathView& vfs_root) {
+  if (path.is_null || vfs_root.is_null || path.value.empty() || vfs_root.value.empty()) {
+    return false;
+  }
+  std::string norm_root = clean_posix_path(vfs_root.value);
+  if (norm_root.empty() || norm_root == "/") return false;
+  auto slash = norm_root.rfind('/');
+  if (slash == std::string::npos) return false;
+  std::string base = norm_root.substr(slash + 1);
+  if (base.empty() || base == "." || base == "..") return false;
+  std::string parent = (slash == 0) ? "/" : norm_root.substr(0, slash);
+  return clean_posix_path(path.value) == parent;
 }
 
 Result<std::string> strip_vfs_prefix(const std::string& path,

@@ -96,6 +96,8 @@ using Fxstatat64Fn = int (*)(int, int, const char*, struct stat64*, int);
 using StatxFn = int (*)(int, const char*, int, unsigned int, struct statx*);
 #endif
 using RealpathFn = char* (*)(const char*, char*);
+using RealpathChkFn = char* (*)(const char*, char*, size_t);
+using Open2Fn = int (*)(const char*, int);
 using ReadlinkFn = ssize_t (*)(const char*, char*, size_t);
 using ReadlinkatFn = ssize_t (*)(int, const char*, char*, size_t);
 using OpendirFn = DIR* (*)(const char*);
@@ -121,6 +123,8 @@ using EndmntentFn = int (*)(FILE*);
 
 OpenFn real_open() { static auto fn = reinterpret_cast<OpenFn>(resolve_next("open")); return fn; }
 OpenFn real_open64() { static auto fn = reinterpret_cast<OpenFn>(resolve_next("open64")); return fn; }
+Open2Fn real_open_2() { static auto fn = reinterpret_cast<Open2Fn>(resolve_next("__open_2")); return fn; }
+Open2Fn real_open64_2() { static auto fn = reinterpret_cast<Open2Fn>(resolve_next("__open64_2")); return fn; }
 OpenatFn real_openat() { static auto fn = reinterpret_cast<OpenatFn>(resolve_next("openat")); return fn; }
 OpenatFn real_openat64() { static auto fn = reinterpret_cast<OpenatFn>(resolve_next("openat64")); return fn; }
 CloseFn real_close() { static auto fn = reinterpret_cast<CloseFn>(resolve_next("close")); return fn; }
@@ -162,6 +166,7 @@ Fxstatat64Fn real_fxstatat64() { static auto fn = reinterpret_cast<Fxstatat64Fn>
 StatxFn real_statx() { static auto fn = reinterpret_cast<StatxFn>(resolve_next("statx")); return fn; }
 #endif
 RealpathFn real_realpath() { static auto fn = reinterpret_cast<RealpathFn>(resolve_next("realpath")); return fn; }
+RealpathChkFn real_realpath_chk() { static auto fn = reinterpret_cast<RealpathChkFn>(resolve_next("__realpath_chk")); return fn; }
 ReadlinkFn real_readlink() { static auto fn = reinterpret_cast<ReadlinkFn>(resolve_next("readlink")); return fn; }
 ReadlinkatFn real_readlinkat() { static auto fn = reinterpret_cast<ReadlinkatFn>(resolve_next("readlinkat")); return fn; }
 OpendirFn real_opendir() { static auto fn = reinterpret_cast<OpendirFn>(resolve_next("opendir")); return fn; }
@@ -388,17 +393,27 @@ std::string normalize_joined_rel(const std::string& base_rel, const std::string&
 
 std::mutex g_dirfds_mutex;
 std::map<int, std::string> g_dirfds;
+std::unordered_set<int> g_parent_dirfds;
 
 void register_dirfd(int fd, const std::string& norm_rel) {
   if (fd < 0) return;
   std::lock_guard<std::mutex> lock(g_dirfds_mutex);
+  g_parent_dirfds.erase(fd);
   g_dirfds[fd] = norm_rel;
+}
+
+void register_parent_dirfd(int fd) {
+  if (fd < 0) return;
+  std::lock_guard<std::mutex> lock(g_dirfds_mutex);
+  g_dirfds.erase(fd);
+  g_parent_dirfds.insert(fd);
 }
 
 void unregister_dirfd(int fd) {
   if (fd < 0) return;
   std::lock_guard<std::mutex> lock(g_dirfds_mutex);
   g_dirfds.erase(fd);
+  g_parent_dirfds.erase(fd);
 }
 
 bool lookup_dirfd(int fd, std::string& out_norm_rel) {
@@ -408,6 +423,12 @@ bool lookup_dirfd(int fd, std::string& out_norm_rel) {
   if (it == g_dirfds.end()) return false;
   out_norm_rel = it->second;
   return true;
+}
+
+bool lookup_parent_dirfd(int fd) {
+  if (fd < 0) return false;
+  std::lock_guard<std::mutex> lock(g_dirfds_mutex);
+  return g_parent_dirfds.count(fd) > 0;
 }
 
 bool resolve_vfs_path_at(int dirfd, const char* pathname, std::string& out_full_path) {
@@ -421,10 +442,24 @@ bool resolve_vfs_path_at(int dirfd, const char* pathname, std::string& out_full_
   }
   if (dirfd == AT_FDCWD) return false;
   std::string base_rel;
-  if (!lookup_dirfd(dirfd, base_rel)) return false;
-  std::string norm_rel = normalize_joined_rel(base_rel, pathname);
-  out_full_path = build_full_vfs_path(norm_rel);
-  return true;
+  if (lookup_dirfd(dirfd, base_rel)) {
+    std::string norm_rel = normalize_joined_rel(base_rel, pathname);
+    out_full_path = build_full_vfs_path(norm_rel);
+    return true;
+  }
+  if (lookup_parent_dirfd(dirfd)) {
+    const std::string base = cratebridge::vfs::vfs_root_basename(vfs_root());
+    const std::string sub_norm = normalize_joined_rel("", pathname);
+    if (!base.empty() &&
+        (sub_norm == base ||
+         (sub_norm.size() > base.size() && sub_norm.compare(0, base.size(), base) == 0 &&
+          sub_norm[base.size()] == '/'))) {
+      const std::string rel = (sub_norm == base) ? "" : sub_norm.substr(base.size() + 1);
+      out_full_path = build_full_vfs_path(rel);
+      return true;
+    }
+  }
+  return false;
 }
 
 int connect_daemon_bounded(int& out_errno, int io_timeout_ms) {
@@ -1080,10 +1115,14 @@ int check_access_virtual(const std::string& full_path, int mode, const char* hoo
     vfs_log(std::string("hook=") + hook_name + " path=" + full_path + " mode=0 rc=0 errno=0");
     return 0;
   }
-  if (((mode & W_OK) != 0 && !allow_save_enabled()) || ((mode & X_OK) != 0 && !info.is_dir)) {
+  const bool root_ro = rel.value.empty() ||
+                       cratebridge::vfs::is_favorites_root_write_blocked(rel.value);
+  if (((mode & W_OK) != 0 && (!allow_save_enabled() || root_ro)) ||
+      ((mode & X_OK) != 0 && !info.is_dir)) {
     vfs_log(std::string("hook=") + hook_name + " path=" + full_path +
             " mode=" + std::to_string(mode) +
-            " allow_save=" + (allow_save_enabled() ? "1" : "0") + " rc=-1 errno=13");
+            " allow_save=" + (allow_save_enabled() ? "1" : "0") +
+            (root_ro ? " root_ro=1" : "") + " rc=-1 errno=13");
     errno = EACCES;
     return -1;
   }
@@ -2008,6 +2047,108 @@ SyntheticDir* lookup_synthetic_dir(DIR* dirp) {
   return (it == g_dirs.end()) ? nullptr : it->second;
 }
 
+int open_two_impl(const char* pathname, int flags, bool use_open64, const char* hook_name) {
+  Open2Fn ro2 = use_open64 ? real_open64_2() : real_open_2();
+  OpenFn ro = use_open64 ? real_open64() : real_open();
+  if (!ro2 && !ro) { errno = EIO; return -1; }
+  auto call_real = [&](const char* p, int f) -> int {
+    return ro2 ? ro2(p, f) : ro(p, f);
+  };
+  if (!pathname || g_in_hook || !hooks_enabled_for_process()) {
+    return call_real(pathname, flags);
+  }
+  const bool is_mnt = cratebridge::vfs::is_mounts_table_path(pathname);
+  const bool is_minfo = cratebridge::vfs::is_mountinfo_path(pathname);
+  if ((is_mnt || is_minfo) && !is_write_open_flags(flags)) {
+    HookGuard guard;
+    int sfd = open_synthetic_mounts_fd(pathname, flags, is_minfo);
+    if (sfd >= 0) return sfd;
+    return call_real(pathname, flags);
+  }
+  if (!cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
+    return call_real(pathname, flags);
+  }
+  HookGuard guard;
+  return open_virtual_path(pathname, flags, 0, hook_name, use_open64);
+}
+
+char* realpath_virtual(const char* path, char* resolved_path,
+                       bool check_len, size_t resolvedlen,
+                       const char* hook_name) {
+  auto rel = cratebridge::vfs::strip_vfs_prefix(path, vfs_root());
+  if (!rel.ok()) { errno = EINVAL; return nullptr; }
+  StatInfo info;
+  int err = EIO;
+  if (!cached_stat(rel.value, info, err)) {
+    vfs_log(std::string("hook=") + hook_name + " path=" + path +
+            " rc=null errno=" + std::to_string(err));
+    errno = err;
+    return nullptr;
+  }
+  std::string canon = build_full_vfs_path(rel.value);
+  if (canon.size() >= PATH_MAX ||
+      (check_len && resolved_path && resolvedlen < canon.size() + 1)) {
+    errno = ENAMETOOLONG;
+    return nullptr;
+  }
+  char* dst = resolved_path;
+  if (!dst) {
+    dst = static_cast<char*>(std::malloc(canon.size() + 1));
+    if (!dst) { errno = ENOMEM; return nullptr; }
+  }
+  std::memcpy(dst, canon.c_str(), canon.size() + 1);
+  vfs_log(std::string("hook=") + hook_name + " path=" + path + " canon=" + canon + " rc=ok errno=0");
+  return dst;
+}
+
+DIR* open_vfs_parent_dir(const char* name, OpendirFn ro) {
+  DIR* real_dir = ro(name);
+  if (!real_dir) return nullptr;
+  auto* sd = new SyntheticDir();
+  sd->norm_rel = "";
+  if (OpenFn real_o = real_open()) {
+    sd->fd = real_o(name, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (sd->fd >= 0) register_parent_dirfd(sd->fd);
+  }
+  const std::string base = cratebridge::vfs::vfs_root_basename(vfs_root());
+  bool saw_vfs_root = false;
+  auto push_parent_entry = [&](const char* d_name, unsigned char d_type, ino64_t d_ino) {
+    std::string ename = d_name ? d_name : "";
+    if (!base.empty() && ename == base) {
+      saw_vfs_root = true;
+      sd->entries.push_back({ename, true, DT_DIR, compute_virtual_ino("")});
+    } else {
+      sd->entries.push_back({ename, d_type == DT_DIR, d_type, d_ino});
+    }
+  };
+  Readdir64Fn rr64 = real_readdir64();
+  if (rr64) {
+    while (struct dirent64* ent = rr64(real_dir)) {
+      push_parent_entry(ent->d_name, ent->d_type, ent->d_ino);
+    }
+  } else if (ReaddirFn rr = real_readdir()) {
+    while (struct dirent* ent = rr(real_dir)) {
+      push_parent_entry(ent->d_name, ent->d_type, static_cast<ino64_t>(ent->d_ino));
+    }
+  }
+  ClosedirFn rcd = real_closedir();
+  if (rcd) rcd(real_dir); else ::closedir(real_dir);
+  if (!base.empty() && !saw_vfs_root) {
+    sd->entries.push_back({base, true, DT_DIR, compute_virtual_ino("")});
+  }
+  DIR* handle = reinterpret_cast<DIR*>(sd);
+  {
+    std::lock_guard<std::mutex> lock(g_dirs_mutex);
+    g_dirs[handle] = sd;
+  }
+  vfs_log(std::string("diag=opendir path=") + name +
+          " injected=" + base +
+          " added=" + (saw_vfs_root ? "0" : "1") +
+          " entries=" + std::to_string(sd->entries.size()) +
+          " fd=" + std::to_string(sd->fd));
+  return handle;
+}
+
 }  // namespace
 
 extern "C" {
@@ -2181,6 +2322,14 @@ int open64(const char* pathname, int flags, ...) {
   }
   HookGuard guard;
   return open_virtual_path(pathname, flags, mode, "open64", true);
+}
+
+int __open_2(const char* pathname, int flags) {
+  return open_two_impl(pathname, flags, false, "__open_2");
+}
+
+int __open64_2(const char* pathname, int flags) {
+  return open_two_impl(pathname, flags, true, "__open64_2");
 }
 
 int openat(int dirfd, const char* pathname, int flags, ...) {
@@ -3019,28 +3168,19 @@ char* realpath(const char* path, char* resolved_path) noexcept {
     return rr(path, resolved_path);
   }
   HookGuard guard;
-  auto rel = cratebridge::vfs::strip_vfs_prefix(path, vfs_root());
-  if (!rel.ok()) { errno = EINVAL; return nullptr; }
-  StatInfo info;
-  int err = EIO;
-  if (!cached_stat(rel.value, info, err)) {
-    vfs_log(std::string("hook=realpath path=") + path + " rc=null errno=" + std::to_string(err));
-    errno = err;
-    return nullptr;
+  return realpath_virtual(path, resolved_path, false, 0, "realpath");
+}
+
+char* __realpath_chk(const char* path, char* resolved_path, size_t resolvedlen) noexcept {
+  RealpathChkFn rrc = real_realpath_chk();
+  RealpathFn rr = real_realpath();
+  if (!rrc && !rr) { errno = EIO; return nullptr; }
+  if (!path || g_in_hook || !hooks_enabled_for_process() ||
+      !cratebridge::vfs::is_vfs_path(path, vfs_root())) {
+    return rrc ? rrc(path, resolved_path, resolvedlen) : rr(path, resolved_path);
   }
-  std::string canon = build_full_vfs_path(rel.value);
-  if (canon.size() >= PATH_MAX) {
-    errno = ENAMETOOLONG;
-    return nullptr;
-  }
-  char* dst = resolved_path;
-  if (!dst) {
-    dst = static_cast<char*>(std::malloc(canon.size() + 1));
-    if (!dst) { errno = ENOMEM; return nullptr; }
-  }
-  std::memcpy(dst, canon.c_str(), canon.size() + 1);
-  vfs_log(std::string("hook=realpath path=") + path + " canon=" + canon + " rc=ok errno=0");
-  return dst;
+  HookGuard guard;
+  return realpath_virtual(path, resolved_path, true, resolvedlen, "__realpath_chk");
 }
 
 ssize_t readlink(const char* pathname, char* buf, size_t bufsiz) noexcept {
@@ -3091,8 +3231,14 @@ ssize_t readlinkat(int dirfd, const char* pathname, char* buf, size_t bufsiz) no
 DIR* opendir(const char* name) {
   OpendirFn ro = real_opendir();
   if (!ro) { errno = EIO; return nullptr; }
-  if (!name || g_in_hook || !hooks_enabled_for_process() ||
-      !cratebridge::vfs::is_vfs_path(name, vfs_root())) {
+  if (!name || g_in_hook || !hooks_enabled_for_process()) {
+    return ro(name);
+  }
+  if (!cratebridge::vfs::is_vfs_path(name, vfs_root())) {
+    if (cratebridge::vfs::is_vfs_parent_dir_path(name, vfs_root())) {
+      HookGuard guard;
+      return open_vfs_parent_dir(name, ro);
+    }
     return ro(name);
   }
   HookGuard guard;
