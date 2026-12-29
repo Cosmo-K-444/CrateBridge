@@ -1348,6 +1348,21 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(vfs::compute_mount_minor("Favorites") == 0u);
     CHECK(vfs::encode_linux_dev_t(240u, 1u) == ((240ULL << 8) | 1ULL));
     CHECK(vfs::encode_linux_dev_t(240u, 300u) == (((300ULL & 0xFFFFFF00ULL) << 12) | (300ULL & 0xFFULL) | (240ULL << 8)));
+
+    // Display-swap plane candidate filter (accepts type=0, type=1, type=-1; rejects cursor/tiny)
+    // and latch stability guard (no flapping between equal-size full-screen planes).
+    CHECK(cb_ds_plane_is_candidate(0, 800u, 1280u) == 1);
+    CHECK(cb_ds_plane_is_candidate(1, 800u, 1280u) == 1);
+    CHECK(cb_ds_plane_is_candidate(-1, 800u, 1280u) == 1);
+    CHECK(cb_ds_plane_is_candidate(2, 800u, 1280u) == 0);
+    CHECK(cb_ds_plane_is_candidate(2, 64u, 64u) == 0);
+    CHECK(cb_ds_plane_is_candidate(1, 64u, 64u) == 0);
+    CHECK(cb_ds_plane_is_candidate(0, 319u, 240u) == 0);
+    CHECK(cb_ds_plane_is_candidate(1, 320u, 240u) == 1);
+    CHECK(cb_ds_should_latch_plane(0u, 0u, 0u, 34u, 800u, 1280u) == 1);
+    CHECK(cb_ds_should_latch_plane(34u, 800u, 1280u, 34u, 800u, 1280u) == 1);
+    CHECK(cb_ds_should_latch_plane(34u, 800u, 1280u, 35u, 800u, 1280u) == 0);
+    CHECK(cb_ds_should_latch_plane(34u, 800u, 1280u, 35u, 1280u, 1024u) == 1);
   }
 
   fs::remove_all(tmp);

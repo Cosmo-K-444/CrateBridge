@@ -22,10 +22,15 @@ RUNTIME_DIR="/tmp/cratebridge-runtime"
 APP_BIN="${SCRIPT_DIR}/cratebridge"
 WATCHDOG="${SCRIPT_DIR}/watchdog.sh"
 SHIM_READY_FILE="${CB_SHIM_READY_FILE:-/run/cratebridge-page/shim.ready}"
+RUN_SYSTEMD_DIR="${CB_RUN_SYSTEMD_DIR:-/run/systemd/system}"
+ETC_SYSTEMD_DIR="${CB_ETC_SYSTEMD_DIR:-/etc/systemd/system}"
+PROC_ROOT="${CB_PROC_ROOT:-/proc}"
+ALLOW_STANDALONE_FALLBACK="${CB_ALLOW_STANDALONE_FALLBACK:-0}"
+SHIM_WAIT_RETRIES="${CB_SHIM_WAIT_RETRIES:-2}"
 PID_FILE="/tmp/cratebridge.pid"
 HEARTBEAT_FILE="/tmp/cratebridge.heartbeat"
 WD_STOP_FLAG="/tmp/cratebridge.wd-stop"
-STATUS_FILE="/tmp/cratebridge.status"
+STATUS_FILE="${CB_STATUS_FILE:-/tmp/cratebridge.status}"
 
 # Choose writable log path (fallback if launcher drive is read-only).
 LOG_FILE="${SCRIPT_DIR}/cratebridge.log"
@@ -124,6 +129,21 @@ if ! stage_runtime || [ ! -x "${APP_BIN}" ]; then
   exit 1
 fi
 
+resolve_active_mpc_pid() {
+  UNIT_NAME="$(detect_mpc_unit)"
+  if command -v systemctl >/dev/null 2>&1 && [ -n "${UNIT_NAME}" ]; then
+    MAIN_PID="$(systemctl show -p MainPID --value "${UNIT_NAME}" 2>/dev/null || true)"
+    case "${MAIN_PID}" in
+      ''|0|*[!0-9]*) ;;
+      *)
+        echo "${MAIN_PID}"
+        return 0
+        ;;
+    esac
+  fi
+  detect_orphaned_mpc | tr '\n' ' ' | sed 's/[[:space:]]*$//'
+}
+
 # Verify /run/cratebridge-page/shim.ready matches ABI=1 and the live MPC PID.
 shim_ready_matches_mpc() {
   [ -f "${SHIM_READY_FILE}" ] || return 1
@@ -134,21 +154,8 @@ shim_ready_matches_mpc() {
     ''|*[!0-9]*) return 1 ;;
   esac
   kill -0 "${READY_PID}" 2>/dev/null || return 1
-  UNIT_NAME="$(detect_mpc_unit)"
-  MPC_PID=""
-  if command -v systemctl >/dev/null 2>&1 && [ -n "${UNIT_NAME}" ]; then
-    MAIN_PID="$(systemctl show -p MainPID --value "${UNIT_NAME}" 2>/dev/null || true)"
-    case "${MAIN_PID}" in
-      ''|0|*[!0-9]*) ;;
-      *) MPC_PID="${MAIN_PID}" ;;
-    esac
-  fi
-  if [ -n "${MPC_PID}" ]; then
-    [ "${READY_PID}" = "${MPC_PID}" ] || return 1
-    return 0
-  fi
-  ORPHAN_LIST="$(detect_orphaned_mpc | tr '\n' ' ')"
-  for P in ${ORPHAN_LIST}; do
+  ACTIVE_PIDS="$(resolve_active_mpc_pid)"
+  for P in ${ACTIVE_PIDS}; do
     if [ "${P}" = "${READY_PID}" ]; then
       return 0
     fi
@@ -156,10 +163,58 @@ shim_ready_matches_mpc() {
   return 1
 }
 
+dispswap_mapped_in_mpc() {
+  ACTIVE_PIDS="$(resolve_active_mpc_pid)"
+  for P in ${ACTIVE_PIDS}; do
+    MAPS_FILE="${PROC_ROOT}/${P}/maps"
+    if [ -r "${MAPS_FILE}" ] && grep -q 'libcratebridge_dispswap' "${MAPS_FILE}" 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+dispswap_listed_in_addins_conf() {
+  UNIT_NAME="$(detect_mpc_unit)"
+  CONF_UNIT="${UNIT_NAME:-acvs}"
+  for CONF in \
+    "${RUN_SYSTEMD_DIR}/${CONF_UNIT}.service.d/90-mpc-addins.conf" \
+    "${ETC_SYSTEMD_DIR}/${CONF_UNIT}.service.d/90-mpc-addins.conf"; do
+    if [ -f "${CONF}" ] && \
+       grep -Eq '^[[:space:]]*(#[[:space:]]*lib:|Environment=.*LD_PRELOAD=).*libcratebridge_dispswap\.so' "${CONF}" 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+dispswap_guard_active() {
+  if dispswap_mapped_in_mpc || dispswap_listed_in_addins_conf; then
+    return 0
+  fi
+  return 1
+}
+
 # Hybrid overlay mode: libcratebridge_dispswap.so is live inside MPC.
-# When shim.ready is absent or stale (e.g., not installed or broken after an OS
-# update), fall straight through to standalone DRM takeover + watchdog.sh.
+# Option B safety guard: if dispswap is mapped in MPC or listed in
+# 90-mpc-addins.conf, retry shim.ready briefly (~2s) and refuse to stop acvs
+# unless CB_ALLOW_STANDALONE_FALLBACK=1 is explicitly set.
+SHIM_OK=0
 if shim_ready_matches_mpc; then
+  SHIM_OK=1
+elif dispswap_guard_active; then
+  WAIT_I=0
+  while [ "${WAIT_I}" -lt "${SHIM_WAIT_RETRIES}" ]; do
+    sleep 1
+    WAIT_I=$((WAIT_I + 1))
+    if shim_ready_matches_mpc; then
+      SHIM_OK=1
+      break
+    fi
+  done
+fi
+
+if [ "${SHIM_OK}" -eq 1 ]; then
   log "mode=overlay_dispswap (acvs not stopped)"
   printf 'state=running\nmode=addin\n' > "${STATUS_FILE}" 2>/dev/null || true
   "${APP_BIN}" --mode overlay --log "${LOG_FILE}" >> "${LOG_FILE}" 2>&1 &
@@ -171,6 +226,16 @@ if shim_ready_matches_mpc; then
   log "addin session exited rc=${RC}"
   printf 'state=stopped\nmode=addin\nrc=%s\n' "${RC}" > "${STATUS_FILE}" 2>/dev/null || true
   exit "${RC}"
+fi
+
+if dispswap_guard_active; then
+  MPC_UNIT="$(detect_mpc_unit)"
+  if [ "${ALLOW_STANDALONE_FALLBACK}" != "1" ]; then
+    log "ERROR: dispswap_loaded_but_not_ready; refusing to stop ${MPC_UNIT:-acvs} (set CB_ALLOW_STANDALONE_FALLBACK=1 to override)"
+    printf 'state=error\nreason=dispswap_not_ready\n' > "${STATUS_FILE}" 2>/dev/null || true
+    exit 1
+  fi
+  log "WARN: CB_ALLOW_STANDALONE_FALLBACK=1 set; proceeding to standalone takeover despite dispswap"
 fi
 
 # Standalone fallback: Launcher tap is the save-first commitment.

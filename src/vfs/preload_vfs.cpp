@@ -709,6 +709,15 @@ unsigned long synthetic_stat_flags() {
   return f;
 }
 
+std::string format_stat_brief(dev_t dev, mode_t mode) {
+  char buf[64]{};
+  std::snprintf(buf, sizeof(buf), " st_dev=%u:%u st_mode=0%o",
+                static_cast<unsigned>(dev_major_of(dev)),
+                static_cast<unsigned>(dev_minor_of(dev)),
+                static_cast<unsigned>(mode));
+  return buf;
+}
+
 template <typename T>
 void fill_synthetic_statvfs(T* buf, dev_t dev) {
   std::memset(buf, 0, sizeof(*buf));
@@ -1529,6 +1538,8 @@ bool dbus_append_synthetic_object(LibDbusApi& a, DbusIterBuf* root_arr,
 
   vfs_log("edisksd_obj lib=libdbus-1 mp=" + md.mountpoint +
           " dev=" + std::to_string(md.dev_major) + ":" + std::to_string(md.dev_minor) +
+          " dev_num=" + std::to_string(md.dev_number) +
+          " bus=usb ro=" + std::to_string(allow_save_enabled() ? 0 : 1) +
           " allow_save=" + (allow_save_enabled() ? "1" : "0"));
   bool ok = a.iter_close_container(&obj_ent, &ifaces_arr) != 0;
   if (!a.iter_close_container(root_arr, &obj_ent)) ok = false;
@@ -1770,6 +1781,8 @@ bool sdbus_append_synthetic_object(SdBusApi& a, void* dst, const MountDescriptor
   }
   vfs_log("edisksd_obj lib=sd-bus mp=" + md.mountpoint +
           " dev=" + std::to_string(md.dev_major) + ":" + std::to_string(md.dev_minor) +
+          " dev_num=" + std::to_string(md.dev_number) +
+          " bus=usb ro=" + std::to_string(allow_save_enabled() ? 0 : 1) +
           " allow_save=" + (allow_save_enabled() ? "1" : "0"));
   return a.msg_close_container(dst) >= 0 && a.msg_close_container(dst) >= 0;
 }
@@ -1916,6 +1929,10 @@ int open_synthetic_mounts_fd(const char* orig_path, int flags, bool is_mountinfo
   if (flags & O_CLOEXEC) {
     ::fcntl(fd, F_SETFD, FD_CLOEXEC);
   }
+  vfs_log(std::string("hook=open_synthetic_mounts path=") + (orig_path ? orig_path : "") +
+          " mountinfo=" + (is_mountinfo ? "1" : "0") +
+          " extras=" + std::to_string(extras.size()) +
+          " rc=" + std::to_string(fd));
   return fd;
 }
 
@@ -2541,7 +2558,8 @@ int stat(const char* pathname, struct stat* statbuf) noexcept {
     return -1;
   }
   fill_stat_buf(statbuf, rel.value, info);
-  vfs_log(std::string("hook=stat path=") + pathname + " rc=0 errno=0");
+  vfs_log(std::string("hook=stat path=") + pathname + " rc=0 errno=0" +
+          format_stat_brief(statbuf->st_dev, statbuf->st_mode));
   return 0;
 }
 
@@ -2563,7 +2581,8 @@ int lstat(const char* pathname, struct stat* statbuf) noexcept {
     return -1;
   }
   fill_stat_buf(statbuf, rel.value, info);
-  vfs_log(std::string("hook=lstat path=") + pathname + " rc=0 errno=0");
+  vfs_log(std::string("hook=lstat path=") + pathname + " rc=0 errno=0" +
+          format_stat_brief(statbuf->st_dev, statbuf->st_mode));
   return 0;
 }
 
@@ -2585,7 +2604,8 @@ int stat64(const char* pathname, struct stat64* statbuf) noexcept {
     return -1;
   }
   fill_stat64_buf(statbuf, rel.value, info);
-  vfs_log(std::string("hook=stat64 path=") + pathname + " rc=0 errno=0");
+  vfs_log(std::string("hook=stat64 path=") + pathname + " rc=0 errno=0" +
+          format_stat_brief(statbuf->st_dev, statbuf->st_mode));
   return 0;
 }
 
@@ -2607,7 +2627,8 @@ int lstat64(const char* pathname, struct stat64* statbuf) noexcept {
     return -1;
   }
   fill_stat64_buf(statbuf, rel.value, info);
-  vfs_log(std::string("hook=lstat64 path=") + pathname + " rc=0 errno=0");
+  vfs_log(std::string("hook=lstat64 path=") + pathname + " rc=0 errno=0" +
+          format_stat_brief(statbuf->st_dev, statbuf->st_mode));
   return 0;
 }
 
@@ -2678,7 +2699,12 @@ int statx(int dirfd, const char* pathname, int flags, unsigned int mask,
     return -1;
   }
   fill_statx_buf(statxbuf, rel.value, info);
-  vfs_log("hook=statx path=" + full_path + " rc=0 errno=0");
+  char stx_brief[64]{};
+  std::snprintf(stx_brief, sizeof(stx_brief), " st_dev=%u:%u st_mode=0%o",
+                static_cast<unsigned>(statxbuf->stx_dev_major),
+                static_cast<unsigned>(statxbuf->stx_dev_minor),
+                static_cast<unsigned>(statxbuf->stx_mode));
+  vfs_log("hook=statx path=" + full_path + " rc=0 errno=0" + stx_brief);
   return 0;
 }
 #endif
@@ -2811,6 +2837,8 @@ int __xstat(int ver, const char* pathname, struct stat* statbuf) noexcept {
     return -1;
   }
   fill_stat_buf(statbuf, rel.value, info);
+  vfs_log(std::string("hook=__xstat path=") + pathname + " rc=0 errno=0" +
+          format_stat_brief(statbuf->st_dev, statbuf->st_mode));
   return 0;
 }
 
@@ -2832,6 +2860,8 @@ int __xstat64(int ver, const char* pathname, struct stat64* statbuf) noexcept {
     return -1;
   }
   fill_stat64_buf(statbuf, rel.value, info);
+  vfs_log(std::string("hook=__xstat64 path=") + pathname + " rc=0 errno=0" +
+          format_stat_brief(statbuf->st_dev, statbuf->st_mode));
   return 0;
 }
 
@@ -2853,6 +2883,8 @@ int __lxstat(int ver, const char* pathname, struct stat* statbuf) noexcept {
     return -1;
   }
   fill_stat_buf(statbuf, rel.value, info);
+  vfs_log(std::string("hook=__lxstat path=") + pathname + " rc=0 errno=0" +
+          format_stat_brief(statbuf->st_dev, statbuf->st_mode));
   return 0;
 }
 
@@ -2874,6 +2906,8 @@ int __lxstat64(int ver, const char* pathname, struct stat64* statbuf) noexcept {
     return -1;
   }
   fill_stat64_buf(statbuf, rel.value, info);
+  vfs_log(std::string("hook=__lxstat64 path=") + pathname + " rc=0 errno=0" +
+          format_stat_brief(statbuf->st_dev, statbuf->st_mode));
   return 0;
 }
 
@@ -3457,14 +3491,20 @@ FILE* setmntent(const char* filename, const char* type) {
   }
   HookGuard guard;
   FILE* fp = rs(filename, type);
-  if (!fp) return nullptr;
+  if (!fp) {
+    vfs_log(std::string("hook=setmntent path=") + filename + " rc=null errno=" + std::to_string(errno));
+    return nullptr;
+  }
   SyntheticMntState st;
   st.extras = build_synthetic_mnt_entries();
   st.index = 0;
+  const std::size_t extra_count = st.extras.size();
   {
     std::lock_guard<std::mutex> lock(g_mntent_mutex);
     g_mntent_files[fp] = std::move(st);
   }
+  vfs_log(std::string("hook=setmntent path=") + filename +
+          " extras=" + std::to_string(extra_count) + " rc=ok");
   return fp;
 }
 

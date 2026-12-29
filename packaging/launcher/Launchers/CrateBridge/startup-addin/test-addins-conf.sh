@@ -152,4 +152,115 @@ grep -q "^# lib: ${ADDIN_DST}/libcratebridge_dispswap.so$" "${ADDINS_CONF}"
 PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" CB_ADDIN_DST="${ADDIN_DST}" \
   sh "${INSTALL_SH}" --dry-run --no-device-script --autorun "${AUTORUN}" | grep -q '90-mpc-addins.conf'
 
-echo "PASS: 90-mpc-addins.conf append/idempotency/seed/autorun/uninstall smoke tests (with dispswap)"
+# Case 5: Option B run.sh fallback guard smoke tests.
+SRC_RUN_SH="${SRC_ADDIN_DIR}/../run.sh"
+RUN_TEST_DIR="${TMP_ROOT}/run-guard"
+RUN_SH="${RUN_TEST_DIR}/run.sh"
+RUN_PROC="${TMP_ROOT}/proc"
+RUN_STATUS="${TMP_ROOT}/run.status"
+RUN_READY="${TMP_ROOT}/shim.ready"
+RUN_SYS_LOG="${TMP_ROOT}/systemctl.log"
+RUN_APP_LOG="${TMP_ROOT}/app.log"
+MOCK_MPC_PID="$$"
+mkdir -p "${RUN_TEST_DIR}" "${RUN_PROC}/${MOCK_MPC_PID}" "${RUN_SD}/acvs.service.d" "${ETC_SD}/acvs.service.d"
+cp "${SRC_RUN_SH}" "${RUN_SH}"
+chmod +x "${RUN_SH}"
+sh -n "${RUN_SH}"
+
+cat > "${FAKE_BIN}/systemctl" <<EOF
+#!/bin/sh
+if [ "\${1:-}" = "list-unit-files" ]; then
+  echo "acvs.service enabled"
+  exit 0
+fi
+if [ "\${1:-}" = "show" ]; then
+  echo "${MOCK_MPC_PID}"
+  exit 0
+fi
+echo "\$*" >> "${RUN_SYS_LOG}"
+exit 0
+EOF
+chmod +x "${FAKE_BIN}/systemctl"
+
+cat > "${RUN_TEST_DIR}/cratebridge" <<EOF
+#!/bin/sh
+echo "\$*" >> "${RUN_APP_LOG}"
+exit 0
+EOF
+chmod +x "${RUN_TEST_DIR}/cratebridge"
+
+cat > "${RUN_TEST_DIR}/watchdog.sh" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod +x "${RUN_TEST_DIR}/watchdog.sh"
+
+# 5a: Listed in 90-mpc-addins.conf, shim.ready missing -> refuses systemctl stop.
+rm -f "${RUN_SYS_LOG}" "${RUN_APP_LOG}" "${RUN_STATUS}" "${RUN_READY}" "${RUN_PROC}/${MOCK_MPC_PID}/maps"
+cat > "${RUN_SD}/acvs.service.d/90-mpc-addins.conf" <<EOF
+[Service]
+# lib: ${ADDIN_DST}/libcratebridge_dispswap.so
+Environment="LD_PRELOAD=${ADDIN_DST}/libcratebridge_dispswap.so"
+EOF
+if PATH="${FAKE_BIN}:${PATH}" AZ0X_SCRIPT_SRCDIR="${RUN_TEST_DIR}" \
+   CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+   CB_PROC_ROOT="${RUN_PROC}" CB_SHIM_READY_FILE="${RUN_READY}" CB_STATUS_FILE="${RUN_STATUS}" \
+   CB_SHIM_WAIT_RETRIES=1 sh "${RUN_SH}" >/dev/null 2>&1; then
+  echo "FAIL: run.sh should refuse standalone fallback when dispswap is in 90-mpc-addins.conf" >&2
+  exit 1
+fi
+grep -q '^reason=dispswap_not_ready$' "${RUN_STATUS}"
+if [ -f "${RUN_SYS_LOG}" ] && grep -q '^stop ' "${RUN_SYS_LOG}"; then
+  echo "FAIL: run.sh called systemctl stop when dispswap is in 90-mpc-addins.conf" >&2
+  exit 1
+fi
+
+# 5b: Mapped in /proc/<pid>/maps (no 90-mpc-addins.conf), shim.ready missing -> refuses systemctl stop.
+rm -f "${RUN_SD}/acvs.service.d/90-mpc-addins.conf" "${RUN_SYS_LOG}" "${RUN_APP_LOG}" "${RUN_STATUS}" "${RUN_READY}"
+echo "7f000000-7f001000 r-xp 00000000 00:00 1 ${ADDIN_DST}/libcratebridge_dispswap.so" > "${RUN_PROC}/${MOCK_MPC_PID}/maps"
+if PATH="${FAKE_BIN}:${PATH}" AZ0X_SCRIPT_SRCDIR="${RUN_TEST_DIR}" \
+   CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+   CB_PROC_ROOT="${RUN_PROC}" CB_SHIM_READY_FILE="${RUN_READY}" CB_STATUS_FILE="${RUN_STATUS}" \
+   CB_SHIM_WAIT_RETRIES=1 sh "${RUN_SH}" >/dev/null 2>&1; then
+  echo "FAIL: run.sh should refuse standalone fallback when dispswap is mapped in MPC" >&2
+  exit 1
+fi
+grep -q '^reason=dispswap_not_ready$' "${RUN_STATUS}"
+if [ -f "${RUN_SYS_LOG}" ] && grep -q '^stop ' "${RUN_SYS_LOG}"; then
+  echo "FAIL: run.sh called systemctl stop when dispswap is mapped in MPC" >&2
+  exit 1
+fi
+
+# 5c: Explicit CB_ALLOW_STANDALONE_FALLBACK=1 overrides guard and proceeds to standalone takeover.
+rm -f "${RUN_SYS_LOG}" "${RUN_APP_LOG}" "${RUN_STATUS}" "${RUN_READY}"
+PATH="${FAKE_BIN}:${PATH}" AZ0X_SCRIPT_SRCDIR="${RUN_TEST_DIR}" \
+  CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+  CB_PROC_ROOT="${RUN_PROC}" CB_SHIM_READY_FILE="${RUN_READY}" CB_STATUS_FILE="${RUN_STATUS}" \
+  CB_SHIM_WAIT_RETRIES=0 CB_ALLOW_STANDALONE_FALLBACK=1 sh "${RUN_SH}" >/dev/null 2>&1
+grep -q '^stop acvs$' "${RUN_SYS_LOG}"
+grep -q -- '--mode takeover' "${RUN_APP_LOG}"
+
+# 5d: Neither mapped nor listed, shim.ready missing -> normal standalone fallback works.
+rm -f "${RUN_PROC}/${MOCK_MPC_PID}/maps" "${RUN_SD}/acvs.service.d/90-mpc-addins.conf" \
+  "${RUN_SYS_LOG}" "${RUN_APP_LOG}" "${RUN_STATUS}" "${RUN_READY}"
+PATH="${FAKE_BIN}:${PATH}" AZ0X_SCRIPT_SRCDIR="${RUN_TEST_DIR}" \
+  CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+  CB_PROC_ROOT="${RUN_PROC}" CB_SHIM_READY_FILE="${RUN_READY}" CB_STATUS_FILE="${RUN_STATUS}" \
+  CB_SHIM_WAIT_RETRIES=0 sh "${RUN_SH}" >/dev/null 2>&1
+grep -q '^stop acvs$' "${RUN_SYS_LOG}"
+grep -q -- '--mode takeover' "${RUN_APP_LOG}"
+
+# 5e: Valid shim.ready matching MainPID -> launches --mode overlay without stopping acvs.
+rm -f "${RUN_SYS_LOG}" "${RUN_APP_LOG}" "${RUN_STATUS}"
+printf 'abi=1\npid=%s\nw=800\nh=1280\nrot=270\n' "${MOCK_MPC_PID}" > "${RUN_READY}"
+PATH="${FAKE_BIN}:${PATH}" AZ0X_SCRIPT_SRCDIR="${RUN_TEST_DIR}" \
+  CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+  CB_PROC_ROOT="${RUN_PROC}" CB_SHIM_READY_FILE="${RUN_READY}" CB_STATUS_FILE="${RUN_STATUS}" \
+  sh "${RUN_SH}" >/dev/null 2>&1
+grep -q -- '--mode overlay' "${RUN_APP_LOG}"
+if [ -f "${RUN_SYS_LOG}" ] && grep -q '^stop ' "${RUN_SYS_LOG}"; then
+  echo "FAIL: run.sh stopped acvs when shim.ready matched MPC" >&2
+  exit 1
+fi
+
+echo "PASS: 90-mpc-addins.conf append/idempotency/seed/autorun/uninstall + Option B run.sh guard smoke tests"

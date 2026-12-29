@@ -76,6 +76,28 @@ static inline uint32_t cb_ds_norm_rotation(uint32_t rot) {
   return 0u;
 }
 
+/* Reject cursor planes (type == 2) and tiny FBs; accept full-screen PRIMARY (0),
+ * OVERLAY (1), or drivers omitting "type" (-1). Live MPC One G2 hardware drives
+ * its double-buffered 800x1280 screen plane with type == 1 (OVERLAY). */
+static inline int cb_ds_plane_is_candidate(int ptype, uint32_t fb_w, uint32_t fb_h) {
+  if (ptype == 2) return 0;
+  if (fb_w < 320u || fb_h < 240u) return 0;
+  return 1;
+}
+
+/* Latch the first valid full-screen non-cursor plane and avoid flapping between
+ * multiple full-screen planes; switch only if a different plane covers a
+ * strictly larger pixel area. */
+static inline int cb_ds_should_latch_plane(uint32_t cur_plane_id,
+                                           uint32_t cur_w, uint32_t cur_h,
+                                           uint32_t cand_plane_id,
+                                           uint32_t cand_w, uint32_t cand_h) {
+  if (cur_plane_id == 0u || cur_plane_id == cand_plane_id) return 1;
+  uint64_t cur_area = (uint64_t)cur_w * (uint64_t)cur_h;
+  uint64_t cand_area = (uint64_t)cand_w * (uint64_t)cand_h;
+  return (cand_area > cur_area) ? 1 : 0;
+}
+
 static inline size_t cb_ds_frame_bytes(uint32_t stride_px, uint32_t height) {
   return (size_t)CB_DS_PIXEL_OFFSET + (size_t)stride_px * (size_t)height * 4u;
 }

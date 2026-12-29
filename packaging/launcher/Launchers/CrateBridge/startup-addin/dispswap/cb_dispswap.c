@@ -116,6 +116,8 @@ static PlaneTypeEntry g_plane_types[16];
 static size_t g_plane_type_count = 0;
 static uint32_t g_last_skip_obj = 0;
 static uint32_t g_last_skip_fb = 0;
+static uint32_t g_last_other_obj = 0;
+static uint32_t g_last_other_fb = 0;
 
 /* Touch grab state (worker thread owned while active). */
 static int g_touch_fd = -1;
@@ -612,12 +614,7 @@ static int is_primary_plane_candidate(int fd, uint32_t obj_id, uint32_t fb_w, ui
                                       int *out_type) {
   int ptype = lookup_plane_type(fd, obj_id);
   if (out_type) *out_type = ptype;
-  /* Stock MPC explicitly filters plane "type" == 0 (DRM_PLANE_TYPE_PRIMARY) and
-   * commits 64x64 cursor planes via drmModeAtomicCommit. Reject non-primary
-   * planes and tiny FBs even if a driver omits the "type" property. */
-  if (ptype > 0) return 0;
-  if (fb_w < 320u || fb_h < 240u) return 0;
-  return 1;
+  return cb_ds_plane_is_candidate(ptype, fb_w, fb_h);
 }
 
 static int ensure_swap_buffer_locked(void) {
@@ -965,6 +962,18 @@ static int handle_ioctl_common(int fd, unsigned long request, void *arg) {
                   g_last_skip_fb = fb_id;
                   ds_debug_log_event("plane_skip obj=%u fb=%u size=%ux%u type=%d",
                                      obj_id, fb_id, fbinfo.width, fbinfo.height, ptype);
+                }
+                continue;
+              }
+              if (!cb_ds_should_latch_plane(g_plane_id, g_phys_w, g_phys_h,
+                                            obj_id, fbinfo.width, fbinfo.height)) {
+                if (obj_id != g_last_other_obj || fb_id != g_last_other_fb) {
+                  g_last_other_obj = obj_id;
+                  g_last_other_fb = fb_id;
+                  ds_debug_log_event(
+                      "plane_ignored_other obj=%u fb=%u size=%ux%u type=%d latched=%u latched_size=%ux%u",
+                      obj_id, fb_id, fbinfo.width, fbinfo.height, ptype,
+                      g_plane_id, g_phys_w, g_phys_h);
                 }
                 continue;
               }
