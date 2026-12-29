@@ -11,12 +11,13 @@ trap 'rm -rf "${TMP_ROOT}"' EXIT
 FAKE_BIN="${TMP_ROOT}/bin"
 RUN_SD="${TMP_ROOT}/run-systemd"
 ETC_SD="${TMP_ROOT}/etc-systemd"
+ADDIN_DST="${TMP_ROOT}/data/mpc-addins/cratebridge"
 FAKE_LAUNCHER="${TMP_ROOT}/Launchers/CrateBridge"
 INSTALL_SH="${FAKE_LAUNCHER}/startup-addin/install-addin.sh"
 UNINSTALL_SH="${FAKE_LAUNCHER}/startup-addin/uninstall-addin.sh"
 AUTORUN="${TMP_ROOT}/autorun.sh"
 mkdir -p "${FAKE_BIN}" "${RUN_SD}/acvs.service.d" "${ETC_SD}/acvs.service.d" \
-  "${FAKE_LAUNCHER}/lib" "${FAKE_LAUNCHER}/startup-addin"
+  "${TMP_ROOT}/data/mpc-addins" "${FAKE_LAUNCHER}/lib" "${FAKE_LAUNCHER}/startup-addin"
 cp "${SRC_ADDIN_DIR}/install-addin.sh" "${INSTALL_SH}"
 cp "${SRC_ADDIN_DIR}/uninstall-addin.sh" "${UNINSTALL_SH}"
 chmod +x "${INSTALL_SH}" "${UNINSTALL_SH}"
@@ -32,22 +33,23 @@ exit 0
 EOF
 chmod +x "${FAKE_BIN}/systemctl"
 
-# Dummy launcher payload.
+# Dummy launcher payload (includes Phase 2 libcratebridge_dispswap.so).
 : > "${FAKE_LAUNCHER}/cratebridge-daemon"
 : > "${FAKE_LAUNCHER}/lib/libcratebridge_vfs.so"
+: > "${FAKE_LAUNCHER}/lib/libcratebridge_dispswap.so"
 printf '#!/bin/sh\necho existing-mod\n' > "${AUTORUN}"
 
 # Case 1: Existing 90-mpc-addins.conf with # base: and another # lib:.
 ADDINS_CONF="${RUN_SD}/acvs.service.d/90-mpc-addins.conf"
-cat > "${ADDINS_CONF}" <<'EOF'
+cat > "${ADDINS_CONF}" <<EOF
 [Service]
-# base: /data/mpc-addins/cratebridge/cb_restore.so:/data/mpc-addins/dummy-a/a.so
+# base: ${ADDIN_DST}/cb_restore.so:/data/mpc-addins/dummy-a/a.so
 # lib: /data/mpc-addins/dummy-b/b.so
-Environment="LD_PRELOAD=/data/mpc-addins/cratebridge/cb_restore.so:/data/mpc-addins/dummy-a/a.so:/data/mpc-addins/dummy-b/b.so"
+Environment="LD_PRELOAD=${ADDIN_DST}/cb_restore.so:/data/mpc-addins/dummy-a/a.so:/data/mpc-addins/dummy-b/b.so"
 Environment="DUMMY_KEEP=1"
 EOF
 
-PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" CB_ADDIN_DST="${ADDIN_DST}" \
   sh "${INSTALL_SH}" --install --no-device-script --autorun "${AUTORUN}" >/dev/null
 
 # cratebridge.conf must NOT set LD_PRELOAD.
@@ -59,17 +61,18 @@ if grep -q 'LD_PRELOAD' "${DROPIN_CONF}"; then
 fi
 grep -q 'CRATEBRIDGE_DBUS_DRIVE=1' "${DROPIN_CONF}"
 
-# 90-mpc-addins.conf must preserve existing add-ins and append libcratebridge_vfs.so.
+# 90-mpc-addins.conf must preserve existing add-ins and append both VFS and dispswap .so.
 grep -q '/data/mpc-addins/dummy-a/a.so' "${ADDINS_CONF}"
 grep -q '/data/mpc-addins/dummy-b/b.so' "${ADDINS_CONF}"
 grep -q '^# lib: /tmp/cratebridge-vfs-runtime/lib/libcratebridge_vfs.so$' "${ADDINS_CONF}"
+grep -q "^# lib: ${ADDIN_DST}/libcratebridge_dispswap.so$" "${ADDINS_CONF}"
 grep -q '^Environment="DUMMY_KEEP=1"$' "${ADDINS_CONF}"
-grep -q '^Environment="LD_PRELOAD=.*dummy-a/a.so.*dummy-b/b.so.*libcratebridge_vfs.so"$' "${ADDINS_CONF}"
+grep -q '^Environment="LD_PRELOAD=.*dummy-a/a.so.*dummy-b/b.so.*libcratebridge_vfs.so.*libcratebridge_dispswap.so"$' "${ADDINS_CONF}"
 
 # Idempotency check: running install a second time must not duplicate entries.
 SNAP1="${TMP_ROOT}/snap1.conf"
 cp "${ADDINS_CONF}" "${SNAP1}"
-PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" CB_ADDIN_DST="${ADDIN_DST}" \
   sh "${INSTALL_SH}" --install --no-device-script --autorun "${AUTORUN}" >/dev/null
 cmp -s "${SNAP1}" "${ADDINS_CONF}"
 
@@ -77,8 +80,8 @@ cmp -s "${SNAP1}" "${ADDINS_CONF}"
 grep -q '^echo existing-mod$' "${AUTORUN}"
 grep -q '90-mpc-addins.conf' "${AUTORUN}"
 
-# Uninstall must keep dummy-a, dummy-b, and DUMMY_KEEP=1 while stripping CrateBridge libs.
-PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" \
+# Uninstall must keep dummy-a, dummy-b, and DUMMY_KEEP=1 while stripping all CrateBridge libs.
+PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ADDIN_DST="${ADDIN_DST}" \
   sh "${UNINSTALL_SH}" --autorun "${AUTORUN}" >/dev/null
 test -f "${ADDINS_CONF}"
 grep -q '/data/mpc-addins/dummy-a/a.so' "${ADDINS_CONF}"
@@ -86,6 +89,10 @@ grep -q '/data/mpc-addins/dummy-b/b.so' "${ADDINS_CONF}"
 grep -q '^Environment="DUMMY_KEEP=1"$' "${ADDINS_CONF}"
 if grep -q 'libcratebridge_vfs.so' "${ADDINS_CONF}"; then
   echo "FAIL: uninstall left libcratebridge_vfs.so in 90-mpc-addins.conf" >&2
+  exit 1
+fi
+if grep -q 'libcratebridge_dispswap.so' "${ADDINS_CONF}"; then
+  echo "FAIL: uninstall left libcratebridge_dispswap.so in 90-mpc-addins.conf" >&2
   exit 1
 fi
 if grep -q 'cb_restore.so' "${ADDINS_CONF}"; then
@@ -101,25 +108,26 @@ cat > "${ETC_SD}/acvs.service.d/90-mpc-addins.conf" <<'EOF'
 [Service]
 Environment="LD_PRELOAD=/data/mpc-addins/seed-one/one.so /data/mpc-addins/seed-two/two.so"
 EOF
-PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" CB_ADDIN_DST="${ADDIN_DST}" \
   sh "${INSTALL_SH}" --install --no-device-script --autorun "${AUTORUN}" >/dev/null
 grep -q '^# base: /data/mpc-addins/seed-one/one.so:/data/mpc-addins/seed-two/two.so$' "${ADDINS_CONF}"
 grep -q '^# lib: /tmp/cratebridge-vfs-runtime/lib/libcratebridge_vfs.so$' "${ADDINS_CONF}"
+grep -q "^# lib: ${ADDIN_DST}/libcratebridge_dispswap.so$" "${ADDINS_CONF}"
 # /etc seed file must remain untouched.
 grep -q '^Environment="LD_PRELOAD=/data/mpc-addins/seed-one/one.so /data/mpc-addins/seed-two/two.so"$' \
   "${ETC_SD}/acvs.service.d/90-mpc-addins.conf"
 
 # Case 3: CrateBridge sole entry -> uninstall deletes 90-mpc-addins.conf cleanly.
 rm -f "${ADDINS_CONF}" "${ETC_SD}/acvs.service.d/90-mpc-addins.conf"
-PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" CB_ADDIN_DST="${ADDIN_DST}" \
   sh "${INSTALL_SH}" --install --no-device-script --autorun "${AUTORUN}" >/dev/null
 test -f "${ADDINS_CONF}"
-PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" \
+PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ADDIN_DST="${ADDIN_DST}" \
   sh "${UNINSTALL_SH}" --autorun "${AUTORUN}" >/dev/null
 test ! -f "${ADDINS_CONF}"
 
 # Case 4: Re-install, verify generated autorun.sh block passes sh -n, runs cleanly, and preserves existing add-ins.
-PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" CB_ADDIN_DST="${ADDIN_DST}" \
   sh "${INSTALL_SH}" --install --no-device-script --autorun "${AUTORUN}" >/dev/null
 sh -n "${INSTALL_SH}"
 sh -n "${UNINSTALL_SH}"
@@ -138,9 +146,10 @@ if grep -q 'LD_PRELOAD' "${DROPIN_CONF}"; then
 fi
 grep -q '/data/mpc-addins/boot-keep/keep.so' "${ADDINS_CONF}"
 grep -q '^# lib: /tmp/cratebridge-vfs-runtime/lib/libcratebridge_vfs.so$' "${ADDINS_CONF}"
+grep -q "^# lib: ${ADDIN_DST}/libcratebridge_dispswap.so$" "${ADDINS_CONF}"
 
 # Also verify dry-run output previews 90-mpc-addins.conf cleanly.
-PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+PATH="${FAKE_BIN}:${PATH}" CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" CB_ADDIN_DST="${ADDIN_DST}" \
   sh "${INSTALL_SH}" --dry-run --no-device-script --autorun "${AUTORUN}" | grep -q '90-mpc-addins.conf'
 
-echo "PASS: 90-mpc-addins.conf append/idempotency/seed/autorun/uninstall smoke tests"
+echo "PASS: 90-mpc-addins.conf append/idempotency/seed/autorun/uninstall smoke tests (with dispswap)"

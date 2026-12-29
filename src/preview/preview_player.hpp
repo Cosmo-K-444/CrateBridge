@@ -54,6 +54,9 @@ class PreviewPlayer {
   float volume() const { return volume_.load(); }
   std::string loaded_node_id() const { return loaded_node_id_; }
   void clear_loaded_node() { loaded_node_id_.clear(); position_sec_.store(0.0); }
+  void release_loaded_audio();
+  void set_audio_disabled(bool disabled) { audio_disabled_.store(disabled); }
+  bool is_audio_disabled() const { return audio_disabled_.load(); }
   bool has_loaded_audio() const { return !raw_decoded_.empty(); }
 
   const AudioMetadata& metadata() const { return meta_; }
@@ -84,6 +87,7 @@ class PreviewPlayer {
   std::atomic<std::uint64_t> live_warp_gen_{0};
 
   std::atomic<bool> playing_{false};
+  std::atomic<bool> audio_disabled_{false};
   std::atomic<bool> stop_requested_{false};
   std::atomic<bool> loop_{false};
   std::atomic<bool> seek_pending_{false};

@@ -51,6 +51,7 @@ add_library(cratebridge_core STATIC
   src/platform/vault.cpp
   src/platform/control_map.cpp
   src/platform/drm_evdev.cpp
+  src/platform/overlay_backend.cpp
   src/platform/screenshot.cpp
   src/platform/rawmidi_input.cpp
   src/platform/web_companion.cpp
@@ -195,6 +196,35 @@ if(UNIX AND NOT APPLE)
   )
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(cratebridge_vfs PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden)
+  endif()
+
+  # Pure-C, zero-dependency cold-boot restorer (cb_restore.so).
+  add_library(cb_restore SHARED
+    packaging/launcher/Launchers/CrateBridge/startup-addin/device-restore/cb_restore.c
+  )
+  set_target_properties(cb_restore PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "cb_restore"
+    C_VISIBILITY_PRESET hidden
+  )
+  if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(cb_restore PRIVATE -Wall -Wextra -fvisibility=hidden)
+  endif()
+
+  # Pure-C, zero-dependency display/input/RawMIDI overlay shim (libcratebridge_dispswap.so).
+  add_library(cratebridge_dispswap SHARED
+    packaging/launcher/Launchers/CrateBridge/startup-addin/dispswap/cb_dispswap.c
+  )
+  target_include_directories(cratebridge_dispswap PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+  )
+  target_link_libraries(cratebridge_dispswap PRIVATE dl Threads::Threads)
+  set_target_properties(cratebridge_dispswap PROPERTIES
+    OUTPUT_NAME "cratebridge_dispswap"
+    C_VISIBILITY_PRESET hidden
+  )
+  if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(cratebridge_dispswap PRIVATE -Wall -Wextra -fvisibility=hidden)
   endif()
 endif()
 

@@ -8,7 +8,7 @@
 
 namespace cratebridge {
 
-class DrmEvdevBackend;
+class DisplayBackend;
 
 // Saves a tightly packed RGB888 buffer to a PNG file using stb_image_write.h.
 Error save_rgb_png(const std::string& path,
@@ -19,11 +19,11 @@ Error save_rgb_png(const std::string& path,
 // Returns a vfat-safe filename: shot-YYYYMMDD-HHMMSS.png (no colons).
 std::string make_screenshot_filename();
 
-// Captures the upright logical framebuffer from DrmEvdevBackend and writes
-// a PNG to <preferred_dir>/shot-<timestamp>.png (explicitly falling back to
-// /tmp/cratebridge-screenshots/ if preferred_dir is empty or unwritable).
+// Captures the upright logical framebuffer from DisplayBackend (standalone DRM
+// or OverlayBackend SHM) and writes a PNG to <preferred_dir>/shot-<timestamp>.png
+// (explicitly falling back to /tmp/cratebridge-screenshots/ if unwritable).
 // Returns the exact saved path in Result<std::string>::value.
-Result<std::string> capture_drm_screenshot(const DrmEvdevBackend& display,
+Result<std::string> capture_drm_screenshot(const DisplayBackend& display,
                                            const std::string& preferred_dir);
 
 }  // namespace cratebridge

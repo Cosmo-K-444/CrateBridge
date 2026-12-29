@@ -5,7 +5,7 @@
 #include <filesystem>
 
 #include "core/logger.hpp"
-#include "platform/drm_evdev.hpp"
+#include "platform/display_backend.hpp"
 
 #if CRATEBRIDGE_HAVE_STB_VORBIS
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -55,7 +55,7 @@ Error save_rgb_png(const std::string& path,
 #endif
 }
 
-Result<std::string> capture_drm_screenshot(const DrmEvdevBackend& display,
+Result<std::string> capture_drm_screenshot(const DisplayBackend& display,
                                            const std::string& preferred_dir) {
   std::vector<std::uint8_t> rgb;
   std::uint32_t w = 0;
@@ -63,7 +63,7 @@ Result<std::string> capture_drm_screenshot(const DrmEvdevBackend& display,
   if (!display.capture_logical_rgb(rgb, w, h)) {
     return Result<std::string>::failure(
         Error::make(ErrorCode::Unsupported,
-                    "No active hardware DRM framebuffer available for screenshot"));
+                    "No active logical framebuffer available for screenshot"));
   }
 
   std::string fname = make_screenshot_filename();

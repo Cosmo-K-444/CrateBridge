@@ -16,6 +16,7 @@
 #include "core/source_registry.hpp"
 #include "kit-builder/kit_builder.hpp"
 #include "platform/drm_evdev.hpp"
+#include "platform/overlay_backend.hpp"
 #include "platform/rawmidi_input.hpp"
 #include "platform/ssh_debug_info.hpp"
 #include "platform/vault.hpp"
@@ -140,7 +141,10 @@ int main(int argc, char** argv) {
   cratebridge::PreviewPlayer player(cache, *audio);
   cratebridge::TransferQueue transfers;
   cratebridge::KitBuilder kit("CrateBridgeKit");
-  cratebridge::DrmEvdevBackend display;
+  cratebridge::DrmEvdevBackend drm_display;
+  cratebridge::OverlayBackend overlay_display;
+  const bool overlay_mode = (state.health.mode == cratebridge::RunMode::OverlayAddIn);
+  cratebridge::DisplayBackend* active_display = &drm_display;
   cratebridge::RawMidiInput rawmidi;
   cratebridge::CredentialVault vault(vault_path, autounlock_path);
   if (state.settings.vault_dont_ask_again && vault.is_dont_ask_again_enabled()) {
@@ -153,41 +157,62 @@ int main(int argc, char** argv) {
   }
   cratebridge::WebCompanionServer web(state, vault);
 
-  // Initialize display BEFORE printing DRM backend status.
-  cratebridge::Error disp_err = display.initialize();
-  if (!disp_err.ok()) {
-    std::cerr << "DRM initialize error: " << disp_err.message << "\n";
-    if (self_check || allow_headless) {
-      std::cout << "Explicit headless fallback requested: "
-                << (self_check ? "--self-check" : "--headless") << "\n";
-      display.initialize_headless(1280, 800, disp_err.message);
-    } else {
+  if (overlay_mode) {
+    // Co-resident overlay mode: never touch DRM, evdev, direct RawMIDI, or ALSA.
+    player.set_audio_disabled(true);
+    cratebridge::Error ov_err = overlay_display.initialize(CB_DS_DIR, 1280, 800, allow_headless);
+    if (!ov_err.ok()) {
+      std::cerr << "Overlay initialize error: " << ov_err.message << "\n";
       cratebridge::Logger::instance().log(
           cratebridge::LogLevel::Error, "main",
-          "DRM init failed in live mode: " + disp_err.message);
+          "Overlay init failed: " + ov_err.message);
       return 1;
+    }
+    active_display = &overlay_display;
+  } else {
+    // Initialize DRM display BEFORE printing backend status.
+    cratebridge::Error disp_err = drm_display.initialize();
+    if (!disp_err.ok()) {
+      std::cerr << "DRM initialize error: " << disp_err.message << "\n";
+      if (self_check || allow_headless) {
+        std::cout << "Explicit headless fallback requested: "
+                  << (self_check ? "--self-check" : "--headless") << "\n";
+        drm_display.initialize_headless(1280, 800, disp_err.message);
+      } else {
+        cratebridge::Logger::instance().log(
+            cratebridge::LogLevel::Error, "main",
+            "DRM init failed in live mode: " + disp_err.message);
+        return 1;
+      }
     }
   }
 
-  const auto dm = display.mode();
+  const auto dm = active_display->mode();
   std::cout << "CrateBridge v" << state.health.version << "\n"
             << cratebridge::ssh_debug_guidance() << "\n"
             << "Vault notice: " << cratebridge::CredentialVault::kThreatModelNotice << "\n"
             << "Settings file: " << state.settings_path << "\n"
             << "Sources registered: " << reg.list().size() << "\n"
+            << "Mode: " << (overlay_mode ? "overlay (audio-silent)" : "standalone takeover") << "\n"
             << "ALSA real hardware backend: " << (audio->is_real_hardware_backend() ? "yes" : "no (NullAudioOutput)") << "\n"
-            << "DRM real hardware backend: " << (display.is_real_hardware_backend() ? "yes" : "no (headless framebuffer)")
+            << "Display backend: "
+            << (overlay_mode ? "OverlayBackend (SHM)"
+                             : (drm_display.is_real_hardware_backend() ? "DRM hardware" : "headless framebuffer"))
             << " card=" << dm.device_path
             << " phys=" << dm.physical_width << "x" << dm.physical_height
             << " logical=" << dm.width << "x" << dm.height
             << " rot90ccw=" << (dm.rotated_90_cw ? "yes" : "no")
             << " fmt=" << cratebridge::to_string(dm.format) << "\n"
-            << "Evdev touch: " << (display.has_touch_device() ? display.touch_device_path() : "none") << "\n";
+            << "Touch input: " << (active_display->has_touch_device() ? active_display->touch_device_path() : "none") << "\n";
 
-  cratebridge::Error midi_err = rawmidi.open_preferred();
-  std::cout << "ALSA RawMIDI: "
-            << (midi_err.ok() ? rawmidi.active_port_name() : ("unavailable (" + midi_err.message + ")"))
-            << "\n";
+  if (!overlay_mode) {
+    cratebridge::Error midi_err = rawmidi.open_preferred();
+    std::cout << "ALSA RawMIDI: "
+              << (midi_err.ok() ? rawmidi.active_port_name() : ("unavailable (" + midi_err.message + ")"))
+              << "\n";
+  } else {
+    std::cout << "ALSA RawMIDI: forwarded via libcratebridge_dispswap.so\n";
+  }
 
   cratebridge::AppServices services;
   services.registry = &reg;
@@ -198,10 +223,11 @@ int main(int argc, char** argv) {
   services.kit = &kit;
   services.vault = &vault;
   services.web = &web;
-  services.display = &display;
+  services.display = active_display;
   services.rawmidi = &rawmidi;
 
   cratebridge::AppUi ui(state, services);
+  ui.set_overlay_mode(overlay_mode);
 
   // Guardrail: Web Companion HTTP handlers never touch LVGL widgets directly;
   // every callback queues work onto AppUi's main/UI thread queue.
@@ -225,34 +251,85 @@ int main(int argc, char** argv) {
   ui.initialize(dm.width, dm.height);
 
   if (self_check) {
-    cratebridge::Error ae = audio->open_preferred();
-    std::cout << "ALSA open check: " << (ae.ok() ? audio->active_device().device_id : ae.message) << "\n";
+    if (!overlay_mode) {
+      cratebridge::Error ae = audio->open_preferred();
+      std::cout << "ALSA open check: " << (ae.ok() ? audio->active_device().device_id : ae.message) << "\n";
+    } else {
+      std::cout << "Overlay audio check: audio-silent\n";
+    }
     ui.shutdown();
     rawmidi.close();
     audio->close();
-    display.shutdown();
+    active_display->shutdown();
     return 0;
   }
 
   using clock = std::chrono::steady_clock;
   auto last_tick = clock::now();
   auto last_hb = last_tick;
+  auto last_open_touch = last_tick;
+  bool overlay_visible = overlay_mode;
+  if (overlay_mode) {
+    overlay_display.set_visible(true);
+  }
   write_heartbeat(kHeartbeatPath);
 
   while (!g_stop_requested && !ui.exit_requested()) {
     if (g_show_requested) {
       g_show_requested = 0;
-      // Standalone mode treats SIGUSR1 as a harmless refocus signal instead of exiting.
-      // Phase 2 overlay mode will wire this flag to show/toggle the overlay window.
+      if (overlay_mode) {
+        overlay_visible = !overlay_visible;
+        overlay_display.set_visible(overlay_visible);
+        if (overlay_visible) {
+          last_open_touch = clock::now();
+        } else {
+          ui.release_idle_preview_memory();
+        }
+      }
     }
+    if (overlay_mode && ui.hide_requested()) {
+      ui.clear_hide_request();
+      overlay_visible = false;
+      overlay_display.set_visible(false);
+      ui.release_idle_preview_memory();
+    }
+
     auto now = clock::now();
     auto elapsed_ms = static_cast<std::uint32_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(now - last_tick).count());
     if (elapsed_ms == 0) elapsed_ms = 1;
     last_tick = now;
 
-    for (const auto& ev : rawmidi.poll_events()) {
-      ui.handle_control_event(ev);
+    if (overlay_mode && !overlay_visible) {
+      // Low-CPU hidden idle loop: no <dir>/open keep-alive, no LVGL redraws.
+      ui.tick_hidden();
+      if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_hb).count() >= 2000) {
+        write_heartbeat(kHeartbeatPath);
+        last_hb = now;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      continue;
+    }
+
+    if (overlay_mode) {
+      if (overlay_display.take_exit_request()) {
+        ui.request_exit();
+      }
+      for (const auto& chunk : overlay_display.drain_midi_packets()) {
+        auto evs = rawmidi.feed_bytes_from(chunk.port_id, chunk.bytes.data(), chunk.bytes.size());
+        cratebridge::RawMidiInput::coalesce_qlink_events(evs);
+        for (const auto& ev : evs) {
+          ui.handle_control_event(ev);
+        }
+      }
+      if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_open_touch).count() >= 1000) {
+        overlay_display.touch_keepalive();
+        last_open_touch = now;
+      }
+    } else {
+      for (const auto& ev : rawmidi.poll_events()) {
+        ui.handle_control_event(ev);
+      }
     }
     ui.tick(elapsed_ms);
 
@@ -268,6 +345,6 @@ int main(int argc, char** argv) {
   web.stop();
   rawmidi.close();
   audio->close();
-  display.shutdown();
+  active_display->shutdown();
   return 0;
 }

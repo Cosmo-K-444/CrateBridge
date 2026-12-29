@@ -24,7 +24,7 @@ namespace cratebridge {
 
 class AudioOutput;
 class CredentialVault;
-class DrmEvdevBackend;
+class DisplayBackend;
 class KitBuilder;
 class PreviewCache;
 class PreviewPlayer;
@@ -43,7 +43,7 @@ struct AppServices {
   KitBuilder* kit = nullptr;
   CredentialVault* vault = nullptr;
   WebCompanionServer* web = nullptr;
-  DrmEvdevBackend* display = nullptr;
+  DisplayBackend* display = nullptr;
   RawMidiInput* rawmidi = nullptr;
 };
 
@@ -72,19 +72,27 @@ class AppUi {
   explicit AppUi(AppState& state, AppServices services = {});
   ~AppUi();
 
-  void attach_display(DrmEvdevBackend* backend);
+  void attach_display(DisplayBackend* backend);
   void set_services(AppServices services);
 
   bool initialize(std::uint32_t width = 1280, std::uint32_t height = 800);
   void shutdown();
   void tick(std::uint32_t elapsed_ms);
+  void tick_hidden();
+  void release_idle_preview_memory();
 
   void set_screen(UiScreen screen);
   UiScreen active_screen() const { return active_screen_; }
 
   void request_exit();
-  void force_exit() { exit_requested_ = true; }
+  void force_exit() {
+    if (overlay_mode_) hide_requested_ = true;
+    else exit_requested_ = true;
+  }
   bool exit_requested() const { return exit_requested_; }
+  bool hide_requested() const { return hide_requested_; }
+  void clear_hide_request() { hide_requested_ = false; }
+  void set_overlay_mode(bool overlay_mode) { overlay_mode_ = overlay_mode; }
   bool has_active_or_queued_copies() const { return copy_active_ || !copy_queue_.empty(); }
   bool qlink_overlay_visible() const { return qlink_overlay_visible_; }
   void set_qlink_overlay_visible(bool visible);
@@ -243,6 +251,8 @@ class AppUi {
   UiScreen active_screen_ = UiScreen::Browse;
   bool initialized_ = false;
   bool exit_requested_ = false;
+  bool overlay_mode_ = false;
+  bool hide_requested_ = false;
 
   // Navigation / browse state (simultaneous multi-mount: local + N SMB mounts).
   std::unique_ptr<RemoteSource> local_source_;

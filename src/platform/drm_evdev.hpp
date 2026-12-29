@@ -7,63 +7,9 @@
 #include <vector>
 
 #include "core/error.hpp"
+#include "platform/display_backend.hpp"
 
 namespace cratebridge {
-
-enum class DrmPixelFormat {
-  Xrgb8888,
-  Xbgr8888,
-  Rgb565,
-};
-
-std::string to_string(DrmPixelFormat fmt);
-std::uint32_t bytes_per_pixel(DrmPixelFormat fmt);
-
-struct DisplayMode {
-  std::string device_path;
-  std::uint32_t width = 1280;          // Logical width exposed to LVGL
-  std::uint32_t height = 800;          // Logical height exposed to LVGL
-  std::uint32_t physical_width = 1280; // Physical CRTC scanout width
-  std::uint32_t physical_height = 800; // Physical CRTC scanout height
-  std::uint32_t refresh_hz = 60;
-  std::uint32_t crtc_id = 0;
-  std::uint32_t connector_id = 0;
-  DrmPixelFormat format = DrmPixelFormat::Xrgb8888;
-  bool rotated_90_cw = false;          // True when portrait panel rotated to landscape
-  bool real_drm = false;
-  std::string touch_device_path;
-  std::string probe_summary;
-};
-
-struct TouchState {
-  int x = 0;
-  int y = 0;
-  bool pressed = false;
-  bool has_device = false;
-};
-
-// Pure queue/latch for evdev touch transitions so quick DOWN -> UP taps that
-// complete between two LVGL polls are never swallowed (unit-testable).
-struct TouchSample {
-  int raw_x = 0;
-  int raw_y = 0;
-  bool pressed = false;
-};
-
-class TouchTapQueue {
- public:
-  void push(int raw_x, int raw_y, bool pressed);
-  // Returns the next state to report to LVGL; falls back to live state when empty.
-  TouchSample pop_or(int live_x, int live_y, bool live_pressed);
-  std::size_t pending_count() const { return queue_.size(); }
-  void clear() { queue_.clear(); last_pressed_ = false; has_last_ = false; }
-
- private:
-  std::deque<TouchSample> queue_;
-  bool last_pressed_ = false;
-  bool has_last_ = false;
-  static constexpr std::size_t kMaxQueued = 32;
-};
 
 // Pure helpers (unit-testable on any host without real DRM/evdev hardware).
 void convert_xrgb8888_pixel(std::uint32_t src_xrgb, DrmPixelFormat dst_fmt,
@@ -80,10 +26,10 @@ void map_touch_to_logical(int raw_x, int raw_y,
 
 // Linux DRM/KMS software-rendered dumb-buffer scanout + evdev multitouch (D6).
 // Never silently falls back to headless when CRATEBRIDGE_HAVE_LIBDRM == 1.
-class DrmEvdevBackend {
+class DrmEvdevBackend final : public DisplayBackend {
  public:
   DrmEvdevBackend() = default;
-  ~DrmEvdevBackend();
+  ~DrmEvdevBackend() override;
 
   DrmEvdevBackend(const DrmEvdevBackend&) = delete;
   DrmEvdevBackend& operator=(const DrmEvdevBackend&) = delete;
@@ -95,26 +41,26 @@ class DrmEvdevBackend {
   // Explicit headless mode for --self-check or --headless (never silent).
   Error initialize_headless(std::uint32_t width = 1280, std::uint32_t height = 800,
                             const std::string& reason = "explicit headless");
-  void shutdown();
+  void shutdown() override;
 
   // Copies LVGL XRGB8888 rectangle [x1..x2, y1..y2] (inclusive) into DRM dumb FB.
   void flush_rect(int x1, int y1, int x2, int y2,
-                  const std::uint32_t* src_xrgb, int src_stride_px);
+                  const std::uint32_t* src_xrgb, int src_stride_px) override;
 
   // Thread-safe capture of the upright logical framebuffer as packed RGB888.
   // Returns false when no active mapped DRM dumb buffer is present.
   bool capture_logical_rgb(std::vector<std::uint8_t>& out_rgb,
                            std::uint32_t& out_w,
-                           std::uint32_t& out_h) const;
+                           std::uint32_t& out_h) const override;
 
   // Non-blocking evdev touch poll (protocol B slot 0 or single-touch ABS_X/Y).
-  void poll_touch(TouchState& out);
+  void poll_touch(TouchState& out) override;
 
-  bool is_real_hardware_backend() const { return mode_.real_drm; }
-  bool is_active() const { return active_; }
-  DisplayMode mode() const { return mode_; }
-  const std::string& touch_device_path() const { return mode_.touch_device_path; }
-  bool has_touch_device() const { return touch_fd_ >= 0; }
+  bool is_real_hardware_backend() const override { return mode_.real_drm; }
+  bool is_active() const override { return active_; }
+  DisplayMode mode() const override { return mode_; }
+  const std::string& touch_device_path() const override { return mode_.touch_device_path; }
+  bool has_touch_device() const override { return touch_fd_ >= 0; }
 
  private:
   void open_best_evdev_touch();

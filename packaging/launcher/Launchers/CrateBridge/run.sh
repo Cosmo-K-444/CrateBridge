@@ -21,7 +21,7 @@ SCRIPT_DIR="${AZ0X_SCRIPT_SRCDIR:-$(pwd)}"
 RUNTIME_DIR="/tmp/cratebridge-runtime"
 APP_BIN="${SCRIPT_DIR}/cratebridge"
 WATCHDOG="${SCRIPT_DIR}/watchdog.sh"
-ADDIN_RUNTIME_FLAG="/tmp/cratebridge-addin.active"
+SHIM_READY_FILE="${CB_SHIM_READY_FILE:-/run/cratebridge-page/shim.ready}"
 PID_FILE="/tmp/cratebridge.pid"
 HEARTBEAT_FILE="/tmp/cratebridge.heartbeat"
 WD_STOP_FLAG="/tmp/cratebridge.wd-stop"
@@ -124,13 +124,43 @@ if ! stage_runtime || [ ! -x "${APP_BIN}" ]; then
   exit 1
 fi
 
-# Hybrid mode: future GUI overlay add-in already running alongside acvs.
-# Note: Cratebridge Places daemon uses /run/systemd/system/cratebridge-daemon.service
-# and /tmp/cratebridge-vfs-runtime (never sets /tmp/cratebridge-addin.active),
-# so launching the CrateBridge UI cleanly takes over DRM and restores MPC with
-# Cratebridge Places automatically re-attached via the acvs systemd drop-in.
-if [ -f "${ADDIN_RUNTIME_FLAG}" ]; then
-  log "mode=addin_alongside_acvs (acvs not stopped)"
+# Verify /run/cratebridge-page/shim.ready matches ABI=1 and the live MPC PID.
+shim_ready_matches_mpc() {
+  [ -f "${SHIM_READY_FILE}" ] || return 1
+  READY_ABI="$(sed -n 's/^abi=//p' "${SHIM_READY_FILE}" 2>/dev/null | head -n 1 || true)"
+  READY_PID="$(sed -n 's/^pid=//p' "${SHIM_READY_FILE}" 2>/dev/null | head -n 1 || true)"
+  [ "${READY_ABI}" = "1" ] || return 1
+  case "${READY_PID}" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  kill -0 "${READY_PID}" 2>/dev/null || return 1
+  UNIT_NAME="$(detect_mpc_unit)"
+  MPC_PID=""
+  if command -v systemctl >/dev/null 2>&1 && [ -n "${UNIT_NAME}" ]; then
+    MAIN_PID="$(systemctl show -p MainPID --value "${UNIT_NAME}" 2>/dev/null || true)"
+    case "${MAIN_PID}" in
+      ''|0|*[!0-9]*) ;;
+      *) MPC_PID="${MAIN_PID}" ;;
+    esac
+  fi
+  if [ -n "${MPC_PID}" ]; then
+    [ "${READY_PID}" = "${MPC_PID}" ] || return 1
+    return 0
+  fi
+  ORPHAN_LIST="$(detect_orphaned_mpc | tr '\n' ' ')"
+  for P in ${ORPHAN_LIST}; do
+    if [ "${P}" = "${READY_PID}" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Hybrid overlay mode: libcratebridge_dispswap.so is live inside MPC.
+# When shim.ready is absent or stale (e.g., not installed or broken after an OS
+# update), fall straight through to standalone DRM takeover + watchdog.sh.
+if shim_ready_matches_mpc; then
+  log "mode=overlay_dispswap (acvs not stopped)"
   printf 'state=running\nmode=addin\n' > "${STATUS_FILE}" 2>/dev/null || true
   "${APP_BIN}" --mode overlay --log "${LOG_FILE}" >> "${LOG_FILE}" 2>&1 &
   APP_PID=$!

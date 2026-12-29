@@ -19,7 +19,10 @@
 #include "mpc-files/dependency_resolver.hpp"
 #include "mpc-files/mpc_inspector.hpp"
 #include "platform/control_map.hpp"
+#include "platform/dispswap_midi.h"
+#include "platform/dispswap_proto.h"
 #include "platform/drm_evdev.hpp"
+#include "platform/overlay_backend.hpp"
 #include "platform/rawmidi_input.hpp"
 #include "platform/screenshot.hpp"
 #include "platform/vault.hpp"
@@ -1054,6 +1057,142 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(saw_advance);
     CHECK(after_seek >= 0.20 || busy_pp.metadata().duration_sec < 0.25);
     CHECK(!busy_pp.is_playing());
+  }
+
+  // Phase 2 tests: dispswap_proto rotation & dirty-cell grid, OverlayBackend
+  // flush + screenshot capture, RawMIDI stripper state machine, and overlay
+  // audio-silent + release_loaded_audio() lifecycle.
+  {
+    CHECK(CB_DS_MAGIC == 0x31524243u);
+    CHECK(cb_ds_frame_bytes(1280, 800) == CB_DS_PIXEL_OFFSET + 1280u * 800u * 4u);
+
+    // 0/90/180/270 rotation bijection round-trip across corners and interior pixels.
+    const std::uint32_t lw = 1280u, lh = 800u;
+    const std::uint32_t rots[4] = {0u, 90u, 180u, 270u};
+    const std::pair<std::uint32_t, std::uint32_t> pts[5] = {
+        {0u, 0u}, {lw - 1u, 0u}, {0u, lh - 1u}, {lw - 1u, lh - 1u}, {321u, 456u}};
+    for (std::uint32_t rot : rots) {
+      for (const auto& pt : pts) {
+        std::uint32_t px = 0u, py = 0u, rx = 0u, ry = 0u;
+        cb_ds_logical_to_physical(pt.first, pt.second, lw, lh, rot, &px, &py);
+        cb_ds_physical_to_logical(px, py, lw, lh, rot, &rx, &ry);
+        CHECK(rx == pt.first && ry == pt.second);
+      }
+    }
+
+    // OverlayBackend flush_rect(), dirty-cell seq updates, and screenshot capture.
+    OverlayBackend ov;
+    fs::path p2_dir = tmp / "phase2";
+    fs::create_directories(p2_dir);
+    CHECK(ov.initialize(p2_dir.string(), 128, 64, true).ok());
+    CHECK(ov.header() != nullptr && ov.header()->magic == CB_DS_MAGIC);
+    CHECK(ov.header()->grid_cols == 2u && ov.header()->grid_rows == 4u);
+    std::vector<std::uint32_t> patch(16u * 12u, 0x00112233u);
+    ov.flush_rect(10, 8, 25, 19, patch.data(), 16);
+    CHECK(ov.header()->frame_seq == 1u);
+    CHECK(ov.header()->cell_seq[0] == 1u);  // (0,0) hit
+    CHECK(ov.header()->cell_seq[2] == 1u);  // (0,1) hit (y=16..19)
+    CHECK(ov.header()->cell_seq[1] == 0u);  // (1,0) untouched
+    CHECK(ov.header()->cell_seq[7] == 0u);  // (1,3) untouched
+
+    std::vector<std::uint8_t> rgb;
+    std::uint32_t cw = 0u, ch = 0u;
+    CHECK(ov.capture_logical_rgb(rgb, cw, ch));
+    CHECK(cw == 128u && ch == 64u);
+    const std::size_t pix_off = (8u * 128u + 10u) * 3u;
+    CHECK(rgb[pix_off] == 0x11u && rgb[pix_off + 1u] == 0x22u && rgb[pix_off + 2u] == 0x33u);
+    auto ov_shot = capture_drm_screenshot(ov, (p2_dir / "shots").string());
+    CHECK(ov_shot.ok() && fs::exists(ov_shot.value));
+    ov.shutdown();
+
+    // RawMIDI stripper state machine: CC 16-19, Note On/Off 84-87, running status,
+    // split reads, wheel CC 100 & press note 58->111, exit note, synthetic release.
+    CbDsMidiState ms;
+    cb_ds_midi_init(&ms);
+    CbDsExitNotes ex{};
+    ex.notes[0] = 52u;
+    ex.count = 1u;
+    std::uint8_t pass[128]{}, fwd[128]{};
+    std::size_t plen = 0u, flen = 0u;
+    int exit_req = 0;
+
+    // 1) Active Q-Link CC 16 (stripped) + running-status CC 7 (passed with restored 0xB0!).
+    const std::uint8_t seq1[] = {0xB0, 16, 64, 7, 100};
+    cb_ds_midi_filter(&ms, 1, &ex, seq1, sizeof(seq1), pass, sizeof(pass), &plen,
+                      fwd, sizeof(fwd), &flen, &exit_req);
+    CHECK(flen == 3u && fwd[0] == 0xB0 && fwd[1] == 16 && fwd[2] == 64);
+    CHECK(plen == 3u && pass[0] == 0xB0 && pass[1] == 7 && pass[2] == 100);
+    CHECK(exit_req == 0);
+
+    // 2) Split read across 3 calls (all stripped -> plen == 0 == -EAGAIN condition).
+    const std::uint8_t s_a[] = {0xB0}, s_b[] = {17}, s_c[] = {42};
+    cb_ds_midi_filter(&ms, 1, &ex, s_a, 1, pass, sizeof(pass), &plen, fwd, sizeof(fwd), &flen, &exit_req);
+    CHECK(plen == 0u && flen == 0u);
+    cb_ds_midi_filter(&ms, 1, &ex, s_b, 1, pass, sizeof(pass), &plen, fwd, sizeof(fwd), &flen, &exit_req);
+    CHECK(plen == 0u && flen == 0u);
+    cb_ds_midi_filter(&ms, 1, &ex, s_c, 1, pass, sizeof(pass), &plen, fwd, sizeof(fwd), &flen, &exit_req);
+    CHECK(plen == 0u && flen == 3u && fwd[1] == 17 && fwd[2] == 42);
+
+    // 3) Capacitive touch Note On stripped, Note Off passed + forwarded, held Note On synthesized.
+    const std::uint8_t t_on1[] = {0x90, 84, 127, 85, 127};
+    cb_ds_midi_filter(&ms, 1, &ex, t_on1, sizeof(t_on1), pass, sizeof(pass), &plen,
+                      fwd, sizeof(fwd), &flen, &exit_req);
+    CHECK(plen == 0u && flen == 6u && ms.qlink_held_mask == 0x03u);
+    const std::uint8_t t_off0[] = {0x80, 84, 0};
+    cb_ds_midi_filter(&ms, 1, &ex, t_off0, sizeof(t_off0), pass, sizeof(pass), &plen,
+                      fwd, sizeof(fwd), &flen, &exit_req);
+    CHECK(plen == 3u && pass[0] == 0x80 && pass[1] == 84 && pass[2] == 0);
+    CHECK(flen == 3u && ms.qlink_held_mask == 0x02u);
+    plen = 0u;
+    cb_ds_midi_release_held_qlinks(&ms, pass, sizeof(pass), &plen);
+    CHECK(plen == 3u && pass[0] == 0x80 && pass[1] == 85 && pass[2] == 0);
+    CHECK(ms.qlink_held_mask == 0u);
+
+    // 4) Wheel CC 100, press note 58 normalized to 111, and exit note request.
+    const std::uint8_t wb[] = {0xB0, 100, 1, 0x90, 58, 127, 52, 127};
+    cb_ds_midi_filter(&ms, 1, &ex, wb, sizeof(wb), pass, sizeof(pass), &plen,
+                      fwd, sizeof(fwd), &flen, &exit_req);
+    CHECK(plen == 0u && exit_req == 1);
+    CHECK(flen == 6u && fwd[0] == 0xB0 && fwd[1] == 100 && fwd[3] == 0x90 && fwd[4] == 111 && fwd[5] == 127);
+
+    // 5) Inactive mode passes Q-Link CC 16 straight through.
+    const std::uint8_t thru[] = {0xB0, 16, 55};
+    cb_ds_midi_filter(&ms, 0, &ex, thru, sizeof(thru), pass, sizeof(pass), &plen,
+                      fwd, sizeof(fwd), &flen, &exit_req);
+    CHECK(flen == 0u && plen == 3u && pass[0] == 0xB0 && pass[1] == 16 && pass[2] == 55);
+
+    // Audio-disabled overlay mode never calls open_preferred(); release_loaded_audio() frees RAM.
+    struct CountingAudioOutput final : AudioOutput {
+      int open_calls = 0;
+      bool is_real_hardware_backend() const override { return true; }
+      std::vector<AudioDeviceInfo> enumerate_devices() const override { return {}; }
+      Error open_preferred() override { ++open_calls; return Error::make(ErrorCode::IoError, "busy"); }
+      Error write_stereo_float(const StereoFloatBuffer&, float) override { return Error::success(); }
+      void close() override {}
+      bool is_open() const override { return false; }
+      AudioDeviceInfo active_device() const override { return {}; }
+    };
+    CountingAudioOutput cnt_audio;
+    PreviewCache cnt_cache(1024 * 1024);
+    PreviewPlayer ov_pp(cnt_cache, cnt_audio);
+    ov_pp.set_audio_disabled(true);
+    WarpSettings ws;
+    ws.engine = "signalsmith";
+    Node kick_node{"test_kick_120bpm_C.wav", "test_kick_120bpm_C.wav", "", NodeKind::File};
+    CHECK(ov_pp.load_and_prepare(fake, kick_node, ws).ok());
+    CHECK(ov_pp.has_loaded_audio());
+    ov_pp.clear_stop_request();
+    std::thread ov_thr([&ov_pp]() { ov_pp.play(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    CHECK(ov_pp.is_playing());
+    CHECK(cnt_audio.open_calls == 0);
+    ov_pp.stop();
+    ov_thr.join();
+    ov_pp.release_loaded_audio();
+    CHECK(!ov_pp.has_loaded_audio());
+    CHECK(ov_pp.prepared_audio().empty());
+    CHECK(ov_pp.waveform().empty());
+    CHECK(ov_pp.position_sec() == 0.0);
   }
 
   fs::remove_all(tmp);

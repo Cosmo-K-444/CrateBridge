@@ -20,7 +20,7 @@
 #include "core/source_registry.hpp"
 #include "kit-builder/kit_builder.hpp"
 #include "local/local_source.hpp"
-#include "platform/drm_evdev.hpp"
+#include "platform/display_backend.hpp"
 #include "platform/rawmidi_input.hpp"
 #include "platform/screenshot.hpp"
 #include "platform/vault.hpp"
@@ -397,7 +397,7 @@ void style_knob_arc(lv_obj_t* arc) {
 }
 
 void drm_flush_cb(lv_display_t* disp, const lv_area_t* area, std::uint8_t* px_map) {
-  auto* backend = static_cast<DrmEvdevBackend*>(lv_display_get_user_data(disp));
+  auto* backend = static_cast<DisplayBackend*>(lv_display_get_user_data(disp));
   if (backend && backend->is_real_hardware_backend() && area && px_map) {
     int stride = area->x2 - area->x1 + 1;
     backend->flush_rect(area->x1, area->y1, area->x2, area->y2,
@@ -409,7 +409,7 @@ void drm_flush_cb(lv_display_t* disp, const lv_area_t* area, std::uint8_t* px_ma
 void evdev_read_cb(lv_indev_t* indev, lv_indev_data_t* data) {
   if (!data) return;
   TouchState ts{};
-  auto* backend = static_cast<DrmEvdevBackend*>(lv_indev_get_user_data(indev));
+  auto* backend = static_cast<DisplayBackend*>(lv_indev_get_user_data(indev));
   if (backend) backend->poll_touch(ts);
   data->point.x = ts.x;
   data->point.y = ts.y;
@@ -431,7 +431,7 @@ AppUi::AppUi(AppState& state, AppServices services)
 
 AppUi::~AppUi() { shutdown(); }
 
-void AppUi::attach_display(DrmEvdevBackend* backend) {
+void AppUi::attach_display(DisplayBackend* backend) {
   svc_.display = backend;
 }
 
@@ -895,6 +895,7 @@ void AppUi::record_conn_history(const std::string& line) {
 bool AppUi::initialize(std::uint32_t width, std::uint32_t height) {
   if (initialized_) return true;
   exit_requested_ = false;
+  hide_requested_ = false;
   exit_after_copies_ = false;
   browse_spots_ = state_.settings.browse_spots;
   web_bind_lan_ = state_.settings.web_allow_lan;
@@ -4926,6 +4927,22 @@ void AppUi::refresh_diagnostics() {
     }
   }
 #endif
+}
+
+void AppUi::tick_hidden() {
+  // Keep copy queue completions and Web Companion actions alive while hidden
+  // without paying LVGL redraw CPU cost.
+  drain_ui_updates();
+}
+
+void AppUi::release_idle_preview_memory() {
+  stop_audio_playback();
+  if (svc_.player) {
+    svc_.player->release_loaded_audio();
+  }
+  loaded_waveform_node_id_.clear();
+  last_is_playing_ = false;
+  playback_starting_ = false;
 }
 
 void AppUi::tick(std::uint32_t elapsed_ms) {

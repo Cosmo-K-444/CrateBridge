@@ -14,6 +14,13 @@ PRELOAD_SO="${SCRIPT_DIR}/lib/libcratebridge_vfs.so"
 SETTINGS_FILE="${SCRIPT_DIR}/cratebridge-settings.json"
 VFS_RUNTIME_DIR="/tmp/cratebridge-vfs-runtime"
 VFS_SO_RUNTIME="${VFS_RUNTIME_DIR}/lib/libcratebridge_vfs.so"
+ADDIN_DST="${CB_ADDIN_DST:-/data/mpc-addins/cratebridge}"
+DISPSWAP_SO_SRC="${SCRIPT_DIR}/lib/libcratebridge_dispswap.so"
+DISPSWAP_SO_DST="${ADDIN_DST}/libcratebridge_dispswap.so"
+DISPSWAP_SO_ACTIVE=""
+if [ -f "${DISPSWAP_SO_SRC}" ] || [ -f "${DISPSWAP_SO_DST}" ]; then
+  DISPSWAP_SO_ACTIVE="${DISPSWAP_SO_DST}"
+fi
 VFS_CACHE_DIR="/tmp/cratebridge-vfs-cache"
 DAEMON_SOCK="/tmp/cratebridge-daemon.sock"
 VFS_ROOT="/media/CrateBridge"
@@ -164,19 +171,22 @@ render_addins_conf() {
     SRC_FILE="${ETC_ADDINS_CONF_PATH}"
   fi
   if [ -n "${SRC_FILE}" ]; then
-    awk -v target="${VFS_SO_RUNTIME}" '
+    awk -v target="${VFS_SO_RUNTIME}" -v target2="${DISPSWAP_SO_ACTIVE}" '
       function trim(s) {
         sub(/^[ \t\r]+/, "", s)
         sub(/[ \t\r]+$/, "", s)
         return s
       }
+      function is_managed(tok) {
+        return (tok == target || (target2 != "" && tok == target2))
+      }
       function add_base(tok) {
-        if (tok == "" || tok == target || seen_base[tok]) return
+        if (tok == "" || is_managed(tok) || seen_base[tok]) return
         seen_base[tok] = 1
         base_items[++n_base] = tok
       }
       function add_lib(tok) {
-        if (tok == "" || tok == target || seen_base[tok] || seen_lib[tok]) return
+        if (tok == "" || is_managed(tok) || seen_base[tok] || seen_lib[tok]) return
         seen_lib[tok] = 1
         lib_items[++n_lib] = tok
       }
@@ -221,6 +231,9 @@ render_addins_conf() {
           for (j = 1; j <= nl; j++) add_lib(lp[j])
         }
         lib_items[++n_lib] = target
+        if (target2 != "") {
+          lib_items[++n_lib] = target2
+        }
 
         print "[Service]"
         base_out = ""
@@ -240,12 +253,15 @@ render_addins_conf() {
       }
     ' "${SRC_FILE}"
   else
-    cat <<EOF
-[Service]
-# base:
-# lib: ${VFS_SO_RUNTIME}
-Environment="LD_PRELOAD=${VFS_SO_RUNTIME}"
-EOF
+    echo "[Service]"
+    echo "# base:"
+    echo "# lib: ${VFS_SO_RUNTIME}"
+    if [ -n "${DISPSWAP_SO_ACTIVE}" ]; then
+      echo "# lib: ${DISPSWAP_SO_ACTIVE}"
+      echo "Environment=\"LD_PRELOAD=${VFS_SO_RUNTIME}:${DISPSWAP_SO_ACTIVE}\""
+    else
+      echo "Environment=\"LD_PRELOAD=${VFS_SO_RUNTIME}\""
+    fi
   fi
 }
 
@@ -265,6 +281,7 @@ ${BEGIN_MARK}
   CB_SETTINGS="${SETTINGS_FILE}"
   CB_RT="${VFS_RUNTIME_DIR}"
   CB_SO_RT="\${CB_RT}/lib/libcratebridge_vfs.so"
+  CB_DS_RT="${DISPSWAP_SO_ACTIVE}"
   CB_RUN="${RUN_SYSTEMD_DIR}"
   CB_ETC="${ETC_SYSTEMD_DIR}"
   CB_UNIT="${MPC_UNIT}"
@@ -291,10 +308,11 @@ CB_DROPIN_EOF
     fi
     CB_ADDINS_TMP="${CB_ADDINS}.cb.tmp.$$"
     if [ -n "${CB_ADDINS_SRC}" ]; then
-      awk -v target="${CB_SO_RT}" '
+      awk -v target="${CB_SO_RT}" -v target2="${CB_DS_RT}" '
         function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
-        function add_base(tok) { if (tok == "" || tok == target || seen_base[tok]) return; seen_base[tok] = 1; base_items[++n_base] = tok }
-        function add_lib(tok) { if (tok == "" || tok == target || seen_base[tok] || seen_lib[tok]) return; seen_lib[tok] = 1; lib_items[++n_lib] = tok }
+        function is_managed(tok) { return (tok == target || (target2 != "" && tok == target2)) }
+        function add_base(tok) { if (tok == "" || is_managed(tok) || seen_base[tok]) return; seen_base[tok] = 1; base_items[++n_base] = tok }
+        function add_lib(tok) { if (tok == "" || is_managed(tok) || seen_base[tok] || seen_lib[tok]) return; seen_lib[tok] = 1; lib_items[++n_lib] = tok }
         {
           line = $0; sub(/\r$/, "", line)
           if (line == "[Service]") next
@@ -308,6 +326,7 @@ CB_DROPIN_EOF
           if (base_raw != "") { nb = split(base_raw, bp, /[: \t]+/); for (i = 1; i <= nb; i++) add_base(bp[i]) }
           for (i = 1; i <= n_raw_libs; i++) { nl = split(raw_libs[i], lp, /[: \t]+/); for (j = 1; j <= nl; j++) add_lib(lp[j]) }
           lib_items[++n_lib] = target
+          if (target2 != "") lib_items[++n_lib] = target2
           print "[Service]"
           base_out = ""
           for (i = 1; i <= n_base; i++) base_out = (base_out == "" ? base_items[i] : base_out ":" base_items[i])
@@ -318,6 +337,8 @@ CB_DROPIN_EOF
           print "Environment=\"LD_PRELOAD=" preload "\""
         }
       ' "${CB_ADDINS_SRC}" > "${CB_ADDINS_TMP}"
+    elif [ -n "${CB_DS_RT}" ]; then
+      printf '[Service]\n# base:\n# lib: %s\n# lib: %s\nEnvironment="LD_PRELOAD=%s:%s"\n' "${CB_SO_RT}" "${CB_DS_RT}" "${CB_SO_RT}" "${CB_DS_RT}" > "${CB_ADDINS_TMP}"
     else
       printf '[Service]\n# base:\n# lib: %s\nEnvironment="LD_PRELOAD=%s"\n' "${CB_SO_RT}" "${CB_SO_RT}" > "${CB_ADDINS_TMP}"
     fi
@@ -444,13 +465,21 @@ if [ "${INSTALL_DEVICE_SCRIPT}" -eq 1 ] && [ -d "${DEVICE_SRC}" ] && [ -d /stora
 fi
 
 # 4. Install into OpenMPC Addin Restore directory when present (auto-preloaded on cold boot).
-ADDIN_DST="/data/mpc-addins/cratebridge"
-if [ "${INSTALL_DEVICE_SCRIPT}" -eq 1 ] && [ -f "${DEVICE_SRC}/cb_restore.so" ] && [ -d /data/mpc-addins ] && [ -w /data/mpc-addins ]; then
-  mkdir -p "${ADDIN_DST}"
-  rm -f "${ADDIN_DST}/boot.sh"
-  cp -f "${DEVICE_SRC}/cb_restore.so" "${ADDIN_DST}/cb_restore.so"
-  chmod 755 "${ADDIN_DST}/cb_restore.so"
-  echo "  Addin:   ${ADDIN_DST}/cb_restore.so"
+ADDIN_PARENT="$(dirname "${ADDIN_DST}")"
+if [ "${INSTALL_DEVICE_SCRIPT}" -eq 1 ] && [ -d "${ADDIN_PARENT}" ] && [ -w "${ADDIN_PARENT}" ]; then
+  if [ -f "${DEVICE_SRC}/cb_restore.so" ]; then
+    mkdir -p "${ADDIN_DST}"
+    rm -f "${ADDIN_DST}/boot.sh"
+    cp -f "${DEVICE_SRC}/cb_restore.so" "${ADDIN_DST}/cb_restore.so"
+    chmod 755 "${ADDIN_DST}/cb_restore.so"
+    echo "  Addin:   ${ADDIN_DST}/cb_restore.so"
+  fi
+  if [ -f "${DISPSWAP_SO_SRC}" ]; then
+    mkdir -p "${ADDIN_DST}"
+    cp -f "${DISPSWAP_SO_SRC}" "${DISPSWAP_SO_DST}"
+    chmod 755 "${DISPSWAP_SO_DST}"
+    echo "  DispSwp: ${DISPSWAP_SO_DST}"
+  fi
 fi
 
 echo "Installed Cratebridge Places (via /run/systemd/system/ and cold-boot Device Script)."

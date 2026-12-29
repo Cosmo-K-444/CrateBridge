@@ -164,6 +164,18 @@ void PreviewPlayer::play() {
     playing_.store(false);
     return;
   }
+  if (audio_disabled_.load()) {
+    // Overlay mode stays audio-silent while MPC owns real-time ALSA output.
+    double dur_sec = meta_.duration_sec;
+    if (dur_sec <= 0.0) {
+      const StereoFloatBuffer& ref = raw_decoded_.empty() ? prepared_ : raw_decoded_;
+      if (ref.sample_rate > 0 && !ref.empty()) {
+        dur_sec = static_cast<double>(ref.frames()) / static_cast<double>(ref.sample_rate);
+      }
+    }
+    play_silent_clock(dur_sec);
+    return;
+  }
   if (!output_.is_open()) {
     if (!output_.open_preferred().ok()) {
       // Keep visual playhead, seek, loop, and BPM readout responsive when audio
@@ -423,6 +435,19 @@ void PreviewPlayer::play_signalsmith_stream(const StereoFloatBuffer& raw_at_rate
 #else
   play_prerendered_buffer(raw_at_rate, out_rate);
 #endif
+}
+
+void PreviewPlayer::release_loaded_audio() {
+  stop_requested_.store(true);
+  playing_.store(false);
+  raw_decoded_ = StereoFloatBuffer{};
+  prepared_ = StereoFloatBuffer{};
+  peaks_.clear();
+  loaded_node_id_.clear();
+  loaded_cache_key_.clear();
+  meta_ = AudioMetadata{};
+  position_sec_.store(0.0);
+  seek_pending_.store(false);
 }
 
 void PreviewPlayer::stop() {
