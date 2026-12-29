@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cstdlib>
+#include <cstring>
 #include <iomanip>
 #include <sstream>
 
@@ -21,6 +23,15 @@ std::string hex_byte(std::uint8_t b) {
   ss << std::uppercase << std::hex << std::setw(2) << std::setfill('0')
      << static_cast<int>(b);
   return ss.str();
+}
+
+bool midi_file_log_enabled() {
+  static const bool enabled = []() -> bool {
+    const char* env = std::getenv("CRATEBRIDGE_MIDI_LOG");
+    if (!env) return false;
+    return std::strcmp(env, "1") == 0 || std::strcmp(env, "true") == 0;
+  }();
+  return enabled;
 }
 
 std::int64_t steady_now_ms() {
@@ -377,7 +388,11 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
         std::ostringstream ss;
         ss << "[" << ps.device_id << "] CC" << static_cast<int>(d1)
            << " d2=" << static_cast<int>(d2) << " (0x" << hex_byte(d2) << ")";
-        Logger::instance().log(LogLevel::Debug, "rawmidi", ss.str());
+        std::string msg = ss.str();
+        push_unmapped(msg);
+        if (midi_file_log_enabled()) {
+          Logger::instance().log(LogLevel::Debug, "rawmidi", msg);
+        }
       }
       HardwareControlId cid = static_cast<HardwareControlId>(
           static_cast<int>(HardwareControlId::QLink1) + qidx);
@@ -411,7 +426,9 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
           std::ostringstream ss;
           ss << "[" << ps.device_id << "] priv CC" << static_cast<int>(d1)
              << " d2=" << static_cast<int>(d2) << " (0x" << hex_byte(d2) << ")";
-          Logger::instance().log(LogLevel::Debug, "rawmidi", ss.str());
+          if (midi_file_log_enabled()) {
+            Logger::instance().log(LogLevel::Debug, "rawmidi", ss.str());
+          }
         }
       }
       std::ostringstream ss;

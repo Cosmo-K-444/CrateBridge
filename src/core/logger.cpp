@@ -37,17 +37,31 @@ std::string timestamp_utc() {
   return std::string(buf);
 }
 
-std::string redact_key_value_pattern(std::string text, const std::string& key) {
-  std::string lower = text;
-  std::transform(lower.begin(), lower.end(), lower.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  std::string lower_key = key;
-  std::transform(lower_key.begin(), lower_key.end(), lower_key.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+std::size_t find_ci(const std::string& haystack, const std::string& needle,
+                    std::size_t start_pos) {
+  if (needle.empty()) return start_pos;
+  if (start_pos >= haystack.size() || needle.size() > haystack.size() - start_pos) {
+    return std::string::npos;
+  }
+  const std::size_t limit = haystack.size() - needle.size();
+  for (std::size_t i = start_pos; i <= limit; ++i) {
+    bool match = true;
+    for (std::size_t j = 0; j < needle.size(); ++j) {
+      if (std::tolower(static_cast<unsigned char>(haystack[i + j])) !=
+          std::tolower(static_cast<unsigned char>(needle[j]))) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return i;
+  }
+  return std::string::npos;
+}
 
+std::string redact_key_value_pattern(std::string text, const std::string& key) {
   std::size_t pos = 0;
-  while ((pos = lower.find(lower_key, pos)) != std::string::npos) {
-    std::size_t val_start = pos + lower_key.size();
+  while ((pos = find_ci(text, key, pos)) != std::string::npos) {
+    std::size_t val_start = pos + key.size();
     std::size_t val_end = val_start;
     while (val_end < text.size() && text[val_end] != ' ' &&
            text[val_end] != '&' && text[val_end] != ';' &&
@@ -56,9 +70,6 @@ std::string redact_key_value_pattern(std::string text, const std::string& key) {
       ++val_end;
     }
     text.replace(val_start, val_end - val_start, "[REDACTED]");
-    lower = text;
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     pos = val_start + 10;
   }
   return text;

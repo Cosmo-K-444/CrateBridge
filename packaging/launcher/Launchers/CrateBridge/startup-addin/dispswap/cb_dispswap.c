@@ -133,6 +133,7 @@ static char g_debug_log_path[256];
 static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
 static size_t g_debug_log_bytes = 0u;
 static time_t g_last_log_sec[2] = {0, 0};
+static unsigned g_last_log_count[2] = {0u, 0u};
 static time_t g_last_commit_log_sec = 0;
 
 /* RawMIDI handle tracking (protected by g_midi_mu). */
@@ -293,24 +294,33 @@ static long file_mtime_diff_s(const char *path) {
 
 static void ds_debug_log_midi(uint8_t port_tag, int active,
                               const uint8_t *raw, size_t raw_len,
-                              size_t pass_len, size_t fwd_len) {
+                              size_t pass_len, size_t fwd_len,
+                              size_t stripped_bytes) {
   if (g_debug_log_path[0] == '\0') return;
   size_t tidx = (port_tag == 1u) ? 1u : 0u;
   time_t now = time(NULL);
   pthread_mutex_lock(&g_log_mu);
-  /* Cap log at 512 KB and rate-limit per port (1 line/sec) to avoid flooding /tmp. */
-  if (g_debug_log_bytes >= 524288u || now == g_last_log_sec[tidx]) {
+  /* Cap log at 512 KB and allow bursts up to 40 lines/sec per port. */
+  if (g_debug_log_bytes >= 524288u) {
     pthread_mutex_unlock(&g_log_mu);
     return;
   }
-  g_last_log_sec[tidx] = now;
+  if (now != g_last_log_sec[tidx]) {
+    g_last_log_sec[tidx] = now;
+    g_last_log_count[tidx] = 0u;
+  }
+  if (g_last_log_count[tidx] >= 40u) {
+    pthread_mutex_unlock(&g_log_mu);
+    return;
+  }
+  ++g_last_log_count[tidx];
   int fd = open(g_debug_log_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
   if (fd >= 0) {
-    size_t stripped = (raw_len > pass_len) ? (raw_len - pass_len) : 0u;
     char line[256];
     int pos = snprintf(line, sizeof(line),
                        "t=%ld port=%u active=%d rx=%zu pass=%zu fwd=%zu strip=%zu bytes=",
-                       (long)now, (unsigned)port_tag, active, raw_len, pass_len, fwd_len, stripped);
+                       (long)now, (unsigned)port_tag, active, raw_len, pass_len, fwd_len,
+                       stripped_bytes);
     size_t show = (raw_len < 12u) ? raw_len : 12u;
     for (size_t i = 0u; i < show && pos > 0 && (size_t)pos + 4u < sizeof(line); ++i) {
       pos += snprintf(line + pos, sizeof(line) - (size_t)pos, "%02X ", raw[i]);
@@ -1153,6 +1163,7 @@ ssize_t snd_rawmidi_read(void *rmidi, void *buffer, size_t size) {
   uint8_t fwd_buf[320];
   size_t pass_len = 0u;
   size_t fwd_len = 0u;
+  size_t stripped_bytes = 0u;
   int exit_req = 0;
   uint8_t port_tag = 0u;
 
@@ -1160,9 +1171,10 @@ ssize_t snd_rawmidi_read(void *rmidi, void *buffer, size_t size) {
   ent = find_or_alloc_midi(rmidi, 0, 0u);
   if (ent) {
     port_tag = ent->port_tag;
-    cb_ds_midi_filter(&ent->state, active, &g_exit_notes, raw, (size_t)n,
-                      pass_buf, sizeof(pass_buf), &pass_len,
-                      fwd_buf, sizeof(fwd_buf), &fwd_len, &exit_req);
+    cb_ds_midi_filter_ex(&ent->state, active, &g_exit_notes, raw, (size_t)n,
+                         pass_buf, sizeof(pass_buf), &pass_len,
+                         fwd_buf, sizeof(fwd_buf), &fwd_len,
+                         &exit_req, &stripped_bytes);
     if (pass_len > size) {
       size_t excess = pass_len - size;
       size_t space = sizeof(ent->pending_pass) - ent->pending_len;
@@ -1183,7 +1195,7 @@ ssize_t snd_rawmidi_read(void *rmidi, void *buffer, size_t size) {
   if (exit_req) {
     send_exit_request();
   }
-  ds_debug_log_midi(port_tag, active, raw, (size_t)n, pass_len, fwd_len);
+  ds_debug_log_midi(port_tag, active, raw, (size_t)n, pass_len, fwd_len, stripped_bytes);
   g_in_hook = 0;
 
   if (pass_len == 0u) {

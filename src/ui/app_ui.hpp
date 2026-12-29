@@ -208,6 +208,7 @@ class AppUi {
   void compute_row_layout();
   void update_virtual_rows();
   void invalidate_waveform_for_node(const std::string& node_id);
+  void invalidate_waveform_strip_only(const std::string& node_id);
   void select_and_autoplay_row(int idx, bool immediate_play, bool from_zero = true);
   void handle_waveform_seek_ratio(int entry_index, float ratio);
   void open_bpm_dialog();
@@ -362,6 +363,7 @@ class AppUi {
   bool pending_seek_apply_ = false;
   float pending_seek_ratio_ = 0.0f;
   std::uint32_t last_seek_apply_ms_ = 0;
+  std::uint32_t last_seek_settle_until_ms_ = 0;
   std::uint32_t last_copy_progress_ui_ms_ = 0;
   // Dirty-check caches so LVGL never redraws unchanged transport/overlay widgets.
   int last_ui_warp_on_ = -1;

@@ -249,6 +249,8 @@ bool hooks_enabled_for_process() {
 
 std::mutex g_log_mutex;
 int g_log_fd = -1;
+std::size_t g_log_bytes = 0;
+static constexpr std::size_t kMaxVfsLogBytes = 2u * 1024u * 1024u;
 
 void vfs_log(const std::string& line) {
   const char* path = env_log_path();
@@ -258,6 +260,10 @@ void vfs_log(const std::string& line) {
   HookGuard guard;
   int saved_errno = errno;
   std::lock_guard<std::mutex> lock(g_log_mutex);
+  if (g_log_bytes >= kMaxVfsLogBytes) {
+    errno = saved_errno;
+    return;
+  }
   if (g_log_fd < 0) {
     OpenFn ro = real_open();
     if (!ro) { errno = saved_errno; return; }
@@ -272,8 +278,15 @@ void vfs_log(const std::string& line) {
       if (w <= 0) break;
       written += w;
     }
+    if (written > 0) g_log_bytes += static_cast<std::size_t>(written);
   }
   errno = saved_errno;
+}
+
+bool is_media_diag_path(const char* pathname) {
+  return env_log_path() != nullptr && pathname != nullptr &&
+         std::strncmp(pathname, "/media/", 7) == 0 &&
+         !cratebridge::vfs::is_vfs_path(pathname, vfs_root());
 }
 
 static constexpr std::int64_t kFallbackTimestamp = 1704067200;  // 2024-01-01T00:00:00Z
@@ -1406,6 +1419,7 @@ struct MountDescriptor {
   std::uint32_t dev_major = cratebridge::vfs::kSyntheticDevMajor;
   std::uint32_t dev_minor = 0;
   std::uint64_t dev_number = 0;
+  bool is_ro = false;
 };
 
 std::string format_synthetic_uuid(std::size_t index) {
@@ -1424,7 +1438,7 @@ std::vector<MountDescriptor> query_daemon_mounts() {
     for (const auto& item : resp["entries"]) {
       if (!item.is_object()) continue;
       std::string folder = item.value("name", std::string{});
-      // Exclude virtual Favorites group root from synthetic edisksd drive objects.
+      // Expose Favorites as a read-only edisksd row (ReadOnly=1, unique non-zero minor).
       if (!cratebridge::vfs::should_expose_as_edisksd_drive(folder)) continue;
       std::string label = item.value("label", std::string{});
       std::string share = item.value("share", std::string{});
@@ -1445,6 +1459,7 @@ std::vector<MountDescriptor> query_daemon_mounts() {
       md.dev_major = cratebridge::vfs::kSyntheticDevMajor;
       md.dev_minor = dmin;
       md.dev_number = dnum;
+      md.is_ro = (folder == cratebridge::vfs::kFavoritesFolderName);
       out.push_back(std::move(md));
     }
   }
@@ -1501,7 +1516,7 @@ bool dbus_append_synthetic_object(LibDbusApi& a, DbusIterBuf* root_arr,
         !a.iter_open_container(&ie, 'a', "{sv}", &props)) {
       return false;
     }
-    const std::uint32_t ro_flag = allow_save_enabled() ? 0 : 1;
+    const std::uint32_t ro_flag = (md.is_ro || !allow_save_enabled()) ? 1u : 0u;
     bool ok = dbus_append_prop_variant_ay(a, &props, "SysPath", md.sys_path) &&
               dbus_append_prop_variant_ay(a, &props, "Device", md.dev_node) &&
               dbus_append_prop_variant_aay(a, &props, "DeviceLinks", {}) &&
@@ -1536,10 +1551,11 @@ bool dbus_append_synthetic_object(LibDbusApi& a, DbusIterBuf* root_arr,
     if (!ok) return false;
   }
 
+  const int ro_log = (md.is_ro || !allow_save_enabled()) ? 1 : 0;
   vfs_log("edisksd_obj lib=libdbus-1 mp=" + md.mountpoint +
           " dev=" + std::to_string(md.dev_major) + ":" + std::to_string(md.dev_minor) +
           " dev_num=" + std::to_string(md.dev_number) +
-          " bus=usb ro=" + std::to_string(allow_save_enabled() ? 0 : 1) +
+          " bus=usb ro=" + std::to_string(ro_log) +
           " allow_save=" + (allow_save_enabled() ? "1" : "0"));
   bool ok = a.iter_close_container(&obj_ent, &ifaces_arr) != 0;
   if (!a.iter_close_container(root_arr, &obj_ent)) ok = false;
@@ -1749,7 +1765,7 @@ bool sdbus_append_synthetic_object(SdBusApi& a, void* dst, const MountDescriptor
     return false;
   }
   // Block
-  const int ro_flag = allow_save_enabled() ? 0 : 1;
+  const int ro_flag = (md.is_ro || !allow_save_enabled()) ? 1 : 0;
   if (a.msg_open_container(dst, 'e', "sa{sv}") < 0 ||
       a.msg_append_basic(dst, 's', cratebridge::vfs::kEdisksdBlockIface) < 0 ||
       a.msg_open_container(dst, 'a', "{sv}") < 0 ||
@@ -1782,7 +1798,7 @@ bool sdbus_append_synthetic_object(SdBusApi& a, void* dst, const MountDescriptor
   vfs_log("edisksd_obj lib=sd-bus mp=" + md.mountpoint +
           " dev=" + std::to_string(md.dev_major) + ":" + std::to_string(md.dev_minor) +
           " dev_num=" + std::to_string(md.dev_number) +
-          " bus=usb ro=" + std::to_string(allow_save_enabled() ? 0 : 1) +
+          " bus=usb ro=" + std::to_string(ro_flag) +
           " allow_save=" + (allow_save_enabled() ? "1" : "0"));
   return a.msg_close_container(dst) >= 0 && a.msg_close_container(dst) >= 0;
 }
@@ -1839,6 +1855,7 @@ struct SyntheticMntEnt {
   std::string opts;
   std::uint32_t dev_major = cratebridge::vfs::kSyntheticDevMajor;
   std::uint32_t dev_minor = 0;
+  bool is_rw = false;
 };
 
 struct SyntheticMntState {
@@ -1854,19 +1871,22 @@ std::atomic<std::uint64_t> g_mounts_seq{0};
 std::vector<SyntheticMntEnt> build_synthetic_mnt_entries() {
   std::vector<SyntheticMntEnt> out;
   auto mounts = dbus_hook::query_daemon_mounts();
-  const std::string opts =
-      allow_save_enabled()
-          ? "rw,nosuid,nodev,noexec,relatime,nosymfollow,fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro"
-          : "ro,nosuid,nodev,noexec,relatime,nosymfollow,fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro";
+  const std::string rw_opts =
+      "rw,nosuid,nodev,noexec,relatime,nosymfollow,fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro";
+  const std::string ro_opts =
+      "ro,nosuid,nodev,noexec,relatime,nosymfollow,fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro";
+  const bool allow_save = allow_save_enabled();
   out.reserve(mounts.size());
   for (const auto& md : mounts) {
+    const bool is_rw = allow_save && !md.is_ro;
     out.push_back(SyntheticMntEnt{
         md.dev_node,
         md.mountpoint,
         cratebridge::vfs::kSyntheticDriveFsType,
-        opts,
+        is_rw ? rw_opts : ro_opts,
         md.dev_major,
         md.dev_minor,
+        is_rw,
     });
   }
   return out;
@@ -1892,15 +1912,14 @@ int open_synthetic_mounts_fd(const char* orig_path, int flags, bool is_mountinfo
   if (!content.empty() && content.back() != '\n') content.push_back('\n');
 
   auto extras = build_synthetic_mnt_entries();
-  const bool rw = allow_save_enabled();
   for (const auto& e : extras) {
     if (content.find(" " + e.dir + " ") != std::string::npos) continue;
     if (is_mountinfo) {
       const int mount_id = cratebridge::vfs::kSyntheticMountIdBase + static_cast<int>(e.dev_minor);
       content += cratebridge::vfs::format_mountinfo_entry(
-          mount_id, 1, e.dev_major, e.dev_minor, e.fsname, e.dir, rw);
+          mount_id, 1, e.dev_major, e.dev_minor, e.fsname, e.dir, e.is_rw);
     } else {
-      content += cratebridge::vfs::format_mtab_entry(e.fsname, e.dir, rw);
+      content += cratebridge::vfs::format_mtab_entry(e.fsname, e.dir, e.is_rw);
     }
   }
 
@@ -2484,7 +2503,15 @@ int access(const char* pathname, int mode) noexcept {
   if (!ra) { errno = EIO; return -1; }
   if (!pathname || g_in_hook || !hooks_enabled_for_process() ||
       !cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
-    return ra(pathname, mode);
+    int rc = ra(pathname, mode);
+    if (is_media_diag_path(pathname)) {
+      int e = (rc == 0) ? 0 : errno;
+      vfs_log(std::string("diag=access path=") + pathname +
+              " mode=" + std::to_string(mode) +
+              " rc=" + std::to_string(rc) + " errno=" + std::to_string(e));
+      errno = e;
+    }
+    return rc;
   }
   HookGuard guard;
   return check_access_virtual(pathname, mode, "access");
@@ -2534,7 +2561,15 @@ int euidaccess(const char* pathname, int mode) noexcept {
   if (!re) { errno = EIO; return -1; }
   if (!pathname || g_in_hook || !hooks_enabled_for_process() ||
       !cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
-    return re(pathname, mode);
+    int rc = re(pathname, mode);
+    if (is_media_diag_path(pathname)) {
+      int e = (rc == 0) ? 0 : errno;
+      vfs_log(std::string("diag=euidaccess path=") + pathname +
+              " mode=" + std::to_string(mode) +
+              " rc=" + std::to_string(rc) + " errno=" + std::to_string(e));
+      errno = e;
+    }
+    return rc;
   }
   HookGuard guard;
   return check_access_virtual(pathname, mode, "euidaccess");
@@ -2568,7 +2603,15 @@ int lstat(const char* pathname, struct stat* statbuf) noexcept {
   if (!rl) { errno = EIO; return -1; }
   if (!pathname || !statbuf || g_in_hook || !hooks_enabled_for_process() ||
       !cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
-    return rl(pathname, statbuf);
+    int rc = rl(pathname, statbuf);
+    if (is_media_diag_path(pathname)) {
+      int e = (rc == 0) ? 0 : errno;
+      vfs_log(std::string("diag=lstat path=") + pathname +
+              " rc=" + std::to_string(rc) + " errno=" + std::to_string(e) +
+              ((rc == 0 && statbuf) ? format_stat_brief(statbuf->st_dev, statbuf->st_mode) : ""));
+      errno = e;
+    }
+    return rc;
   }
   HookGuard guard;
   auto rel = cratebridge::vfs::strip_vfs_prefix(pathname, vfs_root());
@@ -2591,7 +2634,15 @@ int stat64(const char* pathname, struct stat64* statbuf) noexcept {
   if (!rs) { errno = EIO; return -1; }
   if (!pathname || !statbuf || g_in_hook || !hooks_enabled_for_process() ||
       !cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
-    return rs(pathname, statbuf);
+    int rc = rs(pathname, statbuf);
+    if (is_media_diag_path(pathname)) {
+      int e = (rc == 0) ? 0 : errno;
+      vfs_log(std::string("diag=stat64 path=") + pathname +
+              " rc=" + std::to_string(rc) + " errno=" + std::to_string(e) +
+              ((rc == 0 && statbuf) ? format_stat_brief(statbuf->st_dev, statbuf->st_mode) : ""));
+      errno = e;
+    }
+    return rc;
   }
   HookGuard guard;
   auto rel = cratebridge::vfs::strip_vfs_prefix(pathname, vfs_root());
@@ -2733,6 +2784,8 @@ int fstat(int fd, struct stat* statbuf) noexcept {
     statbuf->st_dev = dev_for_rel(rel);
     statbuf->st_ino = static_cast<ino_t>(compute_virtual_ino(rel));
     statbuf->st_mode = S_IFREG | (rw ? 0644 : 0444);
+    vfs_log("hook=fstat fd=" + std::to_string(fd) + " is_dir=0 rc=0" +
+            format_stat_brief(statbuf->st_dev, statbuf->st_mode));
   }
   return rc;
 }
@@ -2752,7 +2805,8 @@ int fstat64(int fd, struct stat64* statbuf) noexcept {
   if (is_dir) {
     StatInfo info{true, 0, static_cast<std::int64_t>(std::time(nullptr))};
     fill_stat64_buf(statbuf, rel, info);
-    vfs_log("hook=fstat64 fd=" + std::to_string(fd) + " is_dir=1 rc=0");
+    vfs_log("hook=fstat64 fd=" + std::to_string(fd) + " is_dir=1 rc=0" +
+            format_stat_brief(statbuf->st_dev, statbuf->st_mode));
     return 0;
   }
   int rc = rf(fd, statbuf);
@@ -2761,6 +2815,8 @@ int fstat64(int fd, struct stat64* statbuf) noexcept {
     statbuf->st_dev = dev_for_rel(rel);
     statbuf->st_ino = compute_virtual_ino(rel);
     statbuf->st_mode = S_IFREG | (rw ? 0644 : 0444);
+    vfs_log("hook=fstat64 fd=" + std::to_string(fd) + " is_dir=0 rc=0" +
+            format_stat_brief(statbuf->st_dev, statbuf->st_mode));
   }
   return rc;
 }
@@ -3343,7 +3399,19 @@ int statvfs(const char* path, struct statvfs* buf) noexcept {
   if (!rs) { errno = EIO; return -1; }
   if (!path || !buf || g_in_hook || !hooks_enabled_for_process() ||
       !cratebridge::vfs::is_vfs_path(path, vfs_root())) {
-    return rs(path, buf);
+    int rc = rs(path, buf);
+    if (is_media_diag_path(path)) {
+      int e = (rc == 0) ? 0 : errno;
+      std::string extra = (rc == 0 && buf)
+          ? (" f_flag=" + std::to_string(buf->f_flag) +
+             " f_fsid=" + std::to_string(buf->f_fsid) +
+             " f_bsize=" + std::to_string(buf->f_bsize))
+          : "";
+      vfs_log(std::string("diag=statvfs path=") + path +
+              " rc=" + std::to_string(rc) + " errno=" + std::to_string(e) + extra);
+      errno = e;
+    }
+    return rc;
   }
   HookGuard guard;
   auto rel = cratebridge::vfs::strip_vfs_prefix(path, vfs_root());
@@ -3379,7 +3447,20 @@ int statfs(const char* path, struct statfs* buf) noexcept {
   if (!rs) { errno = EIO; return -1; }
   if (!path || !buf || g_in_hook || !hooks_enabled_for_process() ||
       !cratebridge::vfs::is_vfs_path(path, vfs_root())) {
-    return rs(path, buf);
+    int rc = rs(path, buf);
+    if (is_media_diag_path(path)) {
+      int e = (rc == 0) ? 0 : errno;
+      std::string extra = (rc == 0 && buf)
+          ? (" f_type=" + std::to_string(static_cast<unsigned long>(buf->f_type)) +
+             " f_flags=" + std::to_string(buf->f_flags) +
+             " f_fsid=" + std::to_string(buf->f_fsid.__val[0]) + ":" +
+             std::to_string(buf->f_fsid.__val[1]))
+          : "";
+      vfs_log(std::string("diag=statfs path=") + path +
+              " rc=" + std::to_string(rc) + " errno=" + std::to_string(e) + extra);
+      errno = e;
+    }
+    return rc;
   }
   HookGuard guard;
   auto rel = cratebridge::vfs::strip_vfs_prefix(path, vfs_root());

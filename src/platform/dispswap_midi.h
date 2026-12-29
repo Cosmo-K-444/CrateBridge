@@ -30,6 +30,7 @@ typedef struct CbDsMidiState {
   uint8_t data_pos;
   uint8_t in_sysex;
   uint8_t qlink_held_mask; /* bits 0..3 correspond to Notes 84..87 intercepted Note On */
+  uint8_t cur_msg_len;     /* actual input wire bytes of current message (incl. status if sent) */
 } CbDsMidiState;
 
 typedef struct CbDsExitNotes {
@@ -46,6 +47,7 @@ static inline void cb_ds_midi_init(CbDsMidiState *st) {
   st->data_pos = 0u;
   st->in_sysex = 0u;
   st->qlink_held_mask = 0u;
+  st->cur_msg_len = 0u;
 }
 
 static inline int cb_ds_is_exit_note(const CbDsExitNotes *cfg, uint8_t note) {
@@ -110,21 +112,23 @@ static inline void cb_ds_midi_release_held_qlinks(CbDsMidiState *st,
   st->qlink_held_mask = 0u;
 }
 
-static inline void cb_ds_midi_filter(CbDsMidiState *st,
-                                     int active,
-                                     const CbDsExitNotes *exit_notes,
-                                     const uint8_t *in_buf,
-                                     size_t in_len,
-                                     uint8_t *pass_buf,
-                                     size_t pass_cap,
-                                     size_t *pass_len,
-                                     uint8_t *fwd_buf,
-                                     size_t fwd_cap,
-                                     size_t *fwd_len,
-                                     int *exit_requested) {
+static inline void cb_ds_midi_filter_ex(CbDsMidiState *st,
+                                        int active,
+                                        const CbDsExitNotes *exit_notes,
+                                        const uint8_t *in_buf,
+                                        size_t in_len,
+                                        uint8_t *pass_buf,
+                                        size_t pass_cap,
+                                        size_t *pass_len,
+                                        uint8_t *fwd_buf,
+                                        size_t fwd_cap,
+                                        size_t *fwd_len,
+                                        int *exit_requested,
+                                        size_t *stripped_bytes) {
   *pass_len = 0u;
   *fwd_len = 0u;
   if (exit_requested) *exit_requested = 0;
+  if (stripped_bytes) *stripped_bytes = 0u;
   if (!st || !in_buf || in_len == 0u) return;
 
   for (size_t i = 0u; i < in_len; ++i) {
@@ -139,6 +143,7 @@ static inline void cb_ds_midi_filter(CbDsMidiState *st,
     if (b == 0xF0u) {
       st->in_sysex = 1u;
       st->out_status = 0u;
+      st->cur_msg_len = 0u;
       cb_ds_buf_push(pass_buf, pass_cap, pass_len, b);
       continue;
     }
@@ -147,6 +152,7 @@ static inline void cb_ds_midi_filter(CbDsMidiState *st,
         st->in_sysex = 0u;
         st->in_status = 0u;
         st->out_status = 0u;
+        st->cur_msg_len = 0u;
         cb_ds_buf_push(pass_buf, pass_cap, pass_len, b);
         continue;
       }
@@ -155,9 +161,11 @@ static inline void cb_ds_midi_filter(CbDsMidiState *st,
         st->in_sysex = 0u;
         st->in_status = 0u;
         st->out_status = 0u;
+        st->cur_msg_len = 0u;
         if (b < 0xF0u) {
           st->in_status = b;
           st->data_pos = 0u;
+          st->cur_msg_len = 1u;
           continue;
         }
         cb_ds_buf_push(pass_buf, pass_cap, pass_len, b);
@@ -171,10 +179,12 @@ static inline void cb_ds_midi_filter(CbDsMidiState *st,
       if (b < 0xF0u) {
         st->in_status = b;
         st->data_pos = 0u;
+        st->cur_msg_len = 1u;
       } else {
         st->in_status = 0u;
         st->out_status = 0u;
         st->data_pos = 0u;
+        st->cur_msg_len = 0u;
         cb_ds_buf_push(pass_buf, pass_cap, pass_len, b);
       }
       continue;
@@ -189,8 +199,11 @@ static inline void cb_ds_midi_filter(CbDsMidiState *st,
     uint8_t msg_type = (uint8_t)(st->in_status & 0xF0u);
     size_t needed = (msg_type == 0xC0u || msg_type == 0xD0u) ? 1u : 2u;
     st->data[st->data_pos++] = b;
+    st->cur_msg_len = (uint8_t)(st->cur_msg_len + 1u);
     if (st->data_pos < needed) continue;
+    size_t msg_wire_bytes = (size_t)st->cur_msg_len;
     st->data_pos = 0u;
+    st->cur_msg_len = 0u;
 
     uint8_t d1 = st->data[0];
     uint8_t d2 = (needed == 2u) ? st->data[1] : 0u;
@@ -208,12 +221,14 @@ static inline void cb_ds_midi_filter(CbDsMidiState *st,
     /* Active CrateBridge overlay routing: */
     if (msg_type == 0xB0u && d1 >= 16u && d1 <= 19u) {
       /* Q-Link 1-4 CC: intercept & strip from MPC. */
+      if (stripped_bytes) *stripped_bytes += msg_wire_bytes;
       cb_ds_emit_fwd_msg(st->in_status, st->data, 2u, fwd_buf, fwd_cap, fwd_len);
       continue;
     }
     if (msg_type == 0x90u && d2 > 0u && d1 >= 84u && d1 <= 87u) {
       /* Capacitive touch Note On: intercept, track held, strip from MPC. */
       st->qlink_held_mask |= (uint8_t)(1u << (d1 - 84u));
+      if (stripped_bytes) *stripped_bytes += msg_wire_bytes;
       cb_ds_emit_fwd_msg(st->in_status, st->data, 2u, fwd_buf, fwd_cap, fwd_len);
       continue;
     }
@@ -228,6 +243,7 @@ static inline void cb_ds_midi_filter(CbDsMidiState *st,
     if (msg_type == 0xB0u && d1 == 100u &&
         ((d2 >= 1u && d2 <= 63u) || (d2 >= 65u && d2 <= 127u))) {
       /* Data encoder turn (two's-complement relative 1..63 / 65..127): intercept & strip. */
+      if (stripped_bytes) *stripped_bytes += msg_wire_bytes;
       cb_ds_emit_fwd_msg(st->in_status, st->data, 2u, fwd_buf, fwd_cap, fwd_len);
       continue;
     }
@@ -235,12 +251,14 @@ static inline void cb_ds_midi_filter(CbDsMidiState *st,
       /* Data wheel press (notes 58/111): normalize to 111 d2=127 for RawMidiInput
        * while stripping press from MPC (releases pass through cleanly). */
       uint8_t norm[2] = {111u, 127u};
+      if (stripped_bytes) *stripped_bytes += msg_wire_bytes;
       cb_ds_emit_fwd_msg(0x90u, norm, 2u, fwd_buf, fwd_cap, fwd_len);
       continue;
     }
     if (msg_type == 0x90u && d2 > 0u && cb_ds_is_exit_note(exit_notes, d1)) {
       /* Screen-switch button press: ask CrateBridge UI to exit cleanly so
        * modal_exit_copy_guard_ still protects active copies. */
+      if (stripped_bytes) *stripped_bytes += msg_wire_bytes;
       if (exit_requested) *exit_requested = 1;
       continue;
     }
@@ -248,6 +266,24 @@ static inline void cb_ds_midi_filter(CbDsMidiState *st,
     /* Everything else (pads, transport, releases, etc.) passes untouched. */
     cb_ds_emit_pass_msg(st, st->in_status, st->data, needed, pass_buf, pass_cap, pass_len);
   }
+}
+
+static inline void cb_ds_midi_filter(CbDsMidiState *st,
+                                     int active,
+                                     const CbDsExitNotes *exit_notes,
+                                     const uint8_t *in_buf,
+                                     size_t in_len,
+                                     uint8_t *pass_buf,
+                                     size_t pass_cap,
+                                     size_t *pass_len,
+                                     uint8_t *fwd_buf,
+                                     size_t fwd_cap,
+                                     size_t *fwd_len,
+                                     int *exit_requested) {
+  cb_ds_midi_filter_ex(st, active, exit_notes, in_buf, in_len,
+                       pass_buf, pass_cap, pass_len,
+                       fwd_buf, fwd_cap, fwd_len,
+                       exit_requested, NULL);
 }
 
 #ifdef __cplusplus

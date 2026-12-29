@@ -225,17 +225,15 @@ bool is_favorites_root_write_blocked(const std::string& norm_rel) {
 }
 
 bool should_expose_as_edisksd_drive(const std::string& folder_name) {
-  // Virtual cross-mount Favorites folder is not a physical block drive and
-  // blocks writes directly at its root.
-  return !folder_name.empty() && folder_name != kFavoritesFolderName;
+  // Expose Favorites as its own read-only edisksd Places row (distinct non-zero
+  // dev_minor, ReadOnly=1) so MPC Browser > Places can reach it directly.
+  return !folder_name.empty();
 }
 
 std::string extract_mount_folder(const std::string& norm_rel) {
   if (norm_rel.empty()) return "";
   auto slash = norm_rel.find('/');
-  std::string first = (slash == std::string::npos) ? norm_rel : norm_rel.substr(0, slash);
-  if (first == kFavoritesFolderName) return "";
-  return first;
+  return (slash == std::string::npos) ? norm_rel : norm_rel.substr(0, slash);
 }
 
 bool is_mount_root_rel(const std::string& norm_rel) {

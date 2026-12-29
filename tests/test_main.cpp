@@ -1282,17 +1282,52 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(RawMidiInput::decode_relative_cc(127) == -1);
     CHECK(RawMidiInput::decode_relative_cc(1) == 1);
 
-    // dispswap_midi.h strips multi-step CC 100 as well.
+    // dispswap_midi.h strips multi-step CC 100 and reports true stripped wire bytes
+    // (NOT raw_len - pass_len, which miscounts running-status compression).
     CbDsMidiState ms2;
     cb_ds_midi_init(&ms2);
     CbDsExitNotes no_ex{};
     std::uint8_t pass2[64]{}, fwd2[64]{};
-    std::size_t p2 = 0u, f2 = 0u;
+    std::size_t p2 = 0u, f2 = 0u, stripped2 = 0u;
     int er2 = 0;
     const std::uint8_t wh_fast[] = {0xB0, 100, 4, 100, 125};
-    cb_ds_midi_filter(&ms2, 1, &no_ex, wh_fast, sizeof(wh_fast),
-                      pass2, sizeof(pass2), &p2, fwd2, sizeof(fwd2), &f2, &er2);
-    CHECK(p2 == 0u && f2 == 6u && fwd2[2] == 4 && fwd2[5] == 125);
+    cb_ds_midi_filter_ex(&ms2, 1, &no_ex, wh_fast, sizeof(wh_fast),
+                         pass2, sizeof(pass2), &p2, fwd2, sizeof(fwd2), &f2,
+                         &er2, &stripped2);
+    CHECK(p2 == 0u && f2 == 6u && fwd2[2] == 4 && fwd2[5] == 125 && stripped2 == 5u);
+
+    // Running-status-compressed passed-through Note Offs must report stripped2 == 0.
+    const std::uint8_t noff1[] = {0x80, 85, 0};
+    cb_ds_midi_filter_ex(&ms2, 1, &no_ex, noff1, sizeof(noff1),
+                         pass2, sizeof(pass2), &p2, fwd2, sizeof(fwd2), &f2,
+                         &er2, &stripped2);
+    CHECK(p2 == 3u && f2 == 3u && stripped2 == 0u);
+    const std::uint8_t noff2[] = {0x80, 87, 0};
+    cb_ds_midi_filter_ex(&ms2, 1, &no_ex, noff2, sizeof(noff2),
+                         pass2, sizeof(pass2), &p2, fwd2, sizeof(fwd2), &f2,
+                         &er2, &stripped2);
+    CHECK(p2 == 2u && f2 == 3u && stripped2 == 0u);
+
+    // Mixed stripped CC 16 (3 bytes) + running-status CC 17 (2 bytes) + passed CC 7 (3 bytes).
+    const std::uint8_t mix[] = {0xB0, 16, 1, 17, 127, 7, 64};
+    cb_ds_midi_filter_ex(&ms2, 1, &no_ex, mix, sizeof(mix),
+                         pass2, sizeof(pass2), &p2, fwd2, sizeof(fwd2), &f2,
+                         &er2, &stripped2);
+    CHECK(p2 == 3u && f2 == 6u && stripped2 == 5u);
+
+    // Split 3-call stripped CC reports exact wire bytes (3) on completion.
+    CbDsMidiState ms_split;
+    cb_ds_midi_init(&ms_split);
+    const std::uint8_t sp1[] = {0xB0}, sp2[] = {17}, sp3[] = {42};
+    cb_ds_midi_filter_ex(&ms_split, 1, &no_ex, sp1, 1, pass2, sizeof(pass2), &p2,
+                         fwd2, sizeof(fwd2), &f2, &er2, &stripped2);
+    CHECK(stripped2 == 0u);
+    cb_ds_midi_filter_ex(&ms_split, 1, &no_ex, sp2, 1, pass2, sizeof(pass2), &p2,
+                         fwd2, sizeof(fwd2), &f2, &er2, &stripped2);
+    CHECK(stripped2 == 0u);
+    cb_ds_midi_filter_ex(&ms_split, 1, &no_ex, sp3, 1, pass2, sizeof(pass2), &p2,
+                         fwd2, sizeof(fwd2), &f2, &er2, &stripped2);
+    CHECK(stripped2 == 3u && f2 == 3u);
 
     // Live-playback Seek seeding prevents jump-back from stale seek_ratio_.
     float sr = 0.0f;
@@ -1301,7 +1336,7 @@ void test_vault_controls_ui_web_and_kit_builder() {
     AppUi::apply_qlink_seek_delta(sr, false, 0.10, -2);
     CHECK(std::abs(sr - (0.60f - 1.0f / 127.0f)) < 0.001f);
 
-    // Fractional accumulators: Pitch (4 ticks/st) and BPM (0.5 BPM/tick).
+    // Fractional Pitch accumulator (4 ticks/st) and integer BPM (1.0 BPM/tick).
     int p_acc = 0, p_semi = 0;
     AppUi::apply_qlink_pitch_delta(p_acc, p_semi, 3);
     CHECK(p_semi == 0 && p_acc == 3);
@@ -1314,9 +1349,9 @@ void test_vault_controls_ui_web_and_kit_builder() {
 
     double bpm = 120.0;
     AppUi::apply_qlink_bpm_delta(bpm, 1);
-    CHECK(std::abs(bpm - 120.5) < 0.001);
+    CHECK(std::abs(bpm - 121.0) < 0.001);
     AppUi::apply_qlink_bpm_delta(bpm, -3);
-    CHECK(std::abs(bpm - 119.0) < 0.001);
+    CHECK(std::abs(bpm - 118.0) < 0.001);
 
     // mountinfo path recognition, column formatting, and per-mount dev_t helpers.
     CHECK(vfs::is_mountinfo_path("/proc/self/mountinfo"));
@@ -1332,20 +1367,23 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(mi_ro.find(" - exfat /dev/cratebridge_1 ro,") != std::string::npos);
 
     CHECK(!vfs::should_expose_as_edisksd_drive(""));
-    CHECK(!vfs::should_expose_as_edisksd_drive("Favorites"));
+    CHECK(vfs::should_expose_as_edisksd_drive("Favorites"));
     CHECK(vfs::should_expose_as_edisksd_drive("ShareA"));
     CHECK(vfs::extract_mount_folder("").empty());
-    CHECK(vfs::extract_mount_folder("Favorites").empty());
-    CHECK(vfs::extract_mount_folder("Favorites/Drums").empty());
+    CHECK(vfs::extract_mount_folder("Favorites") == "Favorites");
+    CHECK(vfs::extract_mount_folder("Favorites/Drums") == "Favorites");
     CHECK(vfs::extract_mount_folder("ShareA") == "ShareA");
     CHECK(vfs::extract_mount_folder("ShareA/Drums/Kick.wav") == "ShareA");
     CHECK(vfs::is_mount_root_rel("ShareA"));
     CHECK(!vfs::is_mount_root_rel("ShareA/Drums"));
-    CHECK(!vfs::is_mount_root_rel("Favorites"));
+    CHECK(vfs::is_mount_root_rel("Favorites"));
+    CHECK(vfs::is_favorites_root_write_blocked("Favorites"));
+    CHECK(!vfs::is_favorites_root_write_blocked("Favorites/Drums"));
     const std::uint32_t min_a = vfs::compute_mount_minor("ShareA");
     const std::uint32_t min_b = vfs::compute_mount_minor("ShareB");
+    const std::uint32_t min_fav = vfs::compute_mount_minor("Favorites");
     CHECK(min_a >= 1u && min_b >= 1u && min_a != min_b);
-    CHECK(vfs::compute_mount_minor("Favorites") == 0u);
+    CHECK(min_fav >= 1u && min_fav != min_a && min_fav != min_b);
     CHECK(vfs::encode_linux_dev_t(240u, 1u) == ((240ULL << 8) | 1ULL));
     CHECK(vfs::encode_linux_dev_t(240u, 300u) == (((300ULL & 0xFFFFFF00ULL) << 12) | (300ULL & 0xFFULL) | (240ULL << 8)));
 

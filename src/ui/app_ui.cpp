@@ -637,6 +637,8 @@ void AppUi::stop_audio_playback() {
   if (svc_.player && svc_.player->metadata().duration_sec > 0.0) {
     last_stopped_ratio_ = svc_.player->position_ratio();
     seek_ratio_ = static_cast<float>(std::clamp(last_stopped_ratio_, 0.0, 1.0));
+  pending_seek_apply_ = false;
+  last_seek_settle_until_ms_ = 0;
   }
   playback_starting_ = false;
   if (svc_.player) {
@@ -2051,7 +2053,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_size(ql_ov, 168, H);
   lv_obj_align(ql_ov, LV_ALIGN_RIGHT_MID, 0, 0);
   lv_obj_set_style_bg_color(ql_ov, lv_color_hex(kColPanel), 0);
-  lv_obj_set_style_bg_opa(ql_ov, LV_OPA_90, 0);
+  lv_obj_set_style_bg_opa(ql_ov, LV_OPA_COVER, 0);
   lv_obj_set_style_border_width(ql_ov, 1, 0);
   lv_obj_set_style_border_side(ql_ov, LV_BORDER_SIDE_LEFT, 0);
   lv_obj_set_style_border_color(ql_ov, lv_color_hex(kColBorder), 0);
@@ -3114,7 +3116,8 @@ void AppUi::update_qlink_overlay() {
   const bool warp_on = state_.settings.warp.bpm_warp_enabled;
   const int warp_on_i = warp_on ? 1 : 0;
   float live_seek = seek_ratio_;
-  if (!pending_seek_apply_ && svc_.player && svc_.player->is_playing() &&
+  if (!pending_seek_apply_ && ui_clock_ms_ >= last_seek_settle_until_ms_ &&
+      svc_.player && svc_.player->is_playing() &&
       svc_.player->metadata().duration_sec > 0.0) {
     live_seek = static_cast<float>(std::clamp(svc_.player->position_ratio(), 0.0, 1.0));
   }
@@ -3663,6 +3666,22 @@ void AppUi::invalidate_waveform_for_node(const std::string& node_id) {
       if (slot.icon && svc_.player) {
         bool here = svc_.player->is_playing() && svc_.player->loaded_node_id() == node_id;
         lv_label_set_text(static_cast<lv_obj_t*>(slot.icon), node_symbol(n, here));
+      }
+      break;
+    }
+  }
+#else
+  (void)node_id;
+#endif
+}
+
+void AppUi::invalidate_waveform_strip_only(const std::string& node_id) {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (node_id.empty()) return;
+  for (auto& slot : row_pool_) {
+    if (slot.bound_index >= 0 && slot.bound_node_id == node_id) {
+      if (slot.wave_strip) {
+        lv_obj_invalidate(static_cast<lv_obj_t*>(slot.wave_strip));
       }
       break;
     }
@@ -4966,6 +4985,8 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
         is_audio_node(entries_[static_cast<std::size_t>(autoplay_index_)])) {
       last_stopped_ratio_ = 0.0;
       seek_ratio_ = 0.0f;
+      pending_seek_apply_ = false;
+      last_seek_settle_until_ms_ = 0;
       trigger_preview_play_stop();
     }
   }
@@ -4984,13 +5005,14 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
   if (waveform_seek_dirty_) {
     waveform_seek_dirty_ = false;
     if (!loaded_waveform_node_id_.empty()) {
-      invalidate_waveform_for_node(loaded_waveform_node_id_);
+      invalidate_waveform_strip_only(loaded_waveform_node_id_);
     }
   }
   // Throttle live audio seek() during Q-Link sweeps (~50 ms) with final-position snap.
   if (pending_seek_apply_ && (ui_clock_ms_ - last_seek_apply_ms_) >= 50u) {
     pending_seek_apply_ = false;
     last_seek_apply_ms_ = ui_clock_ms_;
+    last_seek_settle_until_ms_ = ui_clock_ms_ + 150u;
     if (svc_.player && svc_.player->metadata().duration_sec > 0.0) {
       svc_.player->seek(static_cast<double>(pending_seek_ratio_) *
                         svc_.player->metadata().duration_sec);
@@ -5215,7 +5237,7 @@ void AppUi::apply_qlink_pitch_delta(int& accum, int& pitch_semi, int delta) {
 }
 
 void AppUi::apply_qlink_bpm_delta(double& bpm, int delta) {
-  bpm = std::clamp(bpm + static_cast<double>(delta) * 0.5, 40.0, 220.0);
+  bpm = std::clamp(bpm + static_cast<double>(delta), 40.0, 220.0);
 }
 
 void AppUi::handle_control_event(const MappedEvent& ev) {
@@ -5311,8 +5333,9 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
       qlink_overlay_dirty_ = true;
       break;
     case ControlAction::AdjustSeekOffset: {
-      const bool can_seed_live = (!pending_seek_apply_ && svc_.player &&
-                                  svc_.player->is_playing() &&
+      const bool can_seed_live = (!pending_seek_apply_ &&
+                                  ui_clock_ms_ >= last_seek_settle_until_ms_ &&
+                                  svc_.player && svc_.player->is_playing() &&
                                   svc_.player->metadata().duration_sec > 0.0);
       const double live_ratio = can_seed_live ? svc_.player->position_ratio() : 0.0;
       apply_qlink_seek_delta(seek_ratio_, can_seed_live, live_ratio, ev.value);
