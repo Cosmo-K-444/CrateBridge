@@ -1,32 +1,38 @@
 # src/platform
 
-Launcher, supervisor, watchdog, MPC stop or suspend, display and
-input backends, audio output, and MPC restore.
+Launcher, overlay integration, daemon lifecycle, watchdog, display/input and
+audio backends, Web Companion, and guarded standalone takeover fallback.
 
-- Save-work warning before takeover.
-- MPC stopped or suspended only by the documented route.
-- Clean exit, crash, and hang all restore MPC. No black screen.
-- LVGL Linux DRM/evdev design. No separate proof phase.
-- Direct ALSA audio output with runtime card enumeration and clean
-  ALSA close before MPC restore.
-- Pads, buttons, and encoder mapping are decision needed from
-  Kramer.
+- **Overlay-first platform:** Runs alongside `acvs` using the 4 chained `.so`
+  add-ins in `/run/systemd/system/acvs.service.d/90-mpc-addins.conf`
+  (`cb_restore.so`, `libcratebridge_vfs.so`, `libcratebridge_dispswap.so`,
+  `libcratebridge_audio.so`).
+- **Overlay guard and handshake:** `run.sh` checks `dispswap_guard_active()`
+  and `/run/cratebridge-page/shim.ready` so it launches in overlay mode
+  instead of stopping `acvs`. Standalone takeover is gated behind
+  `CB_ALLOW_STANDALONE_FALLBACK=1` when the guard is inactive; clean exit,
+  crash, and hang restore MPC cleanly with no black screen.
+- **Audio backends:** In overlay mode, preview audio is mixed into the live
+  MPC output via `libcratebridge_audio.so` and the lock-free SPSC ring buffer
+  at `/run/cratebridge-page/audio.shm`. Standalone fallback uses direct ALSA
+  output with runtime card enumeration and clean ALSA close before restoring
+  MPC.
+- **Local storage discovery:** Reports internal, SD, USB/external, and NVMe
+  (if fitted/present) drives with present/absent/read-only/unmounted state,
+  free space, and safe path canonicalisation.
+- **Web Companion (`:8765`):** Serves the 3-tab companion interface
+  (**Mounts**, **Tags**, **System**) and manages the `libsodium`-encrypted
+  credential vault.
 
 See [Official SDK](../../docs/OFFICIAL-SDK.md) and
 [Architecture](../../docs/ARCHITECTURE.md).
 
-UI framework: LVGL, chosen. Platform work checks LVGL display and
-input backends. No silent framework switch; failure is reported as
-decision needed from Kramer with evidence.
+## Source abstraction
 
-Platform layer reports local drives (internal, SD, USB/external, NVMe if fitted/present), present/absent/read-only/unmounted state, removal events where available, free space, and safe path canonicalisation. Drive routes not decided by Kramer are marked decision needed from Kramer.
-
-## All browsing sources included
-
-- Consolidated build includes every browsing source: local storage (internal, SD, USB/external drives, NVMe if fitted/present), SMB, AFP, Google Drive, Dropbox, and OneDrive.
-- Every listed source is included in the consolidated build. Each source implements `RemoteSource`: list, stat, search, range-read, download, auth state, and capabilities, then uses the same browse, preview, MPC inspection, import/cache, and kit-builder flow.
-- Auth is source-appropriate and safe: OAuth, device-code, or companion sign-in for account sources; guest, password, or key authentication where the protocol supports it. Read-only scopes/permissions are requested. The app never asks for an account password where official sign-in exists.
-- Tokens, passwords, keys, and client secrets never enter the repository, fixtures, logs, crash reports, screenshots, or commit messages. Storage, refresh, expiry, account switching is explicit. Saved profiles show only safe labels.
-- Shared drives, shared folders, team spaces, shortcuts/links, and provider-specific roots are browsed when the account permits; unresolved links are labelled, never silently substituted.
-- Quota, rate limits, pagination, offline state, expired auth, permission denial, server sleep, and partial/range-read failure map to plain retryable errors with backoff where appropriate. Search limits and unsupported server-side search are declared through capabilities, with local indexed/cached search used where safe.
-- If a provider API, licence, account approval, or platform route stops a source working, Gemini reports error evidence for Kramer's decision. A source with an error is never silently dropped or claimed working.
+- Core sources (local storage, SMB2/3 via `libsmb2`, and AFP via the separate
+  GPL-2.0 helper process over a Unix domain socket) implement `RemoteSource`
+  behind one platform interface.
+- Cloud OAuth sources (Google Drive, Dropbox, OneDrive) are deferred to a
+  later expansion stage.
+- Tokens, passwords, keys, and client secrets never enter the repository,
+  fixtures, logs, crash reports, screenshots, or commit messages.

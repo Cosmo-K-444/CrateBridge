@@ -1,9 +1,9 @@
 # CrateBridge One-Time Opt-In Startup Add-In Boundary
 
-> **STATUS: VERIFIED ON HARDWARE (MPC OS 3.11.0, commit `6524eb3`).**
+> **STATUS: VERIFIED ON HARDWARE (MPC OS 3.11.0).**
 > Cold-boot auto-restore via OpenMPC Addin Restore (1.3.0) and the
-> `cb_restore.so` `LD_PRELOAD` constructor has been tested live on hardware
-> with a single `acvs` restart and no restart loop.
+> 4-`.so` `LD_PRELOAD` chain in `90-mpc-addins.conf` has been tested live on
+> hardware with a single `acvs` restart and no restart loop.
 
 ## Contract
 
@@ -11,30 +11,33 @@
 2. Runs CrateBridge alongside `acvs` so opening CrateBridge does not stop
    MPC or lose unsaved work.
 3. Exposes the 3rd **Network** option beside **Internal** and **External** in
-   stock MPC Save/Load dialogs (with Load and Save including overwrite;
-   explicitly no delete, rename, or move).
-4. Sets `/tmp/cratebridge-addin.active` while active so `run.sh` launches
-   CrateBridge in overlay mode instead of stopping `acvs`.
-5. If the user skips installing this add-in, `Launchers/CrateBridge/run.sh`
-   still works standalone by stopping `acvs` (Launcher tap = save-first
-   commitment, no fake pre-takeover Cancel popup).
+   stock MPC Save/Load dialogs (Load, Save with overwrite, Save As, and New
+   Folder; no delete, rename, or move).
+4. Chains 4 separate `.so` add-ins via `LD_PRELOAD` in
+   `/run/systemd/system/acvs.service.d/90-mpc-addins.conf`:
+   - `cb_restore.so` (cold-boot auto-restore)
+   - `libcratebridge_vfs.so` (Network VFS interception)
+   - `libcratebridge_dispswap.so` (overlay display/input swap)
+   - `libcratebridge_audio.so` (overlay audio preview mixing via `/run/cratebridge-page/audio.shm`)
+5. Launcher overlay detection uses `dispswap_guard_active()` and the live
+   `/run/cratebridge-page/shim.ready` handshake rather than a legacy active
+   marker file. Standalone takeover is blocked by default unless
+   `CB_ALLOW_STANDALONE_FALLBACK=1` is explicitly set while the guard is inactive.
 
-## Verified Cold-Boot Auto-Restore (MPC OS 3.11.0)
+## Cold-Boot Auto-Restore (MPC OS 3.11.0)
 
 - **Filesystem constraints:** `/` is read-only `dm-verity` (`ext4 ro`),
   `/etc` is a read-only overlay, and `/run/systemd/system/` is `tmpfs`
   (wiped on every reboot). Neither `/` nor `/etc` nor root `autorun.sh` is
   modified.
 - **Install / uninstall:** When `/data/mpc-addins` exists and is writable,
-  `install-addin.sh` installs `cb_restore.so` to
-  `/data/mpc-addins/cratebridge/cb_restore.so` (mode `755`) and removes any
-  legacy `boot.sh`. `uninstall-addin.sh` removes
-  `/data/mpc-addins/cratebridge` alongside
-  `/storage/MPC Documents/Devices/CrateBridge Restore`.
+  `install-addin.sh` installs the add-in libraries into
+  `/data/mpc-addins/cratebridge/` (mode `755`) and removes any legacy
+  `boot.sh`. `uninstall-addin.sh` removes `/data/mpc-addins/cratebridge`
+  alongside `/storage/MPC Documents/Devices/CrateBridge Restore`.
 - **Discovery on cold boot:** OpenMPC Addin Restore (1.3.0) runs
   automatically on cold boot, discovers `cb_restore.so`, and writes
-  `/run/systemd/system/acvs.service.d/90-mpc-addins.conf` with
-  `LD_PRELOAD=/data/mpc-addins/cratebridge/cb_restore.so`.
+  `/run/systemd/system/acvs.service.d/90-mpc-addins.conf`.
 - **Process guard:** Inside `cb_restore.so`, `__attribute__((constructor))`
   (`cb_restore_ctor`) checks `is_mpc_process()` (`/proc/self/exe` ends with
   `/MPC` or equals `MPC`, falling back to `/proc/self/comm`) so unrelated
@@ -46,11 +49,12 @@
   `unsetenv("LD_PRELOAD")` before `execvp` in child processes), runs
   `systemctl daemon-reload`, starts `cratebridge-daemon.service`, and
   triggers a single detached `systemctl restart acvs`.
-- **Alphabetical drop-in replacement:** Because `cratebridge.conf` sorts
-  alphabetically after `90-mpc-addins.conf`, the restarted `MPC` process
-  replaces `cb_restore.so` with `libcratebridge_vfs.so` and runs with
-  `CRATEBRIDGE_DBUS_DRIVE=1`, `CRATEBRIDGE_VFS_ROOT=/media/CrateBridge`, and
-  `CRATEBRIDGE_ALLOW_SAVE=1`.
+- **Chained drop-in layout:** `90-mpc-addins.conf` loads all 4 `.so` libraries
+  in order (`cb_restore.so`, `libcratebridge_vfs.so`,
+  `libcratebridge_dispswap.so`, `libcratebridge_audio.so`), while
+  `cratebridge.conf` supplies runtime environment variables
+  (`CRATEBRIDGE_DBUS_DRIVE=1`, `CRATEBRIDGE_VFS_ROOT=/media/CrateBridge`, and
+  `CRATEBRIDGE_ALLOW_SAVE=1`) without replacing the add-in chain.
 - **Device Script note:** Plain SHA-256 `checksum=` entries in unsigned Lua
   Device Scripts (`cb_restore.ini` / `cb_restore.lua`) are skipped by
   MPC OS 3.11.0 (Akai requires its own private checksum), so auto-restore
