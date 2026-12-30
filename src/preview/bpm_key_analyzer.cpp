@@ -70,26 +70,57 @@ bool parse_bpm_from_filename(const std::string& name, double& out_bpm) {
 }
 
 bool parse_key_from_filename(const std::string& name, std::string& out_key) {
+  std::string stem = name;
+  auto slash = stem.find_last_of("/\\");
+  if (slash != std::string::npos) stem = stem.substr(slash + 1);
+  auto dot = stem.find_last_of('.');
+  if (dot != std::string::npos && dot > 0) stem = stem.substr(0, dot);
+
   static const std::regex re_key(
-      R"((?:^|[_\-\s(\[])([A-G][#b]?(?:maj|major|min|minor|m)?|[a-g](?:[#b](?:maj|major|min|minor|m)?|maj|major|min|minor|m))(?:(?=[_\-\s.)\]])|$))");
-  std::smatch m;
-  if (!std::regex_search(name, m, re_key)) return false;
-  std::string raw = m[1].str();
-  if (raw.empty()) return false;
-  std::string norm;
-  norm.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(raw[0]))));
-  std::size_t pos = 1;
-  if (pos < raw.size() && (raw[pos] == '#' || raw[pos] == 'b')) {
-    norm.push_back(raw[pos]);
-    ++pos;
+      R"((?:^|[_\-\s(\[])(([A-G])([#b]?)(?:[ \t]*(maj(?:or)?|min(?:or)?|m)(?:[79])?)?|([a-g])(?:([#b])(?:[ \t]*(maj(?:or)?|min(?:or)?|m)(?:[79])?)?|[ \t]*(maj(?:or)?|min(?:or)?|m)(?:[79])?))(?:(?=[_\-\s.)\]])|$))");
+
+  int best_score = 0;
+  std::string best_key;
+  for (std::sregex_iterator it(stem.begin(), stem.end(), re_key), end; it != end; ++it) {
+    const std::smatch& m = *it;
+    char root_ch = '\0';
+    char acc_ch = '\0';
+    std::string qual;
+    if (m[2].matched) {
+      root_ch = m[2].str()[0];
+      if (m[3].matched && !m[3].str().empty()) acc_ch = m[3].str()[0];
+      if (m[4].matched) qual = m[4].str();
+    } else if (m[5].matched) {
+      root_ch = m[5].str()[0];
+      if (m[6].matched && !m[6].str().empty()) acc_ch = m[6].str()[0];
+      if (m[7].matched) qual = m[7].str();
+      else if (m[8].matched) qual = m[8].str();
+    } else {
+      continue;
+    }
+
+    int score = 1;
+    if (acc_ch != '\0' && !qual.empty()) score = 3;
+    else if (acc_ch != '\0' || !qual.empty()) score = 2;
+
+    std::string norm;
+    norm.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(root_ch))));
+    if (acc_ch == '#' || acc_ch == 'b') norm.push_back(acc_ch);
+    std::string suf = qual;
+    std::transform(suf.begin(), suf.end(), suf.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (suf == "m" || suf == "min" || suf == "minor") {
+      norm.push_back('m');
+    }
+
+    // Prefer more explicit key tokens over bare leading letters (e.g. "E-Piano_F#m_120" -> "F#m").
+    if (score >= best_score) {
+      best_score = score;
+      best_key = std::move(norm);
+    }
   }
-  std::string suf = raw.substr(pos);
-  std::transform(suf.begin(), suf.end(), suf.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  if (suf == "m" || suf == "min" || suf == "minor") {
-    norm.push_back('m');
-  }
-  out_key = std::move(norm);
+  if (best_key.empty()) return false;
+  out_key = std::move(best_key);
   return true;
 }
 
@@ -115,16 +146,14 @@ void detect_key_chroma(const StereoFloatBuffer& audio, std::string& out_key, flo
   }
   if (mono.size() < 2048) return;
 
-  constexpr int kMinMidi = 36;  // C2 (~65.4 Hz)
-  constexpr int kMaxMidi = 71;  // B4 (~987.8 Hz)
+  constexpr int kMinMidi = 48;  // C3 (~130.8 Hz) .. B5 (~987.8 Hz) cleanly resolved at win=4096
+  constexpr int kMaxMidi = 83;
   constexpr int kNumBins = kMaxMidi - kMinMidi + 1;
-  double omega_cos[kNumBins]{};
   double coeff[kNumBins]{};
   for (int b = 0; b < kNumBins; ++b) {
     const double freq = 440.0 * std::pow(2.0, (static_cast<double>(kMinMidi + b) - 69.0) / 12.0);
     const double w = (2.0 * 3.14159265358979323846 * freq) / eff_sr;
-    omega_cos[b] = std::cos(w);
-    coeff[b] = 2.0 * omega_cos[b];
+    coeff[b] = 2.0 * std::cos(w);
   }
 
   const std::size_t win = std::min<std::size_t>(4096, mono.size());
@@ -148,6 +177,8 @@ void detect_key_chroma(const StereoFloatBuffer& audio, std::string& out_key, flo
     if (rms < 0.005) continue;
     ++voiced_frames;
 
+    double frame_bins[kNumBins]{};
+    double frame_sum = 0.0;
     for (int b = 0; b < kNumBins; ++b) {
       const double c = coeff[b];
       double q0 = 0.0;
@@ -160,9 +191,15 @@ void detect_key_chroma(const StereoFloatBuffer& audio, std::string& out_key, flo
       }
       double pwr = q1 * q1 + q2 * q2 - q1 * q2 * c;
       if (pwr < 0.0) pwr = 0.0;
-      const double mag = std::sqrt(pwr);
-      chroma[(kMinMidi + b) % 12] += mag;
-      total_energy += mag;
+      frame_bins[b] = pwr;
+      frame_sum += pwr;
+    }
+    if (frame_sum > 1e-9) {
+      for (int b = 0; b < kNumBins; ++b) {
+        const double wnorm = frame_bins[b] / frame_sum;
+        chroma[(kMinMidi + b) % 12] += wnorm;
+        total_energy += wnorm;
+      }
     }
   }
   if (voiced_frames == 0 || total_energy <= 1e-6) return;
@@ -173,7 +210,7 @@ void detect_key_chroma(const StereoFloatBuffer& audio, std::string& out_key, flo
   }
   const double mean_c = total_energy / 12.0;
   const double peak_ratio = (mean_c > 0.0) ? (max_c / mean_c) : 0.0;
-  if (peak_ratio < 1.85) return;  // Flat/noisy spectrum (atonal drum or noise).
+  if (peak_ratio < 1.40) return;  // Flat/noisy spectrum (atonal drum or noise).
 
   static const double kMajProf[12] = {6.35, 2.23, 3.48, 2.33, 4.38, 4.09,
                                       2.52, 5.19, 2.39, 3.66, 2.29, 2.88};
@@ -227,11 +264,12 @@ void detect_key_chroma(const StereoFloatBuffer& audio, std::string& out_key, flo
     }
   }
 
-  if (best_r < 0.50) return;
+  if (best_r < 0.48) return;
   const double margin = std::max(0.0, best_r - std::max(0.0, second_r));
-  float conf = static_cast<float>(std::clamp(0.42 + 0.38 * (best_r - 0.45) + 0.35 * margin +
-                                             0.04 * (peak_ratio - 1.85),
-                                             0.0, 0.85));
+  float conf = static_cast<float>(std::clamp(
+      0.47 + 0.36 * (best_r - 0.45) + 0.25 * margin +
+          0.04 * std::min(3.5, peak_ratio - 1.40),
+      0.0, 0.90));
   if (conf < 0.50f) return;
   out_key = std::string(kKeyNames[best_pc]) + (best_minor ? "m" : "");
   out_conf = conf;

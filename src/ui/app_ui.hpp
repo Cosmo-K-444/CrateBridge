@@ -176,6 +176,9 @@ class AppUi {
   bool key_button_checked() const {
     return state_.settings.warp.bpm_warp_enabled && state_.settings.warp.pitch_warp_enabled;
   }
+  bool is_playback_or_loading() const;
+  std::string loaded_waveform_node_id() const { return loaded_waveform_node_id_; }
+  std::string transport_button_text(const char* which) const;
   int pitch_override_semitones() const { return pitch_override_semitones_; }
   float seek_ratio() const { return seek_ratio_; }
   std::string current_source_label() const { return current_source_label_; }
@@ -258,6 +261,7 @@ class AppUi {
   void rebuild_copy_dest_modal_contents();
   void refresh_copy_dest_folders();
   void commit_copy_here();
+  void stop_preview_for_navigation();
   void rebuild_file_list();
   void update_file_selection_visuals();
   void rebuild_breadcrumb_bar();
@@ -349,6 +353,8 @@ class AppUi {
   std::string loaded_waveform_node_id_;
   bool offer_signalsmith_switch_ = false;
   float preview_volume_ = kDefaultPreviewVolume;
+  bool preview_vol_save_pending_ = false;
+  std::uint32_t preview_vol_save_due_ms_ = 0;
   float seek_ratio_ = 0.0f;
   int pitch_override_semitones_ = 0;
   int selected_kit_pad_ = 0;
@@ -535,6 +541,7 @@ class AppUi {
   void* diag_text_label_ = nullptr;
   void* diag_midi_label_ = nullptr;
   void* diag_conn_history_label_ = nullptr;
+  void* play_btn_ = nullptr;
   void* play_btn_label_ = nullptr;
   void* loop_btn_ = nullptr;
   void* loop_btn_label_ = nullptr;

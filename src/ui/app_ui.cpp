@@ -183,6 +183,9 @@ constexpr std::uint32_t kColText = 0xF8FAFC;
 constexpr std::uint32_t kColMuted = 0x94A3B8;
 constexpr std::uint32_t kColAccent = 0xE11D48;
 constexpr std::uint32_t kColAccentHi = 0xF02753;
+constexpr std::uint32_t kColPlay = 0x15803D;
+constexpr std::uint32_t kColPlayHi = 0x16A34A;
+constexpr std::uint32_t kColPlayBorder = 0x22C55E;
 constexpr std::uint32_t kColSelBg = 0x240912;
 constexpr std::uint32_t kColSelEnd = 0x17080E;
 constexpr std::uint32_t kColFolder = 0xF8FAFC;
@@ -237,6 +240,7 @@ lv_obj_t* make_btn(lv_obj_t* parent, const char* text, int w, int h,
   if (w > 0 && h > 0) lv_obj_set_size(b, w, h);
   const std::uint32_t grad_top =
       (bg == kColAccent) ? kColAccentHi
+      : (bg == kColPlay) ? kColPlayHi
       : (bg == kColDanger) ? kColDangerHi
       : (bg == kColBtn || bg == kColCard) ? kColBtnHi
       : bg;
@@ -247,7 +251,9 @@ lv_obj_t* make_btn(lv_obj_t* parent, const char* text, int w, int h,
   lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_NONE, LV_STATE_PRESSED);
   lv_obj_set_style_border_width(b, 1, 0);
   lv_obj_set_style_border_color(
-      b, lv_color_hex(bg == kColAccent ? 0xFB486E : (bg == kColDanger ? 0xB91C1C : kColBorder)), 0);
+      b, lv_color_hex(bg == kColAccent ? 0xFB486E
+                      : (bg == kColPlay ? kColPlayBorder
+                      : (bg == kColDanger ? 0xB91C1C : kColBorder))), 0);
   lv_obj_set_style_border_color(b, lv_color_hex(kColAccent), LV_STATE_PRESSED);
   lv_obj_set_style_radius(b, 5, 0);
   lv_obj_set_style_shadow_width(b, 0, 0);
@@ -1001,6 +1007,8 @@ bool AppUi::initialize(std::uint32_t width, std::uint32_t height) {
   exit_after_copies_ = false;
   browse_spots_ = state_.settings.browse_spots;
   web_bind_lan_ = state_.settings.web_allow_lan;
+  preview_volume_ = std::clamp(state_.settings.preview_volume, 0.0f, 1.0f);
+  preview_vol_save_pending_ = false;
   if (svc_.player) {
     svc_.player->set_volume(preview_volume_);
     svc_.player->set_loop(state_.settings.preview_loop);
@@ -1829,14 +1837,16 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_style_pad_all(bot, 12, 0);
   lv_obj_set_scrollable(bot, false);
 
-  lv_obj_t* play_b = make_btn(bot, "Play", 88, 52, kColAccent, [](lv_event_t* e) {
+  lv_obj_t* play_b = make_btn(bot, "Play", 88, 52, kColPlay, [](lv_event_t* e) {
     static_cast<AppUi*>(lv_event_get_user_data(e))->trigger_preview_play_stop();
   }, this);
   lv_obj_align(play_b, LV_ALIGN_LEFT_MID, 0, 0);
+  play_btn_ = play_b;
   play_btn_label_ = lv_obj_get_child(play_b, 0);
 
-  lv_obj_t* loop_b = make_btn(bot, state_.settings.preview_loop ? "Loop: ON" : "Loop: OFF",
-                              92, 52, kColBtn, [](lv_event_t* e) {
+  lv_obj_t* loop_b = make_btn(bot, "Loop", 78, 52,
+                              state_.settings.preview_loop ? kColAccent : kColBtn,
+                              [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     bool on = !self->state_.settings.preview_loop;
     self->state_.settings.preview_loop = on;
@@ -1849,7 +1859,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   loop_btn_ = loop_b;
   loop_btn_label_ = lv_obj_get_child(loop_b, 0);
 
-  lv_obj_t* wb = make_btn(bot, "Warp: OFF", 120, 52, kColBtn, [](lv_event_t* e) {
+  lv_obj_t* wb = make_btn(bot, "Warp", 88, 52, kColBtn, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     // Decoupled from pitch_warp_enabled: Warp toggles time-stretch + unlocks knobs; Key to C owns pitch key-match.
     bool next = !self->state_.settings.warp.bpm_warp_enabled;
@@ -1859,7 +1869,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     self->on_live_warp_param_changed(false);
   }, this);
   lv_obj_set_style_pad_hor(wb, 6, 0);
-  lv_obj_align(wb, LV_ALIGN_LEFT_MID, 196, 0);
+  lv_obj_align(wb, LV_ALIGN_LEFT_MID, 182, 0);
   warp_btn_ = wb;
   warp_btn_label_ = lv_obj_get_child(wb, 0);
 
@@ -1887,7 +1897,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   };
 
   lv_obj_t* bpm_arc = make_knob(
-      328, 40, 220, static_cast<int>(state_.settings.warp.target_bpm + 0.5), "BPM",
+      284, 40, 220, static_cast<int>(state_.settings.warp.target_bpm + 0.5), "BPM",
       [](lv_event_t* e) {
         auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
         auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
@@ -1908,7 +1918,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   bpm_arc_ = bpm_arc;
 
   lv_obj_t* pitch_arc = make_knob(
-      402, -12, 12, pitch_override_semitones_, "Pitch",
+      360, -12, 12, pitch_override_semitones_, "Pitch",
       [](lv_event_t* e) {
         auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
         auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
@@ -1920,27 +1930,49 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   pitch_arc_ = pitch_arc;
 
   lv_obj_t* vol_arc = make_knob(
-      476, 0, 100, static_cast<int>(kDefaultPreviewVolume * 100.0f), "Vol",
+      436, 0, 100, static_cast<int>(preview_volume_ * 100.0f + 0.5f), "Vol",
       [](lv_event_t* e) {
         auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
         auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
         self->preview_volume_ = static_cast<float>(lv_arc_get_value(a)) / 100.0f;
+        self->state_.settings.preview_volume = self->preview_volume_;
+        self->preview_vol_save_pending_ = true;
+        self->preview_vol_save_due_ms_ = self->ui_clock_ms_ + 500u;
         if (self->svc_.player) self->svc_.player->set_volume(self->preview_volume_);
         self->update_transport_labels();
       },
       &vol_label_);
   vol_arc_ = vol_arc;
 
-  lv_obj_t* key_b = make_btn(bot, "Key to C: OFF", 128, 52, kColBtn, [](lv_event_t* e) {
+  lv_obj_t* key_b = make_btn(bot, "Key to C", 104, 52, kColBtn, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     if (!self->state_.settings.warp.bpm_warp_enabled) return;
     self->state_.settings.warp.pitch_warp_enabled =
         !self->state_.settings.warp.pitch_warp_enabled;
+    if (self->svc_.player && self->svc_.player->has_loaded_audio()) {
+      const auto& sinfo = self->svc_.player->sample_info();
+      const auto lp = compute_live_warp_params(
+          sinfo, self->state_.settings.warp.bpm_warp_enabled,
+          self->state_.settings.warp.pitch_warp_enabled,
+          self->state_.settings.warp.target_bpm,
+          self->state_.settings.warp.target_key.empty() ? std::string("C")
+                                                        : self->state_.settings.warp.target_key,
+          static_cast<double>(self->pitch_override_semitones_));
+      char logbuf[224];
+      std::snprintf(logbuf, sizeof(logbuf),
+                    "key_toggle=%s orig_key=%s src=%s conf=%.2f semi=%.2f",
+                    self->state_.settings.warp.pitch_warp_enabled ? "ON" : "OFF",
+                    sinfo.key.empty() ? "(none)" : sinfo.key.c_str(),
+                    to_string(sinfo.key_source).c_str(),
+                    static_cast<double>(sinfo.key_confidence),
+                    lp.semitone_shift);
+      Logger::instance().log(LogLevel::Info, "warp", logbuf);
+    }
     self->on_live_warp_param_changed(false);
     self->persist_settings();
   }, this);
   lv_obj_set_style_pad_hor(key_b, 6, 0);
-  lv_obj_align(key_b, LV_ALIGN_LEFT_MID, 548, 0);
+  lv_obj_align(key_b, LV_ALIGN_LEFT_MID, 514, 0);
   key_btn_ = key_b;
   key_btn_label_ = lv_obj_get_child(key_b, 0);
   if (key_btn_label_) {
@@ -2393,11 +2425,14 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     self->on_live_warp_param_changed(true);
   }, &qlink_pitch_arc_, &qlink_pitch_val_);
 
-  make_qlink_dial("VOL", 0, 100, static_cast<int>(kDefaultPreviewVolume * 100.0f),
+  make_qlink_dial("VOL", 0, 100, static_cast<int>(preview_volume_ * 100.0f + 0.5f),
                   [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
     self->preview_volume_ = static_cast<float>(lv_arc_get_value(a)) / 100.0f;
+    self->state_.settings.preview_volume = self->preview_volume_;
+    self->preview_vol_save_pending_ = true;
+    self->preview_vol_save_due_ms_ = self->ui_clock_ms_ + 500u;
     if (self->svc_.player) self->svc_.player->set_volume(self->preview_volume_);
     self->update_transport_labels();
   }, &qlink_vol_arc_, &qlink_vol_val_);
@@ -2712,9 +2747,7 @@ void AppUi::select_favorites_view() {
   save_current_browse_spot();
   persist_settings();
   nav_generation_.fetch_add(1);
-  stop_audio_playback();
-  preview_loading_ = false;
-  loaded_waveform_node_id_.clear();
+  stop_preview_for_navigation();
   viewing_favorites_ = true;
   viewing_tags_ = false;
   tags_active_tag_key_.clear();
@@ -3180,9 +3213,7 @@ void AppUi::select_tags_view() {
   save_current_browse_spot();
   persist_settings();
   nav_generation_.fetch_add(1);
-  stop_audio_playback();
-  preview_loading_ = false;
-  loaded_waveform_node_id_.clear();
+  stop_preview_for_navigation();
   viewing_favorites_ = false;
   viewing_tags_ = true;
   tags_active_tag_key_.clear();
@@ -3197,6 +3228,7 @@ void AppUi::select_tags_view() {
 }
 
 void AppUi::open_tag_folder(const std::string& tag_key, const std::string& tag_name) {
+  stop_preview_for_navigation();
   viewing_favorites_ = false;
   viewing_tags_ = true;
   tags_active_tag_key_ = tag_key;
@@ -4014,18 +4046,17 @@ void AppUi::update_transport_labels() {
   if (warp_on_i != last_ui_warp_on_ || low_conf_i != last_ui_low_conf_) {
     last_ui_warp_on_ = warp_on_i;
     last_ui_low_conf_ = low_conf_i;
-    if (warp_btn_label_) {
-      const char* txt = "Warp: OFF";
+    if (warp_btn_) {
       std::uint32_t bg = kColBtn;
+      std::uint32_t border = kColBorder;
       if (warp_on) {
-        txt = low_conf ? "Warp: ON (low)" : "Warp: ON";
         bg = low_conf ? kColWarn : kColAccent;
+        border = low_conf ? 0xFBBF24 : 0xFB486E;
       }
-      lv_label_set_text(static_cast<lv_obj_t*>(warp_btn_label_), txt);
-      if (warp_btn_) {
-        lv_obj_set_style_bg_color(static_cast<lv_obj_t*>(warp_btn_), lv_color_hex(bg), 0);
-        lv_obj_set_style_bg_grad_dir(static_cast<lv_obj_t*>(warp_btn_), LV_GRAD_DIR_NONE, 0);
-      }
+      lv_obj_t* b = static_cast<lv_obj_t*>(warp_btn_);
+      lv_obj_set_style_bg_color(b, lv_color_hex(bg), 0);
+      lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_NONE, 0);
+      lv_obj_set_style_border_color(b, lv_color_hex(border), 0);
     }
     if (bpm_arc_) {
       lv_obj_t* a = static_cast<lv_obj_t*>(bpm_arc_);
@@ -4077,10 +4108,6 @@ void AppUi::update_transport_labels() {
   const int loop_i = state_.settings.preview_loop ? 1 : 0;
   if (loop_i != last_ui_loop_) {
     last_ui_loop_ = loop_i;
-    if (loop_btn_label_) {
-      lv_label_set_text(static_cast<lv_obj_t*>(loop_btn_label_),
-                        state_.settings.preview_loop ? "Loop: ON" : "Loop: OFF");
-    }
     if (loop_btn_) {
       lv_obj_t* b = static_cast<lv_obj_t*>(loop_btn_);
       const bool loop_on = state_.settings.preview_loop;
@@ -4093,10 +4120,6 @@ void AppUi::update_transport_labels() {
   if (key_state_code != last_ui_key_warp_) {
     last_ui_key_warp_ = key_state_code;
     const bool key_on = warp_on && state_.settings.warp.pitch_warp_enabled;
-    if (key_btn_label_) {
-      lv_label_set_text(static_cast<lv_obj_t*>(key_btn_label_),
-                        key_on ? "Key to C: ON" : "Key to C: OFF");
-    }
     if (key_btn_) {
       lv_obj_t* b = static_cast<lv_obj_t*>(key_btn_);
       lv_obj_set_disabled(b, !warp_on);
@@ -4113,6 +4136,13 @@ void AppUi::update_transport_labels() {
     last_ui_playing_ = active_i;
     if (play_btn_label_) {
       lv_label_set_text(static_cast<lv_obj_t*>(play_btn_label_), active ? "Stop" : "Play");
+    }
+    if (play_btn_) {
+      lv_obj_t* b = static_cast<lv_obj_t*>(play_btn_);
+      lv_obj_set_style_bg_color(b, lv_color_hex(active ? kColAccentHi : kColPlayHi), 0);
+      lv_obj_set_style_bg_grad_color(b, lv_color_hex(active ? kColAccent : kColPlay), 0);
+      lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_VER, 0);
+      lv_obj_set_style_border_color(b, lv_color_hex(active ? 0xFB486E : kColPlayBorder), 0);
     }
   }
 #endif
@@ -5260,6 +5290,7 @@ void AppUi::connect_profile_by_id(const std::string& profile_id) {
   if (existing != mounted_sources_.end() && existing->second) {
     save_current_browse_spot();
     persist_settings();
+    stop_preview_for_navigation();
     viewing_favorites_ = false;
     viewing_tags_ = false;
     tags_active_tag_key_.clear();
@@ -5326,6 +5357,7 @@ void AppUi::connect_profile_by_id(const std::string& profile_id) {
       // Keep all previously connected mounts alive simultaneously.
       save_current_browse_spot();
       persist_settings();
+      stop_preview_for_navigation();
       viewing_favorites_ = false;
       viewing_tags_ = false;
       tags_active_tag_key_.clear();
@@ -5532,6 +5564,7 @@ void AppUi::select_mount_profile(const std::string& profile_id) {
 void AppUi::select_source(SourceKind kind) {
   save_current_browse_spot();
   persist_settings();
+  stop_preview_for_navigation();
   viewing_favorites_ = false;
   viewing_tags_ = false;
   tags_active_tag_key_.clear();
@@ -5577,6 +5610,7 @@ void AppUi::open_local_drive(const std::string& mount_path, const std::string& l
     save_current_browse_spot();
     persist_settings();
   }
+  stop_preview_for_navigation();
   viewing_favorites_ = false;
   viewing_tags_ = false;
   tags_active_tag_key_.clear();
@@ -5709,8 +5743,44 @@ void AppUi::refresh_listing() {
   });
 }
 
+void AppUi::stop_preview_for_navigation() {
+  autoplay_pending_ = false;
+  stop_audio_playback();
+  preview_loading_ = false;
+  loaded_waveform_node_id_.clear();
+  last_playhead_px_ = -1;
+  if (svc_.player) svc_.player->clear_loaded_node();
+  update_transport_labels();
+}
+
+bool AppUi::is_playback_or_loading() const {
+  return preview_loading_ || playback_starting_ ||
+         (svc_.player && svc_.player->is_playing());
+}
+
+std::string AppUi::transport_button_text(const char* which) const {
+  if (!which) return {};
+#if CRATEBRIDGE_HAVE_LVGL
+  void* lbl = nullptr;
+  if (std::strcmp(which, "play") == 0) lbl = play_btn_label_;
+  else if (std::strcmp(which, "loop") == 0) lbl = loop_btn_label_;
+  else if (std::strcmp(which, "warp") == 0) lbl = warp_btn_label_;
+  else if (std::strcmp(which, "key") == 0) lbl = key_btn_label_;
+  if (lbl) {
+    const char* s = lv_label_get_text(static_cast<lv_obj_t*>(lbl));
+    return s ? std::string(s) : std::string{};
+  }
+#endif
+  if (std::strcmp(which, "loop") == 0) return "Loop";
+  if (std::strcmp(which, "warp") == 0) return "Warp";
+  if (std::strcmp(which, "key") == 0) return "Key to C";
+  if (std::strcmp(which, "play") == 0) return is_playback_or_loading() ? "Stop" : "Play";
+  return {};
+}
+
 void AppUi::navigate_to_dir(const std::string& dir_id) {
   if (!current_browse_source()) return;
+  stop_preview_for_navigation();
   current_dir_id_ = clean_subpath(dir_id);
   update_top_bar();
   rebuild_breadcrumb_bar();
@@ -6286,6 +6356,11 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
     status_clear_due_ms_ = 0;
     set_status_text("");
   }
+  if (preview_vol_save_pending_ && ui_clock_ms_ >= preview_vol_save_due_ms_) {
+    preview_vol_save_pending_ = false;
+    state_.settings.preview_volume = preview_volume_;
+    persist_settings();
+  }
 
   // Keep Play/Stop button synced to audio_thread_ playing_ edge transition.
   const bool now_playing = svc_.player && svc_.player->is_playing();
@@ -6330,6 +6405,8 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
 void AppUi::shutdown() {
   if (initialized_) {
     save_current_browse_spot();
+    state_.settings.preview_volume = preview_volume_;
+    preview_vol_save_pending_ = false;
     persist_settings();
   }
   copy_cancel_requested_.store(true);
@@ -6387,6 +6464,7 @@ void AppUi::shutdown() {
   diag_text_label_ = nullptr;
   diag_midi_label_ = nullptr;
   diag_conn_history_label_ = nullptr;
+  play_btn_ = nullptr;
   play_btn_label_ = nullptr;
   loop_btn_ = nullptr;
   loop_btn_label_ = nullptr;
@@ -6573,6 +6651,9 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
     case ControlAction::AdjustPreviewVol:
       preview_volume_ = std::clamp(preview_volume_ + static_cast<float>(ev.value) * (1.0f / 127.0f),
                                    0.0f, 1.0f);
+      state_.settings.preview_volume = preview_volume_;
+      preview_vol_save_pending_ = true;
+      preview_vol_save_due_ms_ = ui_clock_ms_ + 500u;
       if (svc_.player) svc_.player->set_volume(preview_volume_);
       if (!qlink_overlay_visible_) set_qlink_overlay_visible(true);
       if (qlink_touched_mask_ == 0) qlink_hide_due_ms_ = ui_clock_ms_ + 2000u;

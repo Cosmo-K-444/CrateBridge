@@ -106,7 +106,9 @@ class WebCompanionServer {
   WebApiResponse handle_upload_drive_file(const std::string& drive_id,
                                           const std::string& rel_dir,
                                           const std::string& filename,
-                                          const std::string& data);
+                                          const std::string& data,
+                                          bool overwrite = false);
+  WebApiResponse handle_move_drive_items(const std::string& body);
 
  private:
   struct DriveEntry {

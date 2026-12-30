@@ -139,6 +139,29 @@ Result<std::string> validate_upload_filename(const std::string& raw) {
   return base;
 }
 
+bool is_protected_drive_path(const std::string& norm_rel) {
+  if (norm_rel.empty()) return false;
+  std::size_t pos = 0;
+  std::size_t seg_idx = 0;
+  while (pos <= norm_rel.size()) {
+    auto slash = norm_rel.find('/', pos);
+    std::string seg = (slash == std::string::npos)
+                          ? norm_rel.substr(pos)
+                          : norm_rel.substr(pos, slash - pos);
+    std::string low = to_lower_copy(seg);
+    if (low == "trash" || low == ".trash") return true;
+    if (seg_idx == 0 &&
+        (low == "system" || low == "system volume information" ||
+         low == "lost+found" || low == "$recycle.bin")) {
+      return true;
+    }
+    if (slash == std::string::npos) break;
+    pos = slash + 1;
+    ++seg_idx;
+  }
+  return false;
+}
+
 std::string sanitize_download_header_name(const std::string& name) {
   std::string out;
   out.reserve(name.size());
@@ -443,6 +466,7 @@ std::string WebCompanionServer::render_html_page(const AppState& state) {
   .app-shell{display:grid;grid-template-columns:224px 1fr;min-height:calc(100vh - 64px)}
   .sidebar{background:linear-gradient(180deg,var(--side),var(--panel));border-right:1px solid var(--border);padding:12px;display:flex;flex-direction:column;gap:8px}
   .side-div{height:1px;background:var(--border);margin:4px 0}
+  #driveNavList{display:flex;flex-direction:column;gap:8px}
   .side-btn{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;background:linear-gradient(180deg,var(--btn-hi),var(--card));color:var(--text);border:1px solid var(--border);border-radius:5px;padding:11px 12px;font-size:0.94rem;font-weight:600;cursor:pointer;text-align:left}
   .side-btn.active{background:linear-gradient(90deg,var(--sel-bg),#17080e);border:2px solid var(--accent);color:var(--accent)}
   .side-drv-lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -455,6 +479,7 @@ std::string WebCompanionServer::render_html_page(const AppState& state) {
     .app-shell{grid-template-columns:1fr;min-height:auto}
     .sidebar{border-right:none;border-bottom:1px solid var(--border);flex-direction:row;flex-wrap:wrap;gap:6px;padding:10px 12px}
     .side-div{display:none}
+    #driveNavList{display:contents}
     .side-btn{width:auto;flex:1 1 auto;padding:8px 12px;font-size:0.86rem}
     .grid,.two,.three{grid-template-columns:1fr}
   }
@@ -489,13 +514,36 @@ std::string WebCompanionServer::render_html_page(const AppState& state) {
   .tag-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:var(--card);border:1px solid var(--border);border-radius:5px;padding:8px 12px;margin-bottom:6px}
   .tag-name{font-weight:600;color:var(--text)}
   .browse-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px}
-  .crumb{font-family:ui-monospace,Consolas,monospace;font-size:0.88rem;color:var(--text);background:var(--card);border:1px solid var(--border);border-radius:3px;padding:7px 10px;flex:1;min-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .entry-row{display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--card);border:1px solid var(--border);border-radius:5px;padding:9px 12px;margin-bottom:6px}
-  .entry-main{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
-  .entry-tag{font-size:0.72rem;font-weight:700;padding:2px 6px;border-radius:3px;background:var(--panel);border:1px solid var(--border);color:var(--muted)}
+  .crumbs{display:flex;align-items:center;flex-wrap:wrap;gap:4px;background:var(--card);border:1px solid var(--border);border-radius:3px;padding:5px 8px;flex:1;min-width:180px}
+  .crumb-btn{background:transparent;border:1px solid transparent;border-radius:3px;padding:4px 8px;font-size:0.86rem;font-family:ui-monospace,Consolas,monospace;color:var(--text)}
+  .crumb-btn:hover{border-color:var(--border);background:var(--btn-hi)}
+  .crumb-btn.drop-hover{border-color:var(--accent);background:var(--sel-bg);color:var(--accent)}
+  .crumb-sep{color:var(--muted);font-size:0.82rem;user-select:none}
+  .dropzone{border:1px dashed var(--border);border-radius:5px;background:var(--card);color:var(--muted);padding:12px 14px;text-align:center;font-weight:600;font-size:0.88rem;margin-bottom:10px;transition:border-color 0.12s,background 0.12s}
+  .dropzone.active{border-color:var(--accent);background:var(--sel-bg);color:var(--text)}
+  .up-queue{display:flex;flex-direction:column;gap:6px;margin-bottom:10px}
+  .up-row{background:var(--card);border:1px solid var(--border);border-radius:4px;padding:7px 10px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .up-name{font-size:0.86rem;font-weight:600;flex:1;min-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .up-bar{width:140px;height:6px;background:var(--border);border-radius:3px;overflow:hidden}
+  .up-fill{height:100%;background:var(--accent);width:0%}
+  .up-st{font-size:0.8rem;color:var(--muted);min-width:72px;text-align:right}
+  .tbl-wrap{overflow-x:auto;border:1px solid var(--border);border-radius:5px;background:var(--card)}
+  table.browse-tbl{width:100%;border-collapse:collapse;font-size:0.88rem}
+  table.browse-tbl th{background:var(--bar);color:var(--muted);font-size:0.76rem;text-transform:uppercase;letter-spacing:0.04em;text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);white-space:nowrap}
+  table.browse-tbl td{padding:8px 10px;border-bottom:1px solid #1f2228;vertical-align:middle}
+  table.browse-tbl tbody tr{cursor:pointer}
+  table.browse-tbl tbody tr:hover{background:var(--card-hi)}
+  table.browse-tbl tbody tr.selected{background:var(--sel-bg)}
+  table.browse-tbl tbody tr.selected td:first-child{box-shadow:inset 3px 0 0 var(--accent)}
+  table.browse-tbl tbody tr.drop-hover{background:var(--sel-bg);outline:2px solid var(--accent)}
+  table.browse-tbl tr:last-child td{border-bottom:none}
+  .entry-tag{display:inline-block;font-size:0.72rem;font-weight:700;padding:2px 6px;border-radius:3px;background:var(--panel);border:1px solid var(--border);color:var(--muted)}
   .entry-tag.dir{color:var(--accent);border-color:var(--accent)}
-  .entry-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
-  .entry-size{color:var(--muted);font-size:0.82rem;white-space:nowrap}
+  .entry-name{font-weight:500;word-break:break-word}
+  .entry-mono{color:var(--muted);font-size:0.82rem;white-space:nowrap}
+  .modal-back{position:fixed;inset:0;background:rgba(0,0,0,0.72);display:none;align-items:center;justify-content:center;padding:16px;z-index:40}
+  .modal-back.open{display:flex}
+  .modal-card{width:100%;max-width:440px;margin-bottom:0}
 </style>
 </head>
 <body>
@@ -512,11 +560,11 @@ std::string WebCompanionServer::render_html_page(const AppState& state) {
 
 <div class="app-shell">
   <aside class="sidebar" id="sidebarNav">
+    <div id="driveNavList"></div>
+    <div class="side-div"></div>
     <button type="button" class="side-btn active" data-tab="mounts">Mounts</button>
     <button type="button" class="side-btn" data-tab="tags">Tags</button>
     <button type="button" class="side-btn" data-tab="system">System</button>
-    <div class="side-div"></div>
-    <div id="driveNavList"></div>
   </aside>
 
   <main class="main-pane">
@@ -654,20 +702,53 @@ std::string WebCompanionServer::render_html_page(const AppState& state) {
           <div class="row" style="margin-top:0">
             <button type="button" id="browseUpBtn">Up</button>
             <button type="button" id="browseRefreshBtn">Refresh</button>
+            <button type="button" id="browseDownloadSelBtn" disabled>Download</button>
+            <button type="button" id="browseMoveSelBtn" disabled>Move to...</button>
+            <input id="browseUploadFiles" type="file" multiple style="display:none">
+            <button type="button" id="browseUploadBtn" class="primary">Upload...</button>
           </div>
         </div>
         <div class="browse-bar">
-          <div id="browseCrumb" class="crumb">/</div>
+          <div id="browseBreadcrumbs" class="crumbs"></div>
         </div>
-        <div id="browseUploadBar" class="row" style="margin-top:0;margin-bottom:10px">
-          <input id="browseUploadFile" type="file" style="flex:1;min-width:180px">
-          <button type="button" id="browseUploadBtn" class="primary">Upload</button>
-        </div>
+        <div id="browseDropzone" class="dropzone">Drop files here</div>
+        <div id="browseUploadQueue" class="up-queue" style="display:none"></div>
         <div id="browseMsg" class="msg"></div>
-        <div id="browseList"></div>
+        <div class="tbl-wrap">
+          <table class="browse-tbl">
+            <thead>
+              <tr>
+                <th style="width:34px"><input id="browseSelAll" type="checkbox"></th>
+                <th>Name</th>
+                <th style="width:74px">Kind</th>
+                <th style="width:92px">Size</th>
+                <th style="width:136px">Modified</th>
+                <th style="width:110px">Action</th>
+              </tr>
+            </thead>
+            <tbody id="browseList"></tbody>
+          </table>
+        </div>
       </div>
     </section>
   </main>
+</div>
+
+<div id="moveModal" class="modal-back">
+  <div class="card modal-card">
+    <h2>Move Items</h2>
+    <div id="moveModalSummary" class="item-meta" style="color:var(--text);font-size:0.92rem"></div>
+    <div id="moveDestWrap" style="margin-top:8px">
+      <label for="moveDestSelect">Destination</label>
+      <select id="moveDestSelect"></select>
+    </div>
+    <label class="chk"><input id="moveOverwrite" type="checkbox"> Overwrite existing</label>
+    <div id="moveModalMsg" class="msg err"></div>
+    <div class="row" style="justify-content:flex-end">
+      <button type="button" id="moveCancelBtn">Cancel</button>
+      <button type="button" id="moveConfirmBtn" class="primary">Move</button>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -675,6 +756,13 @@ let currentProfiles = [];
 let currentTags = [];
 let currentDrives = [];
 let browseEntries = [];
+let selectedBrowseIds = new Set();
+let uploadJobs = [];
+let nextUploadJobId = 1;
+let dragMovePaths = [];
+let pendingMoveSources = [];
+let pendingMoveDest = '';
+let pendingMoveChooseDest = false;
 let activeTab = 'mounts';
 let activeDriveId = '';
 let activeDrivePath = '';
@@ -838,19 +926,102 @@ function renderTags(){
       + '</div></div>';
   }).join('');
 }
+function fmtTime(sec){
+  const n = Number(sec || 0);
+  if(!(n > 0)) return '-';
+  const d = new Date(n * 1000);
+  if(isNaN(d.getTime())) return '-';
+  const p = function(v){ return v < 10 ? ('0' + v) : String(v); };
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate())
+    + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+function kindLabel(e){
+  if(e.is_dir) return 'DIR';
+  const name = String(e.name || '');
+  const dot = name.lastIndexOf('.');
+  if(dot > 0 && dot + 1 < name.length){
+    return name.slice(dot + 1).toUpperCase().slice(0, 6);
+  }
+  return 'FILE';
+}
+function isValidMoveTarget(sources, destDir){
+  return sources.every(function(src){
+    const slash = src.lastIndexOf('/');
+    const parent = (slash >= 0) ? src.slice(0, slash) : '';
+    if(parent === destDir) return false;
+    if(destDir === src || destDir.startsWith(src + '/')) return false;
+    return true;
+  });
+}
 function renderDriveSidebar(){
   const box = document.getElementById('driveNavList');
   if(!box) return;
   box.innerHTML = currentDrives.map(function(d){
     const ro = d.read_only ? '<span class="badge badge-muted">RO</span>' : '';
-    return '<button type="button" class="side-btn" style="margin-bottom:6px" data-drive="' + esc(d.id) + '">'
+    return '<button type="button" class="side-btn" data-drive="' + esc(d.id) + '">'
       + '<span class="side-drv-lbl">' + esc(d.label) + '</span>' + ro + '</button>';
   }).join('');
   updateSidebarActive();
 }
+function renderBreadcrumbs(driveLabel){
+  const bar = document.getElementById('browseBreadcrumbs');
+  if(!bar) return;
+  const parts = activeDrivePath ? activeDrivePath.split('/').filter(Boolean) : [];
+  let html = '<button type="button" class="crumb-btn" data-crumb="">' + esc(driveLabel || 'Root') + '</button>';
+  let acc = '';
+  parts.forEach(function(seg){
+    acc = acc ? (acc + '/' + seg) : seg;
+    html += '<span class="crumb-sep">/</span>'
+      + '<button type="button" class="crumb-btn" data-crumb="' + esc(acc) + '">' + esc(seg) + '</button>';
+  });
+  bar.innerHTML = html;
+}
+function renderUploadQueue(){
+  const box = document.getElementById('browseUploadQueue');
+  if(!box) return;
+  if(uploadJobs.length === 0){
+    box.style.display = 'none';
+    box.innerHTML = '';
+    return;
+  }
+  box.style.display = 'flex';
+  box.innerHTML = uploadJobs.map(function(u){
+    const pct = Math.max(0, Math.min(100, Math.round(u.pct || 0)));
+    let stTxt = u.state === 'uploading' ? (pct + '%') : u.state;
+    if(u.state === 'error' && u.error) stTxt = u.error;
+    let act = '';
+    if(u.state === 'queued' || u.state === 'uploading'){
+      act = '<button type="button" data-uact="cancel" data-uid="' + u.id + '">Cancel</button>';
+    } else if(u.state === 'conflict'){
+      act = '<button type="button" class="primary" data-uact="overwrite" data-uid="' + u.id + '">Overwrite</button>'
+        + '<button type="button" data-uact="dismiss" data-uid="' + u.id + '">Dismiss</button>';
+    } else {
+      act = '<button type="button" data-uact="dismiss" data-uid="' + u.id + '">Dismiss</button>';
+    }
+    return '<div class="up-row">'
+      + '<span class="up-name">' + esc(u.name) + '</span>'
+      + '<div class="up-bar"><div class="up-fill" style="width:' + pct + '%"></div></div>'
+      + '<span class="up-st">' + esc(stTxt) + '</span>'
+      + '<div class="row" style="margin-top:0">' + act + '</div>'
+      + '</div>';
+  }).join('');
+}
+function updateBrowseToolbar(){
+  const drv = currentDrives.find(function(x){ return x.id === activeDriveId; });
+  const readOnly = (!drv || !!drv.read_only);
+  const selEntries = browseEntries.filter(function(e){ return selectedBrowseIds.has(e.id); });
+  const hasFileSel = selEntries.some(function(e){ return !e.is_dir; });
+  document.getElementById('browseDownloadSelBtn').disabled = !hasFileSel;
+  document.getElementById('browseMoveSelBtn').disabled = readOnly || selEntries.length === 0;
+  const selAll = document.getElementById('browseSelAll');
+  if(selAll){
+    selAll.checked = (browseEntries.length > 0 && selEntries.length === browseEntries.length);
+  }
+}
 function renderBrowse(){
   const drv = currentDrives.find(function(x){ return x.id === activeDriveId; });
-  document.getElementById('browseDriveTitle').textContent = drv ? drv.label : 'Drive';
+  const drvLabel = drv ? drv.label : 'Drive';
+  document.getElementById('browseDriveTitle').textContent = drvLabel;
   const roBadge = document.getElementById('browseRoBadge');
   roBadge.textContent = (drv && drv.read_only) ? 'Read-Only' : 'Writable';
   const spBadge = document.getElementById('browseSpaceBadge');
@@ -860,45 +1031,186 @@ function renderBrowse(){
   } else {
     spBadge.style.display = 'none';
   }
-  const upBar = document.getElementById('browseUploadBar');
   const readOnly = (!drv || !!drv.read_only);
-  upBar.style.display = readOnly ? 'none' : 'flex';
+  document.getElementById('browseDropzone').style.display = readOnly ? 'none' : 'block';
   document.getElementById('browseUploadBtn').disabled = readOnly;
-  document.getElementById('browseCrumb').textContent = activeDrivePath ? ('/' + activeDrivePath) : '/';
   document.getElementById('browseUpBtn').disabled = !activeDrivePath;
+  renderBreadcrumbs(drvLabel);
+  renderUploadQueue();
 
   const listBox = document.getElementById('browseList');
   if(browseEntries.length === 0){
-    listBox.innerHTML = '<div class="item-meta">Empty folder.</div>';
+    listBox.innerHTML = '<tr><td colspan="6" class="item-meta">Empty folder.</td></tr>';
+    updateBrowseToolbar();
     return;
   }
   listBox.innerHTML = browseEntries.map(function(e, idx){
     const tagCls = e.is_dir ? 'entry-tag dir' : 'entry-tag';
-    const tagTxt = e.is_dir ? 'DIR' : 'FILE';
+    const isSel = selectedBrowseIds.has(e.id);
     const actBtn = e.is_dir
       ? '<button type="button" data-baction="open" data-idx="' + idx + '">Open</button>'
       : '<button type="button" data-baction="download" data-idx="' + idx + '">Download</button>';
-    const sz = e.is_dir ? '' : ('<span class="entry-size">' + fmtBytes(e.size) + '</span>');
-    return '<div class="entry-row">'
-      + '<div class="entry-main"><span class="' + tagCls + '">' + tagTxt + '</span>'
-      + '<span class="entry-name">' + esc(e.name) + '</span></div>'
-      + sz + actBtn + '</div>';
+    const sz = e.is_dir ? '-' : fmtBytes(e.size);
+    return '<tr class="' + (isSel ? 'selected' : '') + '" draggable="' + (readOnly ? 'false' : 'true')
+      + '" data-idx="' + idx + '" data-entry-id="' + esc(e.id) + '" data-is-dir="' + (e.is_dir ? '1' : '0') + '">'
+      + '<td><input type="checkbox" class="browse-chk" data-idx="' + idx + '"' + (isSel ? ' checked' : '') + '></td>'
+      + '<td class="entry-name">' + esc(e.name) + '</td>'
+      + '<td><span class="' + tagCls + '">' + esc(kindLabel(e)) + '</span></td>'
+      + '<td class="entry-mono">' + esc(sz) + '</td>'
+      + '<td class="entry-mono">' + esc(fmtTime(e.modified_unix)) + '</td>'
+      + '<td>' + actBtn + '</td>'
+      + '</tr>';
   }).join('');
+  updateBrowseToolbar();
+}
+function pumpUploadQueue(){
+  const activeCount = uploadJobs.filter(function(j){ return j.state === 'uploading'; }).length;
+  if(activeCount >= 2) return;
+  const next = uploadJobs.find(function(j){ return j.state === 'queued'; });
+  if(!next) return;
+  next.state = 'uploading';
+  next.pct = 0;
+  renderUploadQueue();
+  const form = new FormData();
+  form.append('file', next.file, next.name);
+  const xhr = new XMLHttpRequest();
+  next.xhr = xhr;
+  const url = '/api/drives/upload?drive=' + encodeURIComponent(next.driveId)
+    + '&path=' + encodeURIComponent(next.targetDir)
+    + (next.overwrite ? '&overwrite=1' : '');
+  xhr.open('POST', url, true);
+  xhr.upload.onprogress = function(ev){
+    if(ev.lengthComputable && ev.total > 0){
+      next.pct = Math.round((ev.loaded / ev.total) * 100);
+      renderUploadQueue();
+    }
+  };
+  xhr.onload = function(){
+    next.xhr = null;
+    if(xhr.status >= 200 && xhr.status < 300){
+      next.state = 'done';
+      next.pct = 100;
+      if(activeTab === 'browse' && activeDriveId === next.driveId && activeDrivePath === next.targetDir){
+        openDriveFolder(activeDriveId, activeDrivePath);
+      }
+    } else if(xhr.status === 409){
+      next.state = 'conflict';
+      next.error = 'exists';
+    } else {
+      let msg = 'failed';
+      try { msg = JSON.parse(xhr.responseText).error || msg; } catch(e){}
+      next.state = 'error';
+      next.error = msg;
+    }
+    renderUploadQueue();
+    pumpUploadQueue();
+  };
+  xhr.onerror = function(){
+    next.xhr = null;
+    next.state = 'error';
+    next.error = 'network error';
+    renderUploadQueue();
+    pumpUploadQueue();
+  };
+  xhr.onabort = function(){
+    next.xhr = null;
+    next.state = 'cancelled';
+    renderUploadQueue();
+    pumpUploadQueue();
+  };
+  xhr.send(form);
+}
+function queueUploads(files, targetDir){
+  const drv = currentDrives.find(function(x){ return x.id === activeDriveId; });
+  if(!drv || drv.read_only || !files || files.length === 0) return;
+  Array.from(files).forEach(function(f){
+    uploadJobs.push({
+      id: nextUploadJobId++,
+      driveId: activeDriveId,
+      targetDir: targetDir || '',
+      file: f,
+      name: f.name,
+      pct: 0,
+      state: 'queued',
+      overwrite: false,
+      error: '',
+      xhr: null
+    });
+  });
+  renderUploadQueue();
+  pumpUploadQueue();
+}
+function openMoveModal(sources, destDir, chooseDest){
+  if(!sources || sources.length === 0) return;
+  pendingMoveSources = sources.slice();
+  pendingMoveDest = destDir || '';
+  pendingMoveChooseDest = !!chooseDest;
+  document.getElementById('moveOverwrite').checked = false;
+  setMsg('moveModalMsg', '', 'err');
+  const wrap = document.getElementById('moveDestWrap');
+  const sel = document.getElementById('moveDestSelect');
+  if(pendingMoveChooseDest){
+    wrap.style.display = 'block';
+    const opts = [];
+    if(activeDrivePath){
+      opts.push({val:'', lbl:'/'});
+      const slash = activeDrivePath.lastIndexOf('/');
+      if(slash >= 0){
+        const parent = activeDrivePath.slice(0, slash);
+        opts.push({val:parent, lbl:'/' + parent});
+      }
+    }
+    browseEntries.forEach(function(e){
+      if(e.is_dir && isValidMoveTarget(pendingMoveSources, e.id)){
+        opts.push({val:e.id, lbl:'/' + e.id});
+      }
+    });
+    if(opts.length === 0){
+      setMsg('browseMsg', 'No valid destination folder.', 'err');
+      return;
+    }
+    sel.innerHTML = opts.map(function(o){
+      return '<option value="' + esc(o.val) + '">' + esc(o.lbl) + '</option>';
+    }).join('');
+    pendingMoveDest = opts[0].val;
+    document.getElementById('moveModalSummary').textContent =
+      'Move ' + pendingMoveSources.length + ' item(s)';
+  } else {
+    if(!isValidMoveTarget(pendingMoveSources, pendingMoveDest)){
+      setMsg('browseMsg', 'Invalid move destination.', 'err');
+      return;
+    }
+    wrap.style.display = 'none';
+    const destLbl = pendingMoveDest ? ('/' + pendingMoveDest) : '/';
+    document.getElementById('moveModalSummary').textContent =
+      'Move ' + pendingMoveSources.length + ' item(s) to ' + destLbl;
+  }
+  document.getElementById('moveModal').className = 'modal-back open';
+}
+function closeMoveModal(){
+  pendingMoveSources = [];
+  document.getElementById('moveModal').className = 'modal-back';
 }
 async function openDriveFolder(driveId, relPath){
+  const sameDrive = (driveId === activeDriveId);
   activeDriveId = driveId;
   activeDrivePath = relPath || '';
+  if(!sameDrive || activeTab !== 'browse'){
+    selectedBrowseIds.clear();
+  }
   switchTab('browse');
   setMsg('browseMsg', '', '');
   const r = await api('/api/drives/list?drive=' + encodeURIComponent(driveId) + '&path=' + encodeURIComponent(activeDrivePath));
   if(!r.ok){
     browseEntries = [];
+    selectedBrowseIds.clear();
     renderBrowse();
     setMsg('browseMsg', r.data.error || 'Browse failed', 'err');
     return;
   }
   activeDrivePath = r.data.rel_path || '';
   browseEntries = r.data.entries || [];
+  selectedBrowseIds.clear();
   renderBrowse();
 }
 async function refreshStatus(){
@@ -1003,41 +1315,222 @@ document.getElementById('browseUpBtn').addEventListener('click', function(){
 document.getElementById('browseRefreshBtn').addEventListener('click', function(){
   if(activeDriveId) openDriveFolder(activeDriveId, activeDrivePath);
 });
-document.getElementById('browseList').addEventListener('click', function(ev){
-  const btn = ev.target.closest('button[data-baction]');
-  if(!btn) return;
-  const idx = Number(btn.getAttribute('data-idx'));
-  const entry = browseEntries[idx];
-  if(!entry) return;
-  const act = btn.getAttribute('data-baction');
-  if(act === 'open' && entry.is_dir){
-    openDriveFolder(activeDriveId, entry.id);
-    return;
-  }
-  if(act === 'download' && !entry.is_dir){
-    window.location.href = '/api/drives/download?drive=' + encodeURIComponent(activeDriveId)
-      + '&path=' + encodeURIComponent(entry.id);
+document.getElementById('browseDownloadSelBtn').addEventListener('click', function(){
+  const files = browseEntries.filter(function(e){ return !e.is_dir && selectedBrowseIds.has(e.id); });
+  if(files.length === 0) return;
+  window.location.href = '/api/drives/download?drive=' + encodeURIComponent(activeDriveId)
+    + '&path=' + encodeURIComponent(files[0].id);
+});
+document.getElementById('browseMoveSelBtn').addEventListener('click', function(){
+  const sources = browseEntries.filter(function(e){ return selectedBrowseIds.has(e.id); }).map(function(e){ return e.id; });
+  if(sources.length === 0) return;
+  openMoveModal(sources, activeDrivePath, true);
+});
+document.getElementById('browseUploadBtn').addEventListener('click', function(){
+  const inp = document.getElementById('browseUploadFiles');
+  if(inp) inp.click();
+});
+document.getElementById('browseUploadFiles').addEventListener('change', function(ev){
+  if(ev.target && ev.target.files && ev.target.files.length > 0){
+    queueUploads(ev.target.files, activeDrivePath);
+    ev.target.value = '';
   }
 });
-document.getElementById('browseUploadBtn').addEventListener('click', async function(){
-  const inp = document.getElementById('browseUploadFile');
-  if(!inp || !inp.files || inp.files.length === 0){
-    setMsg('browseMsg', 'Choose a file to upload.', 'err');
+document.getElementById('browseSelAll').addEventListener('change', function(ev){
+  selectedBrowseIds.clear();
+  if(ev.target.checked){
+    browseEntries.forEach(function(e){ selectedBrowseIds.add(e.id); });
+  }
+  renderBrowse();
+});
+(function(){
+  const dz = document.getElementById('browseDropzone');
+  dz.addEventListener('dragover', function(ev){
+    if(ev.dataTransfer && ev.dataTransfer.types && Array.from(ev.dataTransfer.types).includes('Files')){
+      ev.preventDefault();
+      dz.classList.add('active');
+    }
+  });
+  dz.addEventListener('dragleave', function(){ dz.classList.remove('active'); });
+  dz.addEventListener('drop', function(ev){
+    dz.classList.remove('active');
+    if(ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length > 0){
+      ev.preventDefault();
+      queueUploads(ev.dataTransfer.files, activeDrivePath);
+    }
+  });
+  const crumbs = document.getElementById('browseBreadcrumbs');
+  crumbs.addEventListener('click', function(ev){
+    const btn = ev.target.closest('button[data-crumb]');
+    if(!btn) return;
+    openDriveFolder(activeDriveId, btn.getAttribute('data-crumb') || '');
+  });
+  crumbs.addEventListener('dragover', function(ev){
+    const btn = ev.target.closest('button[data-crumb]');
+    if(!btn || dragMovePaths.length === 0) return;
+    const dest = btn.getAttribute('data-crumb') || '';
+    if(!isValidMoveTarget(dragMovePaths, dest)) return;
+    ev.preventDefault();
+    btn.classList.add('drop-hover');
+  });
+  crumbs.addEventListener('dragleave', function(ev){
+    const btn = ev.target.closest('button[data-crumb]');
+    if(btn) btn.classList.remove('drop-hover');
+  });
+  crumbs.addEventListener('drop', function(ev){
+    const btn = ev.target.closest('button[data-crumb]');
+    if(!btn || dragMovePaths.length === 0) return;
+    btn.classList.remove('drop-hover');
+    const dest = btn.getAttribute('data-crumb') || '';
+    if(!isValidMoveTarget(dragMovePaths, dest)) return;
+    ev.preventDefault();
+    const mv = dragMovePaths.slice();
+    dragMovePaths = [];
+    openMoveModal(mv, dest, false);
+  });
+})();
+document.getElementById('browseUploadQueue').addEventListener('click', function(ev){
+  const btn = ev.target.closest('button[data-uact]');
+  if(!btn) return;
+  const uid = Number(btn.getAttribute('data-uid'));
+  const job = uploadJobs.find(function(j){ return j.id === uid; });
+  if(!job) return;
+  const act = btn.getAttribute('data-uact');
+  if(act === 'cancel'){
+    if(job.xhr) job.xhr.abort();
+    else { job.state = 'cancelled'; renderUploadQueue(); }
     return;
   }
-  const f = inp.files[0];
-  setMsg('browseMsg', 'Uploading...', '');
-  const form = new FormData();
-  form.append('file', f, f.name);
-  const res = await fetch('/api/drives/upload?drive=' + encodeURIComponent(activeDriveId)
-    + '&path=' + encodeURIComponent(activeDrivePath), {method:'POST', body:form});
-  const data = await res.json().catch(function(){ return {ok:false, error:'upload failed'}; });
-  if(!res.ok){
-    setMsg('browseMsg', data.error || 'Upload failed', 'err');
+  if(act === 'overwrite'){
+    job.overwrite = true;
+    job.state = 'queued';
+    job.error = '';
+    renderUploadQueue();
+    pumpUploadQueue();
     return;
   }
-  inp.value = '';
-  setMsg('browseMsg', 'Uploaded: ' + (data.name || f.name), '');
+  if(act === 'dismiss'){
+    uploadJobs = uploadJobs.filter(function(j){ return j.id !== uid; });
+    renderUploadQueue();
+  }
+});
+(function(){
+  const tbody = document.getElementById('browseList');
+  tbody.addEventListener('click', function(ev){
+    const btn = ev.target.closest('button[data-baction]');
+    if(btn){
+      const idx = Number(btn.getAttribute('data-idx'));
+      const entry = browseEntries[idx];
+      if(!entry) return;
+      const act = btn.getAttribute('data-baction');
+      if(act === 'open' && entry.is_dir){
+        openDriveFolder(activeDriveId, entry.id);
+      } else if(act === 'download' && !entry.is_dir){
+        window.location.href = '/api/drives/download?drive=' + encodeURIComponent(activeDriveId)
+          + '&path=' + encodeURIComponent(entry.id);
+      }
+      return;
+    }
+    const chk = ev.target.closest('input.browse-chk');
+    const tr = ev.target.closest('tr[data-entry-id]');
+    if(!tr) return;
+    const eid = tr.getAttribute('data-entry-id');
+    if(chk){
+      if(chk.checked) selectedBrowseIds.add(eid);
+      else selectedBrowseIds.delete(eid);
+      renderBrowse();
+      return;
+    }
+    if(ev.ctrlKey || ev.metaKey){
+      if(selectedBrowseIds.has(eid)) selectedBrowseIds.delete(eid);
+      else selectedBrowseIds.add(eid);
+    } else {
+      selectedBrowseIds.clear();
+      selectedBrowseIds.add(eid);
+    }
+    renderBrowse();
+  });
+  tbody.addEventListener('dblclick', function(ev){
+    const tr = ev.target.closest('tr[data-entry-id]');
+    if(!tr) return;
+    if(tr.getAttribute('data-is-dir') === '1'){
+      openDriveFolder(activeDriveId, tr.getAttribute('data-entry-id'));
+    }
+  });
+  tbody.addEventListener('dragstart', function(ev){
+    const tr = ev.target.closest('tr[data-entry-id]');
+    if(!tr) return;
+    const eid = tr.getAttribute('data-entry-id');
+    if(!selectedBrowseIds.has(eid)){
+      selectedBrowseIds.clear();
+      selectedBrowseIds.add(eid);
+    }
+    dragMovePaths = browseEntries.filter(function(e){ return selectedBrowseIds.has(e.id); }).map(function(e){ return e.id; });
+    if(ev.dataTransfer){
+      ev.dataTransfer.effectAllowed = 'move';
+      ev.dataTransfer.setData('text/plain', dragMovePaths.join('\n'));
+    }
+  });
+  tbody.addEventListener('dragend', function(){
+    dragMovePaths = [];
+    tbody.querySelectorAll('tr.drop-hover').forEach(function(r){ r.classList.remove('drop-hover'); });
+  });
+  tbody.addEventListener('dragover', function(ev){
+    const tr = ev.target.closest('tr[data-is-dir="1"]');
+    if(!tr) return;
+    const drv = currentDrives.find(function(x){ return x.id === activeDriveId; });
+    if(!drv || drv.read_only) return;
+    const hasFiles = ev.dataTransfer && ev.dataTransfer.types && Array.from(ev.dataTransfer.types).includes('Files');
+    const dest = tr.getAttribute('data-entry-id') || '';
+    if(hasFiles || (dragMovePaths.length > 0 && isValidMoveTarget(dragMovePaths, dest))){
+      ev.preventDefault();
+      tr.classList.add('drop-hover');
+    }
+  });
+  tbody.addEventListener('dragleave', function(ev){
+    const tr = ev.target.closest('tr[data-is-dir="1"]');
+    if(tr) tr.classList.remove('drop-hover');
+  });
+  tbody.addEventListener('drop', function(ev){
+    const tr = ev.target.closest('tr[data-is-dir="1"]');
+    if(!tr) return;
+    tr.classList.remove('drop-hover');
+    const dest = tr.getAttribute('data-entry-id') || '';
+    if(ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length > 0){
+      ev.preventDefault();
+      queueUploads(ev.dataTransfer.files, dest);
+      return;
+    }
+    if(dragMovePaths.length > 0 && isValidMoveTarget(dragMovePaths, dest)){
+      ev.preventDefault();
+      const mv = dragMovePaths.slice();
+      dragMovePaths = [];
+      openMoveModal(mv, dest, false);
+    }
+  });
+})();
+document.getElementById('moveDestSelect').addEventListener('change', function(ev){
+  pendingMoveDest = ev.target.value || '';
+});
+document.getElementById('moveCancelBtn').addEventListener('click', closeMoveModal);
+document.getElementById('moveConfirmBtn').addEventListener('click', async function(){
+  if(pendingMoveSources.length === 0) return;
+  const ow = document.getElementById('moveOverwrite').checked;
+  const r = await api('/api/drives/move', {
+    method:'POST',
+    body:JSON.stringify({
+      drive:activeDriveId,
+      sources:pendingMoveSources,
+      dest_dir:pendingMoveDest,
+      overwrite:ow
+    })
+  });
+  if(!r.ok){
+    setMsg('moveModalMsg', r.data.error || 'Move failed', 'err');
+    return;
+  }
+  closeMoveModal();
+  setMsg('browseMsg', 'Moved ' + (r.data.count || 0) + ' item(s).', '');
   openDriveFolder(activeDriveId, activeDrivePath);
 });
 
@@ -1923,7 +2416,8 @@ WebBinaryResponse WebCompanionServer::handle_download_drive_file(
 WebApiResponse WebCompanionServer::handle_upload_drive_file(const std::string& drive_id,
                                                             const std::string& rel_dir,
                                                             const std::string& filename,
-                                                            const std::string& data) {
+                                                            const std::string& data,
+                                                            bool overwrite) {
   LocalDriveInfo drv;
   if (!find_drive_by_id(drive_id, drv)) {
     return {404, R"({"ok":false,"error":"drive not found"})"};
@@ -1937,6 +2431,9 @@ WebApiResponse WebCompanionServer::handle_upload_drive_file(const std::string& d
   auto norm_dir = normalize_relative_path(rel_dir);
   if (!norm_dir.ok()) {
     return {400, nlohmann::json{{"ok", false}, {"error", norm_dir.error.message}}.dump()};
+  }
+  if (is_protected_drive_path(norm_dir.value)) {
+    return {403, R"({"ok":false,"error":"protected system folder"})"};
   }
   auto valid_name = validate_upload_filename(filename);
   if (!valid_name.ok()) {
@@ -1975,7 +2472,12 @@ WebApiResponse WebCompanionServer::handle_upload_drive_file(const std::string& d
 
   auto existing = fs::symlink_status(dest_path, ec);
   if (!ec && fs::exists(existing)) {
-    return {409, R"({"ok":false,"error":"file already exists"})"};
+    if (!overwrite) {
+      return {409, R"({"ok":false,"error":"file already exists"})"};
+    }
+    if (fs::is_directory(existing)) {
+      return {409, R"({"ok":false,"error":"cannot overwrite directory"})"};
+    }
   }
 
 #ifdef _WIN32
@@ -2000,6 +2502,9 @@ WebApiResponse WebCompanionServer::handle_upload_drive_file(const std::string& d
       return {500, R"({"ok":false,"error":"failed writing upload bytes"})"};
     }
   }
+  if (overwrite && !ec && fs::exists(existing) && !fs::is_directory(existing)) {
+    fs::remove(dest_path, ec);
+  }
   fs::rename(tmp_path, dest_path, ec);
   if (ec) {
     fs::remove(tmp_path, ec);
@@ -2013,6 +2518,163 @@ WebApiResponse WebCompanionServer::handle_upload_drive_file(const std::string& d
                               {"name", valid_name.value},
                               {"path", full_rel},
                               {"size", data.size()}}
+                   .dump()};
+}
+
+WebApiResponse WebCompanionServer::handle_move_drive_items(const std::string& body) {
+  auto j = nlohmann::json::parse(body, nullptr, false);
+  if (j.is_discarded() || !j.is_object()) {
+    return {400, R"({"ok":false,"error":"invalid json"})"};
+  }
+  const std::string drive_id = trim_copy(j.value("drive", std::string{}));
+  if (drive_id.empty()) {
+    return {400, R"({"ok":false,"error":"drive required"})"};
+  }
+  LocalDriveInfo drv;
+  if (!find_drive_by_id(drive_id, drv)) {
+    return {404, R"({"ok":false,"error":"drive not found"})"};
+  }
+  if (drv.read_only) {
+    return {403, R"({"ok":false,"error":"drive is read-only"})"};
+  }
+  if (!j.contains("sources") || !j["sources"].is_array() || j["sources"].empty()) {
+    return {400, R"({"ok":false,"error":"sources array required"})"};
+  }
+  if (j["sources"].size() > 500) {
+    return {400, R"({"ok":false,"error":"too many items in single move"})"};
+  }
+  const bool overwrite = j.value("overwrite", false);
+  auto norm_dest = normalize_relative_path(j.value("dest_dir", std::string{}));
+  if (!norm_dest.ok()) {
+    return {400, nlohmann::json{{"ok", false}, {"error", norm_dest.error.message}}.dump()};
+  }
+  const std::string dest_dir = norm_dest.value;
+  if (is_protected_drive_path(dest_dir)) {
+    return {403, R"({"ok":false,"error":"protected system folder"})"};
+  }
+
+  LocalSource src(drv.mount_path, drv.label);
+  SourceProfile prof;
+  prof.kind = SourceKind::Local;
+  prof.share = drv.mount_path;
+  prof.label = drv.label;
+  Error ce = src.connect(prof, {});
+  if (!ce.ok()) {
+    return {404, nlohmann::json{{"ok", false}, {"error", ce.message}}.dump()};
+  }
+
+  std::error_code ec;
+  fs::path canon_root = fs::weakly_canonical(drv.mount_path, ec);
+  if (ec) {
+    return {500, R"({"ok":false,"error":"cannot verify drive root"})"};
+  }
+  fs::path raw_dest_dir = dest_dir.empty() ? canon_root : (canon_root / fs::path(dest_dir));
+  fs::path dest_path = fs::weakly_canonical(raw_dest_dir, ec);
+  if (ec || !is_within_root(canon_root.string(), dest_path.string())) {
+    return {403, R"({"ok":false,"error":"destination escapes drive root"})"};
+  }
+  if (!fs::exists(dest_path, ec) || !fs::is_directory(dest_path, ec)) {
+    return {404, R"({"ok":false,"error":"destination directory not found"})"};
+  }
+
+  struct MovePlan {
+    std::string rel;
+    fs::path src_path;
+    fs::path dst_path;
+    bool remove_existing_file = false;
+  };
+  std::vector<MovePlan> plans;
+  std::vector<std::string> seen_rel;
+  plans.reserve(j["sources"].size());
+
+  for (const auto& item : j["sources"]) {
+    if (!item.is_string()) {
+      return {400, R"({"ok":false,"error":"invalid source path"})"};
+    }
+    auto norm_src = normalize_relative_path(item.get<std::string>());
+    if (!norm_src.ok()) {
+      return {400, nlohmann::json{{"ok", false}, {"error", norm_src.error.message}}.dump()};
+    }
+    const std::string& src_rel = norm_src.value;
+    if (src_rel.empty()) {
+      return {400, R"({"ok":false,"error":"cannot move drive root"})"};
+    }
+    if (is_protected_drive_path(src_rel)) {
+      return {403, R"({"ok":false,"error":"protected system folder cannot be moved"})"};
+    }
+    if (dest_dir == src_rel || dest_dir.rfind(src_rel + "/", 0) == 0) {
+      return {400, R"({"ok":false,"error":"cannot move a folder into itself or a subfolder"})"};
+    }
+    auto slash = src_rel.find_last_of('/');
+    const std::string src_parent = (slash == std::string::npos) ? std::string{} : src_rel.substr(0, slash);
+    if (src_parent == dest_dir) {
+      return {400, R"({"ok":false,"error":"item is already in destination folder"})"};
+    }
+    if (std::find(seen_rel.begin(), seen_rel.end(), src_rel) != seen_rel.end()) {
+      continue;
+    }
+    seen_rel.push_back(src_rel);
+
+    fs::path raw_src = canon_root / fs::path(src_rel);
+    fs::path canon_src_parent = fs::weakly_canonical(raw_src.parent_path(), ec);
+    if (ec || !is_within_root(canon_root.string(), canon_src_parent.string())) {
+      return {403, R"({"ok":false,"error":"source escapes drive root"})"};
+    }
+    auto lstat = fs::symlink_status(raw_src, ec);
+    if (ec || !fs::exists(lstat)) {
+      return {404, nlohmann::json{{"ok", false}, {"error", "source not found: " + src_rel}}.dump()};
+    }
+    if (fs::is_symlink(lstat)) {
+      fs::path canon_target = fs::weakly_canonical(raw_src, ec);
+      if (ec || !is_within_root(canon_root.string(), canon_target.string())) {
+        return {403, R"({"ok":false,"error":"symlink escapes drive root"})"};
+      }
+    }
+    fs::path canon_src = fs::weakly_canonical(raw_src, ec);
+    if (ec || !is_within_root(canon_root.string(), canon_src.string())) {
+      return {403, R"({"ok":false,"error":"source escapes drive root"})"};
+    }
+
+    const std::string base_name = raw_src.filename().string();
+    fs::path dst_item = dest_path / fs::path(base_name);
+    fs::path canon_dst_parent = fs::weakly_canonical(dst_item.parent_path(), ec);
+    if (ec || !is_within_root(canon_root.string(), canon_dst_parent.string())) {
+      return {403, R"({"ok":false,"error":"destination escapes drive root"})"};
+    }
+    auto dst_stat = fs::symlink_status(dst_item, ec);
+    bool dst_exists = (!ec && fs::exists(dst_stat));
+    bool remove_dst = false;
+    if (dst_exists) {
+      if (!overwrite) {
+        return {409, nlohmann::json{{"ok", false}, {"error", "destination exists: " + base_name}}.dump()};
+      }
+      if (fs::is_directory(dst_stat) || fs::is_directory(lstat)) {
+        return {409, nlohmann::json{{"ok", false}, {"error", "cannot overwrite directory: " + base_name}}.dump()};
+      }
+      remove_dst = true;
+    }
+    plans.push_back(MovePlan{src_rel, raw_src, dst_item, remove_dst});
+  }
+
+  nlohmann::json moved = nlohmann::json::array();
+  for (const auto& plan : plans) {
+    if (plan.remove_existing_file) {
+      fs::remove(plan.dst_path, ec);
+      if (ec) {
+        return {500, nlohmann::json{{"ok", false}, {"error", ec.message()}}.dump()};
+      }
+    }
+    fs::rename(plan.src_path, plan.dst_path, ec);
+    if (ec) {
+      return {500, nlohmann::json{{"ok", false}, {"error", ec.message()}}.dump()};
+    }
+    moved.push_back(plan.rel);
+  }
+
+  return {200, nlohmann::json{{"ok", true},
+                              {"dest_dir", dest_dir},
+                              {"moved", moved},
+                              {"count", plans.size()}}
                    .dump()};
 }
 
@@ -2233,7 +2895,17 @@ Error WebCompanionServer::start(const std::string& bind_host, std::uint16_t port
                   : (req.has_param("filename") ? req.get_param_value("filename") : std::string{});
       payload = req.body;
     }
-    auto r = handle_upload_drive_file(drv, path, fname, payload);
+    std::string ow_str = req.has_param("overwrite") ? req.get_param_value("overwrite") : std::string{};
+    bool overwrite = (ow_str == "1" || ow_str == "true");
+    auto r = handle_upload_drive_file(drv, path, fname, payload, overwrite);
+    res.status = r.status;
+    res.set_content(r.json, "application/json");
+  });
+
+  impl_->server.Post("/api/drives/move", [this, check_origin](const httplib::Request& req,
+                                                              httplib::Response& res) {
+    if (!check_origin(req, res)) return;
+    auto r = handle_move_drive_items(req.body);
     res.status = r.status;
     res.set_content(r.json, "application/json");
   });

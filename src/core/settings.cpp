@@ -29,6 +29,7 @@ Error AppSettings::save_to_file(const std::string& path) const {
   j["web_allow_lan"] = web_allow_lan;
   j["vault_dont_ask_again"] = vault_dont_ask_again;
   j["preview_loop"] = preview_loop;
+  j["preview_volume"] = std::clamp(preview_volume, 0.0f, 1.0f);
   j["warp"] = {
       {"bpm_warp_enabled", warp.bpm_warp_enabled},
       {"pitch_warp_enabled", warp.pitch_warp_enabled},
@@ -105,6 +106,7 @@ Result<AppSettings> AppSettings::load_from_file(const std::string& path) {
   s.web_allow_lan = j.value("web_allow_lan", false);
   s.vault_dont_ask_again = j.value("vault_dont_ask_again", false);
   s.preview_loop = j.value("preview_loop", false);
+  s.preview_volume = std::clamp(j.value("preview_volume", 0.28f), 0.0f, 1.0f);
 
   if (j.contains("warp") && j["warp"].is_object()) {
     const auto& w = j["warp"];
@@ -117,6 +119,7 @@ Result<AppSettings> AppSettings::load_from_file(const std::string& path) {
     }
     s.warp.target_bpm = w.value("target_bpm", 120.0);
     s.warp.target_key = w.value("target_key", std::string("C"));
+    if (s.warp.target_key.empty()) s.warp.target_key = "C";
     s.warp.target_from_xpj = w.value("target_from_xpj", false);
   }
 

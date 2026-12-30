@@ -236,15 +236,19 @@ void parse_wav_metadata_chunks(const std::uint8_t* p, std::size_t len, AudioMeta
     if ((std::memcmp(ch, "id3 ", 4) == 0 || std::memcmp(ch, "ID3 ", 4) == 0) && csize >= 10) {
       parse_id3v2_tags(p + body, csize, out_meta);
     } else if (std::memcmp(ch, "acid", 4) == 0 && csize >= 24) {
-      std::uint16_t root_note = read_le16(p + body + 4);
-      if (root_note >= 12 && root_note <= 127) acid_note = static_cast<int>(root_note);
+      const std::uint32_t props = read_le32(p + body);
+      const std::uint16_t root_note = read_le16(p + body + 4);
+      // Ignore unflagged/default MIDI note 60 (C4); many exporters write 60 as a generic root.
+      if ((props & 0x02u) != 0 && root_note >= 12 && root_note <= 127 && root_note != 60) {
+        acid_note = static_cast<int>(root_note);
+      }
       std::uint32_t tempo_bits = read_le32(p + body + 20);
       float tempo = 0.0f;
       std::memcpy(&tempo, &tempo_bits, sizeof(float));
       acid_bpm = static_cast<double>(tempo);
     } else if (std::memcmp(ch, "smpl", 4) == 0 && csize >= 20) {
-      std::uint32_t unity = read_le32(p + body + 12);
-      if (unity >= 12 && unity <= 127) smpl_note = static_cast<int>(unity);
+      const std::uint32_t unity = read_le32(p + body + 12);
+      if (unity >= 12 && unity <= 127 && unity != 60) smpl_note = static_cast<int>(unity);
     }
     pos = body + csize + (csize & 1u);
   }
@@ -321,6 +325,7 @@ void deinterleave_to_stereo(const float* interleaved, std::size_t frames,
 
 Result<StereoFloatBuffer> decode_aiff(const std::vector<std::uint8_t>& bytes,
                                       AudioMetadata* out_meta) {
+  if (out_meta) *out_meta = AudioMetadata{};
   if (bytes.size() < 12) {
     return Result<StereoFloatBuffer>::failure(
         Error::make(ErrorCode::ProtocolError, "Truncated AIFF header"));
@@ -354,7 +359,7 @@ Result<StereoFloatBuffer> decode_aiff(const std::vector<std::uint8_t>& bytes,
       ssnd_size = (csize > 8 + offset) ? (csize - 8 - offset) : 0;
     } else if (out_meta && std::memcmp(ch, "INST", 4) == 0 && csize >= 1) {
       int base_note = static_cast<int>(bytes[body]);
-      if (base_note >= 12 && base_note <= 127) {
+      if (base_note >= 12 && base_note <= 127 && base_note != 60) {
         maybe_set_key_tag(out_meta, midi_note_to_key(base_note));
       }
     } else if (out_meta &&
@@ -451,6 +456,7 @@ std::string AudioDecoder::detect_format(const std::vector<std::uint8_t>& bytes) 
 
 Result<StereoFloatBuffer> AudioDecoder::decode(
     const std::vector<std::uint8_t>& bytes, AudioMetadata* out_meta) {
+  if (out_meta) *out_meta = AudioMetadata{};
   std::string fmt = detect_format(bytes);
   if (fmt.empty()) {
     return Result<StereoFloatBuffer>::failure(

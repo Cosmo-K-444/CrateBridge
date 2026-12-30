@@ -54,6 +54,7 @@ struct AppSettings {
   bool web_allow_lan = false;
   bool vault_dont_ask_again = false;  // Convenience-only (D9)
   bool preview_loop = false;
+  float preview_volume = 0.28f;
   std::string screenshot_dir;
   WarpSettings warp;
   std::vector<SourceProfile> profiles;

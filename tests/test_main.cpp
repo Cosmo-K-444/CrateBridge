@@ -352,19 +352,50 @@ void test_warp_and_setting_sources() {
     CHECK(tmeta.has_key_tag && tmeta.key_tag == "F#m");
     auto id3_info = BpmKeyAnalyzer::analyze("Untagged.wav", tmeta, wav.value);
     CHECK(id3_info.key == "F#m" && id3_info.key_source == ValueSource::Metadata);
+
+    // Consecutive AudioDecoder::decode() calls must reset out_meta (no stale key/bpm leak).
+    AudioMetadata reused_meta = tmeta;
+    reused_meta.has_bpm_tag = true;
+    reused_meta.bpm_tag = 128.0;
+    CHECK(AudioDecoder::decode(wav_bytes, &reused_meta).ok());
+    CHECK(!reused_meta.has_key_tag && reused_meta.key_tag.empty());
+    CHECK(!reused_meta.has_bpm_tag && reused_meta.bpm_tag == 0.0);
+
+    // Default/unflagged MIDI 60 (C4) in WAV smpl or unflagged acid chunk must not override filename key.
+    std::vector<std::uint8_t> def_smpl_wav = wav_bytes;
+    std::vector<std::uint8_t> def_smpl_body(36, 0);
+    def_smpl_body[12] = 60;  // Default C4 unity note
+    append_wav_chunk(def_smpl_wav, "smpl", def_smpl_body);
+    AudioMetadata def_meta{};
+    CHECK(AudioDecoder::decode(def_smpl_wav, &def_meta).ok());
+    CHECK(!def_meta.has_key_tag);
+    CHECK(BpmKeyAnalyzer::analyze("Synth_F#m_120.wav", def_meta, wav.value).key == "F#m");
+
+    std::vector<std::uint8_t> unflagged_acid = wav_bytes;
+    std::vector<std::uint8_t> acid_body(24, 0);
+    acid_body[4] = 60;  // root_note=60 with properties=0 (root-note flag bit 0x02 unset)
+    append_wav_chunk(unflagged_acid, "acid", acid_body);
+    AudioMetadata acid_meta{};
+    CHECK(AudioDecoder::decode(unflagged_acid, &acid_meta).ok());
+    CHECK(!acid_meta.has_key_tag);
   }
 
-  // Key detection Layer 2: filename parser (start-of-name, Amin/Cmaj, no false Amp match).
+  // Key detection Layer 2: filename parser (start-of-name, Amin/Cmaj, explicit key beats prefix letter, no Amp match).
   {
     AudioMetadata empty_meta{};
     CHECK(BpmKeyAnalyzer::analyze("Am_Synth_Loop.wav", empty_meta, wav.value).key == "Am");
     CHECK(BpmKeyAnalyzer::analyze("Amin_Pad.wav", empty_meta, wav.value).key == "Am");
     CHECK(BpmKeyAnalyzer::analyze("Synth_Cmaj_120.wav", empty_meta, wav.value).key == "C");
     CHECK(BpmKeyAnalyzer::analyze("F#min-Bass.wav", empty_meta, wav.value).key == "F#m");
-    CHECK(BpmKeyAnalyzer::analyze("Amp_Loop.wav", empty_meta, wav.value).key.empty());
+    CHECK(BpmKeyAnalyzer::analyze("E-Piano_F#m_120.wav", empty_meta, wav.value).key == "F#m");
+    CHECK(BpmKeyAnalyzer::analyze("Pad_Fm7_124.wav", empty_meta, wav.value).key == "Fm");
+    CHECK(BpmKeyAnalyzer::analyze("C# minor_Pad.wav", empty_meta, wav.value).key == "C#m");
+    CHECK(BpmKeyAnalyzer::analyze("Amp_Loop.wav", empty_meta, StereoFloatBuffer{}).key.empty());
+    CHECK(BpmKeyAnalyzer::analyze("Amp_Loop.wav", empty_meta, wav.value).key_source !=
+          ValueSource::Filename);
   }
 
-  // Key detection Layer 3: chromagram fallback transposes tonal audio to C and skips noise.
+  // Key detection Layer 3: chromagram fallback transposes tonal/polyphonic audio to C and skips noise.
   {
     StereoFloatBuffer e_maj;
     e_maj.sample_rate = 44100;
@@ -381,9 +412,30 @@ void test_warp_and_setting_sources() {
       e_maj.right[i] = s;
     }
     auto det = BpmKeyAnalyzer::analyze("Untagged_Synth.wav", AudioMetadata{}, e_maj);
-    CHECK(det.key == "E" && det.key_source == ValueSource::Detection && det.key_confidence >= 0.45f);
+    CHECK(det.key == "E" && det.key_source == ValueSource::Detection && det.key_confidence >= 0.50f);
     LiveWarpParams kp = compute_live_warp_params(det, true, true, 120.0, "C", 0.0);
     CHECK(kp.do_pitch && std::fabs(kp.semitone_shift - (-4.0)) < 0.001);
+
+    // Rich polyphonic G major seventh + octave harmonics loop must pass >= 0.50 confidence.
+    StereoFloatBuffer poly_g;
+    poly_g.sample_rate = 44100;
+    poly_g.left.resize(n * 2);
+    poly_g.right.resize(n * 2);
+    for (std::size_t i = 0; i < poly_g.left.size(); ++i) {
+      double t = static_cast<double>(i) / 44100.0;
+      float s = static_cast<float>(
+          0.30 * std::sin(2.0 * 3.141592653589793 * 196.00 * t) +   // G3
+          0.22 * std::sin(2.0 * 3.141592653589793 * 246.94 * t) +   // B3
+          0.22 * std::sin(2.0 * 3.141592653589793 * 293.66 * t) +   // D4
+          0.14 * std::sin(2.0 * 3.141592653589793 * 369.99 * t) +   // F#4
+          0.10 * std::sin(2.0 * 3.141592653589793 * 392.00 * t));   // G4
+      poly_g.left[i] = s;
+      poly_g.right[i] = s;
+    }
+    auto pdet = BpmKeyAnalyzer::analyze("Untagged_PolyChord.wav", AudioMetadata{}, poly_g);
+    CHECK(pdet.key == "G" && pdet.key_source == ValueSource::Detection && pdet.key_confidence >= 0.50f);
+    LiveWarpParams gkp = compute_live_warp_params(pdet, true, true, 120.0, "C", 0.0);
+    CHECK(gkp.do_pitch && std::fabs(gkp.semitone_shift - 5.0) < 0.001);
 
     StereoFloatBuffer noise;
     noise.sample_rate = 44100;
@@ -593,10 +645,18 @@ void test_vault_controls_ui_web_and_kit_builder() {
   }
   state.settings.warp.bpm_warp_enabled = false;
   CHECK(!ui.key_button_enabled() && !ui.key_button_checked());
+  CHECK(ui.transport_button_text("loop") == "Loop");
+  CHECK(ui.transport_button_text("warp") == "Warp");
+  CHECK(ui.transport_button_text("key") == "Key to C");
+  state.settings.preview_loop = true;
   state.settings.warp.bpm_warp_enabled = true;
   state.settings.warp.pitch_warp_enabled = true;
   ui.tick(16);
   CHECK(ui.key_button_enabled() && ui.key_button_checked());
+  CHECK(ui.transport_button_text("loop") == "Loop");
+  CHECK(ui.transport_button_text("warp") == "Warp");
+  CHECK(ui.transport_button_text("key") == "Key to C");
+  state.settings.preview_loop = false;
   state.settings.warp.pitch_warp_enabled = false;
   state.settings.warp.bpm_warp_enabled = false;
   ui.set_qlink_overlay_visible(false);
@@ -2105,6 +2165,120 @@ void test_vault_controls_ui_web_and_kit_builder() {
       CHECK(w_dst_srv.handle_upload_drive_file("user", "Kicks", ".hidden", "X").status == 400);
       CHECK(w_dst_srv.handle_upload_drive_file("user", "../esc", "ok.wav", "X").status == 400);
       CHECK(w_dst_srv.handle_upload_drive_file("missing", "", "ok.wav", "X").status == 404);
+
+      // Web Companion drives: move endpoint happy path + all safety guards.
+      fs::create_directories(drv_rw / "Sorted");
+      fs::create_directories(drv_rw / "ToMove");
+      fs::create_directories(drv_rw / "Trash");
+      fs::create_directories(drv_rw / "System Volume Information");
+      {
+        std::ofstream f1((drv_rw / "Kicks" / "Existing.wav").string(), std::ios::binary);
+        f1 << "SRC_NEW";
+        std::ofstream f2((drv_rw / "Sorted" / "Existing.wav").string(), std::ios::binary);
+        f2 << "DST_OLD";
+      }
+      auto mv_ok = w_dst_srv.handle_move_drive_items(
+          R"({"drive":"user","sources":["Kicks/Snare01.wav","ToMove"],"dest_dir":"Sorted"})");
+      CHECK(mv_ok.status == 200);
+      CHECK(fs::exists(drv_rw / "Sorted" / "Snare01.wav"));
+      CHECK(!fs::exists(drv_rw / "Kicks" / "Snare01.wav"));
+      CHECK(fs::exists(drv_rw / "Sorted" / "ToMove"));
+      CHECK(!fs::exists(drv_rw / "ToMove"));
+
+      CHECK(w_dst_srv.handle_move_drive_items(
+                R"({"drive":"user","sources":["Kicks/Existing.wav"],"dest_dir":"Sorted"})")
+                .status == 409);
+      CHECK(w_dst_srv.handle_move_drive_items(
+                R"({"drive":"user","sources":["Kicks/Existing.wav"],"dest_dir":"Sorted","overwrite":true})")
+                .status == 200);
+      CHECK(w_dst_srv.handle_move_drive_items(
+                R"({"drive":"user","sources":["Sorted"],"dest_dir":"Sorted/ToMove"})")
+                .status == 400);
+      CHECK(w_dst_srv.handle_move_drive_items(
+                R"({"drive":"user","sources":["Sorted/Snare01.wav"],"dest_dir":"Sorted"})")
+                .status == 400);
+      CHECK(w_dst_srv.handle_move_drive_items(
+                R"({"drive":"user","sources":["../outside"],"dest_dir":"Sorted"})")
+                .status == 400);
+      CHECK(w_dst_srv.handle_move_drive_items(
+                R"({"drive":")" + ro_id + R"(","sources":["a.wav"],"dest_dir":""})")
+                .status == 403);
+      CHECK(w_dst_srv.handle_move_drive_items(
+                R"({"drive":"user","sources":["Trash"],"dest_dir":"Sorted"})")
+                .status == 403);
+      CHECK(w_dst_srv.handle_move_drive_items(
+                R"({"drive":"user","sources":["System Volume Information"],"dest_dir":"Sorted"})")
+                .status == 403);
+      CHECK(w_dst_srv.handle_move_drive_items(
+                R"({"drive":"user","sources":["Sorted/Snare01.wav"],"dest_dir":"Trash"})")
+                .status == 403);
+
+      // HTML verification: Drives appear above Mounts, move API wired, zero onclick=, zero inline <audio>.
+      std::string html = WebCompanionServer::render_html_page(w_dst_state);
+      auto p_drv = html.find("id=\"driveNavList\"");
+      auto p_mnt = html.find("data-tab=\"mounts\"");
+      CHECK(p_drv != std::string::npos && p_mnt != std::string::npos && p_drv < p_mnt);
+      CHECK(html.find("/api/drives/move") != std::string::npos);
+      CHECK(html.find("browseBreadcrumbs") != std::string::npos);
+      CHECK(html.find("browseDropzone") != std::string::npos);
+      CHECK(html.find("onclick=") == std::string::npos);
+      CHECK(html.find("<audio") == std::string::npos);
+    }
+
+    // preview_volume persistence round-trip + AppUi navigation stopping active preview.
+    {
+      AppSettings vs;
+      vs.preview_volume = 0.64f;
+      vs.warp.target_key = "";
+      std::string vp = (tmp / "vol-settings.json").string();
+      CHECK(vs.save_to_file(vp).ok());
+      auto loaded_vs = AppSettings::load_from_file(vp);
+      CHECK(loaded_vs.ok());
+      CHECK(std::fabs(loaded_vs.value.preview_volume - 0.64f) < 0.001f);
+      CHECK(loaded_vs.value.warp.target_key == "C");
+
+      AppState vstate;
+      vstate.settings = loaded_vs.value;
+      vstate.settings_path = vp;
+      vstate.tags_path = (tmp / "vol-tags.json").string();
+      fs::path vdrv = tmp / "vol_drv";
+      fs::create_directories(vdrv / "Sub");
+      fs::path fix_wav = fs::path(CRATEBRIDGE_FIXTURES_DIR) / "test_loop.wav";
+      if (fs::exists(fix_wav)) {
+        fs::copy_file(fix_wav, vdrv / "test_loop.wav");
+      } else {
+        std::ofstream wf((vdrv / "test_loop.wav").string(), std::ios::binary);
+        wf << "RIFF";
+        wf << std::string(40, '\0');
+      }
+      PreviewCache vcache(256 * 1024);
+      auto vout = create_audio_output();
+      PreviewPlayer vplayer(vcache, *vout);
+      AppServices vsvc;
+      vsvc.player = &vplayer;
+      AppUi vui(vstate, vsvc);
+      CHECK(vui.initialize(1280, 800));
+      CHECK(std::fabs(vui.preview_volume() - 0.64f) < 0.001f);
+      vui.open_local_drive(vdrv.string(), "Local: VolTest");
+      for (int i = 0; i < 20; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        vui.tick(10);
+      }
+      vui.handle_control_event(MappedEvent{ControlAction::AdjustPreviewVol, 10, false});
+      float modified_vol = vui.preview_volume();
+      CHECK(modified_vol > 0.65f);
+      vui.handle_control_event(MappedEvent{ControlAction::ScrollList, 1, false});
+      vui.handle_control_event(MappedEvent{ControlAction::ScrollList, 1, false});
+      vui.trigger_preview_play_stop();
+      CHECK(vui.is_playback_or_loading());
+      vui.navigate_to_dir("Sub");
+      CHECK(!vui.is_playback_or_loading());
+      CHECK(vui.loaded_waveform_node_id().empty());
+      vui.shutdown();
+
+      auto reloaded_vs = AppSettings::load_from_file(vp);
+      CHECK(reloaded_vs.ok() &&
+            std::fabs(reloaded_vs.value.preview_volume - modified_vol) < 0.002f);
     }
 
     // AppUi: mount browse folder position survives switching to Tags tab and back.

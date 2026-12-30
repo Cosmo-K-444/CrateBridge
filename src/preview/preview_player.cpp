@@ -7,6 +7,7 @@
 #include <fstream>
 #include <thread>
 
+#include "core/logger.hpp"
 #include "preview/audio_decoder.hpp"
 #include "preview/bpm_key_analyzer.hpp"
 #include "preview/resampler.hpp"
@@ -117,6 +118,17 @@ Error PreviewPlayer::load_and_prepare(RemoteSource& source, const Node& node,
     warp_readout_.skipped_low_confidence =
         lp.skipped_low_confidence_bpm || lp.skipped_low_confidence_key;
     position_sec_.store(0.0);
+    {
+      char logbuf[224];
+      std::snprintf(logbuf, sizeof(logbuf),
+                    "key=%s src=%s conf=%.2f target=%s semi=%.2f",
+                    sample_info_.key.empty() ? "(none)" : sample_info_.key.c_str(),
+                    to_string(sample_info_.key_source).c_str(),
+                    static_cast<double>(sample_info_.key_confidence),
+                    warp_settings.target_key.empty() ? "C" : warp_settings.target_key.c_str(),
+                    lp.semitone_shift);
+      Logger::instance().log(LogLevel::Info, "warp", logbuf);
+    }
     return Error::success();
   }
 
