@@ -46,6 +46,27 @@ bool is_qlink_adjust_action(ControlAction a) {
          a == ControlAction::AdjustPreviewVol;
 }
 
+bool is_configured_exit_note(std::uint8_t note) {
+  static const std::vector<std::uint8_t> kExitNotes = []() {
+    std::vector<std::uint8_t> out;
+    const char* env = std::getenv("CRATEBRIDGE_EXIT_NOTES");
+    if (!env || env[0] == '\0') return out;
+    const char* p = env;
+    while (*p != '\0' && out.size() < 16u) {
+      char* end = nullptr;
+      long v = std::strtol(p, &end, 10);
+      if (end == p) break;
+      if (v >= 0 && v <= 127) {
+        out.push_back(static_cast<std::uint8_t>(v));
+      }
+      p = end;
+      while (*p == ',' || *p == ' ' || *p == '\t') ++p;
+    }
+    return out;
+  }();
+  return std::find(kExitNotes.begin(), kExitNotes.end(), note) != kExitNotes.end();
+}
+
 }  // namespace
 
 int RawMidiInput::decode_relative_cc(std::uint8_t d2) {
@@ -359,6 +380,11 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
     if (msg_type == 0x90u && d2 > 0u && d1 >= 36u && d1 <= 51u) {
       events.push_back(ControlMap::map(HardwareControlId::Pad,
                                        static_cast<int>(d1 - 36u), shift_held_));
+    } else if (msg_type == 0x90u && d2 > 0u && d1 == 116u) {
+      // Full Level button (MPC note 116 / 0x74) -> Screenshot.
+      events.push_back(ControlMap::map(HardwareControlId::FullLevelButton, 1, shift_held_));
+    } else if (msg_type == 0x90u && d2 > 0u && is_configured_exit_note(d1)) {
+      events.push_back(ControlMap::map(HardwareControlId::MenuButton, 1, shift_held_));
     } else if (d1 >= 84u && d1 <= 87u &&
                ((msg_type == 0x90u && d2 > 0u) || msg_type == 0x80u ||
                 (msg_type == 0x90u && d2 == 0u))) {
@@ -429,10 +455,19 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
         }
       } else {
         std::ostringstream ss;
-        ss << "[" << ps.device_id << "] status=0x" << hex_byte(ps.running_status)
-           << " d1=" << static_cast<int>(d1);
-        if (needed == 2u) ss << " d2=" << static_cast<int>(d2);
-        push_unmapped(ss.str());
+        if (msg_type == 0x90u || msg_type == 0x80u) {
+          ss << "[" << ps.device_id << "] note=" << static_cast<int>(d1)
+             << " (0x" << hex_byte(d1) << ") vel=" << static_cast<int>(d2);
+        } else {
+          ss << "[" << ps.device_id << "] status=0x" << hex_byte(ps.running_status)
+             << " d1=" << static_cast<int>(d1);
+          if (needed == 2u) ss << " d2=" << static_cast<int>(d2);
+        }
+        std::string msg = ss.str();
+        push_unmapped(msg);
+        if (midi_file_log_enabled()) {
+          Logger::instance().log(LogLevel::Debug, "rawmidi", msg);
+        }
       }
     }
   }

@@ -1,5 +1,6 @@
 #include "core/file_atomic.hpp"
 
+#include <atomic>
 #include <cerrno>
 #include <filesystem>
 
@@ -19,6 +20,10 @@
 
 namespace cratebridge {
 
+namespace {
+std::atomic<std::uint64_t> g_atomic_tmp_seq{0};
+}  // namespace
+
 Error atomic_write_text_file(const std::string& path, const std::string& payload) {
   if (path.empty()) {
     return Error::make(ErrorCode::InvalidPath, "Empty destination path");
@@ -31,7 +36,9 @@ Error atomic_write_text_file(const std::string& path, const std::string& payload
   }
 
 #ifdef _WIN32
-  const std::string tmp_path = path + ".tmp." + std::to_string(_getpid());
+  const std::uint64_t seq = g_atomic_tmp_seq.fetch_add(1, std::memory_order_relaxed) + 1u;
+  const std::string tmp_path =
+      path + ".tmp." + std::to_string(_getpid()) + "." + std::to_string(seq);
   int fd = ::_open(tmp_path.c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY,
                    _S_IREAD | _S_IWRITE);
   if (fd < 0) {
@@ -66,7 +73,9 @@ Error atomic_write_text_file(const std::string& path, const std::string& payload
   }
   return Error::success();
 #else
-  const std::string tmp_path = path + ".tmp." + std::to_string(static_cast<long>(::getpid()));
+  const std::uint64_t seq = g_atomic_tmp_seq.fetch_add(1, std::memory_order_relaxed) + 1u;
+  const std::string tmp_path = path + ".tmp." + std::to_string(static_cast<long>(::getpid())) +
+                               "." + std::to_string(seq);
   int fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
   if (fd < 0) {
     return Error::make(ErrorCode::IoError, "Cannot open temp file for writing");

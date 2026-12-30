@@ -255,12 +255,24 @@ static inline void cb_ds_midi_filter_ex(CbDsMidiState *st,
       cb_ds_emit_fwd_msg(0x90u, norm, 2u, fwd_buf, fwd_cap, fwd_len);
       continue;
     }
+    if (msg_type == 0x90u && d2 > 0u && d1 == 116u) {
+      /* Full Level button (MPC note 116 / 0x74): intercept & strip from MPC, forward to CrateBridge. */
+      if (stripped_bytes) *stripped_bytes += msg_wire_bytes;
+      cb_ds_emit_fwd_msg(st->in_status, st->data, 2u, fwd_buf, fwd_cap, fwd_len);
+      continue;
+    }
     if (msg_type == 0x90u && d2 > 0u && cb_ds_is_exit_note(exit_notes, d1)) {
       /* Screen-switch button press: ask CrateBridge UI to exit cleanly so
        * modal_exit_copy_guard_ still protects active copies. */
       if (stripped_bytes) *stripped_bytes += msg_wire_bytes;
       if (exit_requested) *exit_requested = 1;
       continue;
+    }
+
+    /* Passively mirror unmapped non-pad hardware Note On messages to CrateBridge Diagnostics
+     * while passing them untouched to MPC (helps capture Menu note on live hardware). */
+    if (msg_type == 0x90u && d2 > 0u && (d1 < 36u || d1 > 51u)) {
+      cb_ds_emit_fwd_msg(st->in_status, st->data, 2u, fwd_buf, fwd_cap, fwd_len);
     }
 
     /* Everything else (pads, transport, releases, etc.) passes untouched. */

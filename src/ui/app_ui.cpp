@@ -505,7 +505,13 @@ std::string AppUi::resolve_profile_password(const SourceProfile& profile,
 
 void AppUi::persist_settings() {
   if (state_.settings_path.empty()) return;
-  Error err = state_.settings.save_to_file(state_.settings_path);
+  Error err;
+  if (state_.settings_mutex) {
+    std::lock_guard<std::mutex> lock(*state_.settings_mutex);
+    err = state_.settings.save_to_file(state_.settings_path);
+  } else {
+    err = state_.settings.save_to_file(state_.settings_path);
+  }
   if (!err.ok()) {
     Logger::instance().log(LogLevel::Warn, "settings",
                            "save failed (" + state_.settings_path + "): " + err.message);
@@ -1021,6 +1027,7 @@ bool AppUi::initialize(std::uint32_t width, std::uint32_t height) {
   last_ui_playing_ = -1;
   last_ui_loop_ = -1;
   last_ui_key_warp_ = -1;
+  last_ui_detected_key_ = "__UNINIT__";
   qlink_pitch_accum_ = 0;
   has_flushed_qlink_ui_ = false;
   last_qlink_ui_flush_ms_ = 0;
@@ -1978,6 +1985,15 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   if (key_btn_label_) {
     lv_obj_set_style_text_font(static_cast<lv_obj_t*>(key_btn_label_), &lv_font_montserrat_14, 0);
   }
+
+  // Detected key readout in the 94 px gap between "Key to C" (x=618) and status stack (x=712).
+  lv_obj_t* dk_lbl = make_lbl(bot, "--", kColMuted);
+  lv_obj_set_size(dk_lbl, 78, 22);
+  lv_label_set_long_mode(dk_lbl, LV_LABEL_LONG_MODE_DOTS);
+  lv_obj_set_style_text_font(dk_lbl, &lv_font_montserrat_16, 0);
+  lv_obj_set_style_text_align(dk_lbl, LV_TEXT_ALIGN_LEFT, 0);
+  lv_obj_align(dk_lbl, LV_ALIGN_LEFT_MID, 626, 0);
+  detected_key_label_ = dk_lbl;
 
   // Fixed-geometry right-half status / copy progress / toast area (x=712..1252, clear 36 px gap).
   lv_obj_t* warp_bot_lbl = make_lbl(bot, warp_indicator_.c_str(), kColWarn);
@@ -3792,6 +3808,20 @@ void AppUi::request_exit() {
   force_exit();
 }
 
+void AppUi::force_exit() {
+  if (initialized_) {
+    if (preview_vol_save_pending_ ||
+        std::abs(state_.settings.preview_volume - preview_volume_) > 0.0001f) {
+      state_.settings.preview_volume = preview_volume_;
+      preview_vol_save_pending_ = false;
+    }
+    save_current_browse_spot();
+    persist_settings();
+  }
+  if (overlay_mode_) hide_requested_ = true;
+  else exit_requested_ = true;
+}
+
 void AppUi::show_exit_copy_guard_modal() {
 #if CRATEBRIDGE_HAVE_LVGL
   if (!modal_exit_copy_guard_) return;
@@ -4127,6 +4157,16 @@ void AppUi::update_transport_labels() {
       lv_obj_set_style_bg_color(b, lv_color_hex(key_on ? kColAccent : kColBtn), 0);
       lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_NONE, 0);
       lv_obj_set_style_border_color(b, lv_color_hex(key_on ? 0xFB486E : kColBorder), 0);
+    }
+  }
+  const std::string det_key = detected_key_readout();
+  if (det_key != last_ui_detected_key_) {
+    last_ui_detected_key_ = det_key;
+    if (detected_key_label_) {
+      lv_obj_t* dl = static_cast<lv_obj_t*>(detected_key_label_);
+      lv_label_set_text(dl, det_key.c_str());
+      lv_obj_set_style_text_color(
+          dl, lv_color_hex(det_key == "--" ? kColMuted : kColText), 0);
     }
   }
   const bool active = preview_loading_ || playback_starting_ ||
@@ -5758,6 +5798,23 @@ bool AppUi::is_playback_or_loading() const {
          (svc_.player && svc_.player->is_playing());
 }
 
+std::string AppUi::format_detected_key_readout(const SampleMusicalInfo& info,
+                                               bool sample_active) {
+  if (!sample_active || info.key.empty()) return "--";
+  if (info.key_source == ValueSource::ManualOverride ||
+      info.key_confidence >= kLowConfidenceThreshold) {
+    return info.key;
+  }
+  return "--";
+}
+
+std::string AppUi::detected_key_readout() const {
+  const bool sample_active = !loaded_waveform_node_id_.empty() &&
+                             svc_.player && svc_.player->has_loaded_audio();
+  return format_detected_key_readout(
+      sample_active ? svc_.player->sample_info() : SampleMusicalInfo{}, sample_active);
+}
+
 std::string AppUi::transport_button_text(const char* which) const {
   if (!which) return {};
 #if CRATEBRIDGE_HAVE_LVGL
@@ -6275,6 +6332,11 @@ void AppUi::tick_hidden() {
   // Keep copy queue completions and Web Companion actions alive while hidden
   // without paying LVGL redraw CPU cost.
   drain_ui_updates();
+  if (initialized_ && preview_vol_save_pending_) {
+    preview_vol_save_pending_ = false;
+    state_.settings.preview_volume = preview_volume_;
+    persist_settings();
+  }
 }
 
 void AppUi::release_idle_preview_memory() {
@@ -6470,6 +6532,7 @@ void AppUi::shutdown() {
   loop_btn_label_ = nullptr;
   key_btn_ = nullptr;
   key_btn_label_ = nullptr;
+  detected_key_label_ = nullptr;
   warp_btn_ = nullptr;
   warp_btn_label_ = nullptr;
   bpm_label_ = nullptr;
@@ -6699,6 +6762,12 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
       if (qlink_touched_mask_ == 0) qlink_hide_due_ms_ = ui_clock_ms_ + 2000u;
       transport_ui_dirty_ = true;
       qlink_overlay_dirty_ = true;
+      break;
+    case ControlAction::ExitOverlay:
+      request_exit();
+      break;
+    case ControlAction::TakeScreenshot:
+      trigger_screenshot();
       break;
     default:
       break;

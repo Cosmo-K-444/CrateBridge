@@ -21,6 +21,8 @@ enum class ControlAction {
   AdjustPitchSemi,    // Q-Link 3
   AdjustPreviewVol,   // Q-Link 4
   QLinkTouch,         // Capacitive touch Notes 84-87: (idx << 1) | (pressed ? 1 : 0)
+  ExitOverlay,        // Hardware Menu button -> request_exit()
+  TakeScreenshot,     // Hardware Full Level button (Note 116) -> trigger_screenshot()
 };
 
 enum class HardwareControlId {
@@ -39,6 +41,8 @@ enum class HardwareControlId {
   QLink3,
   QLink4,
   QLinkTouch,
+  MenuButton,
+  FullLevelButton,
 };
 
 struct MappedEvent {

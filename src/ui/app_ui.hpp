@@ -77,10 +77,7 @@ class AppUi {
   UiScreen active_screen() const { return active_screen_; }
 
   void request_exit();
-  void force_exit() {
-    if (overlay_mode_) hide_requested_ = true;
-    else exit_requested_ = true;
-  }
+  void force_exit();
   bool exit_requested() const { return exit_requested_; }
   bool hide_requested() const { return hide_requested_; }
   void clear_hide_request() { hide_requested_ = false; }
@@ -109,6 +106,7 @@ class AppUi {
                                      double live_ratio, int delta);
   static void apply_qlink_pitch_delta(int& accum, int& pitch_semi, int delta);
   static void apply_qlink_bpm_delta(double& bpm, int delta);
+  static std::string format_detected_key_readout(const SampleMusicalInfo& info, bool sample_active);
 
   // Thread-safe hooks invoked from Web Companion HTTP handler threads.
   // Never touch LVGL widgets directly; all work is queued onto the UI thread.
@@ -178,6 +176,7 @@ class AppUi {
   }
   bool is_playback_or_loading() const;
   std::string loaded_waveform_node_id() const { return loaded_waveform_node_id_; }
+  std::string detected_key_readout() const;
   std::string transport_button_text(const char* which) const;
   int pitch_override_semitones() const { return pitch_override_semitones_; }
   float seek_ratio() const { return seek_ratio_; }
@@ -433,6 +432,7 @@ class AppUi {
   int last_ui_playing_ = -1;
   int last_ui_loop_ = -1;
   int last_ui_key_warp_ = -1;
+  std::string last_ui_detected_key_ = "__UNINIT__";
   int last_ql_seek_pct_ = -999;
   int last_ql_bpm_ = -999;
   int last_ql_pitch_ = -999;
@@ -547,6 +547,7 @@ class AppUi {
   void* loop_btn_label_ = nullptr;
   void* key_btn_ = nullptr;
   void* key_btn_label_ = nullptr;
+  void* detected_key_label_ = nullptr;
   void* warp_btn_ = nullptr;
   void* warp_btn_label_ = nullptr;
   void* bpm_label_ = nullptr;

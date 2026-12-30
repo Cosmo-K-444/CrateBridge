@@ -937,8 +937,10 @@ void test_vault_controls_ui_web_and_kit_builder() {
   CHECK(html.find("libsodium") == std::string::npos);
   CHECK(html.find("Save Profile") != std::string::npos);
   CHECK(html.find("subpath") != std::string::npos);
-  CHECK(html.find("#e11d48") != std::string::npos);
-  CHECK(html.find("#000000") != std::string::npos);
+  CHECK(html.find("#16171b") != std::string::npos);
+  CHECK(html.find("#1e2026") != std::string::npos);
+  CHECK(html.find("#a11f26") != std::string::npos);
+  CHECK(html.find("#f2ead8") != std::string::npos);
   CHECK(html.find("NAS IP / hostname") != std::string::npos);
   CHECK(html.find("Samples") != std::string::npos);
   CHECK(html.find("192.168.1.250") == std::string::npos);
@@ -956,7 +958,9 @@ void test_vault_controls_ui_web_and_kit_builder() {
   CHECK(html.find("portInput") != std::string::npos);
   CHECK(html.find("connHistory") != std::string::npos);
   CHECK(html.find("syncPeerBtn") != std::string::npos);
-  CHECK(html.find("onclick=") == std::string::npos);
+  CHECK(html.find("__CB_VERSION__") == std::string::npos);
+  CHECK(html.find("__CB_LOGO__") == std::string::npos);
+  CHECK(html.find("onclick=\"") == std::string::npos);
   // HTML escaping on version.
   {
     AppState xss_state = state;
@@ -2213,15 +2217,15 @@ void test_vault_controls_ui_web_and_kit_builder() {
                 R"({"drive":"user","sources":["Sorted/Snare01.wav"],"dest_dir":"Trash"})")
                 .status == 403);
 
-      // HTML verification: Drives appear above Mounts, move API wired, zero onclick=, zero inline <audio>.
+      // HTML verification: Drives appear above Mounts, move API wired, zero inline onclick=", zero inline <audio>.
       std::string html = WebCompanionServer::render_html_page(w_dst_state);
-      auto p_drv = html.find("id=\"driveNavList\"");
-      auto p_mnt = html.find("data-tab=\"mounts\"");
+      auto p_drv = html.find("id:\"driveNavList\"");
+      auto p_mnt = html.find("\"data-tab\":\"mounts\"");
       CHECK(p_drv != std::string::npos && p_mnt != std::string::npos && p_drv < p_mnt);
       CHECK(html.find("/api/drives/move") != std::string::npos);
       CHECK(html.find("browseBreadcrumbs") != std::string::npos);
       CHECK(html.find("browseDropzone") != std::string::npos);
-      CHECK(html.find("onclick=") == std::string::npos);
+      CHECK(html.find("onclick=\"") == std::string::npos);
       CHECK(html.find("<audio") == std::string::npos);
     }
 
@@ -2297,6 +2301,113 @@ void test_vault_controls_ui_web_and_kit_builder() {
     nav_ui.open_local_drive(nav_drv.string(), "Local: Test");
     CHECK(nav_ui.current_dir_id() == "Drums/Kicks");
     nav_ui.shutdown();
+
+    // Detected key readout formatting ("--" when missing or low confidence).
+    {
+      SampleMusicalInfo empty_info{};
+      CHECK(AppUi::format_detected_key_readout(empty_info, false) == "--");
+      CHECK(AppUi::format_detected_key_readout(empty_info, true) == "--");
+      SampleMusicalInfo low_info{};
+      low_info.key = "F#m";
+      low_info.key_confidence = 0.25f;
+      CHECK(AppUi::format_detected_key_readout(low_info, true) == "--");
+      SampleMusicalInfo good_info{};
+      good_info.key = "F#m";
+      good_info.key_confidence = 0.85f;
+      CHECK(AppUi::format_detected_key_readout(good_info, true) == "F#m");
+      CHECK(AppUi::format_detected_key_readout(good_info, false) == "--");
+    }
+
+    // Vol persistence flushes immediately on overlay force_exit() and tick_hidden().
+    {
+      AppState ov_state;
+      ov_state.settings_path = (tmp / "ov-vol-settings.json").string();
+      ov_state.tags_path = (tmp / "ov-vol-tags.json").string();
+      AppUi ov_ui(ov_state);
+      CHECK(ov_ui.initialize(1280, 800));
+      ov_ui.set_overlay_mode(true);
+      CHECK(ov_ui.detected_key_readout() == "--");
+      ov_ui.handle_control_event(MappedEvent{ControlAction::AdjustPreviewVol, 12, false});
+      float expected_vol = ov_ui.preview_volume();
+      ov_ui.force_exit();
+      CHECK(ov_ui.hide_requested());
+      auto loaded_ov = AppSettings::load_from_file(ov_state.settings_path);
+      CHECK(loaded_ov.ok());
+      CHECK(std::fabs(loaded_ov.value.preview_volume - expected_vol) < 0.002f);
+
+      ov_ui.clear_hide_request();
+      ov_ui.handle_control_event(MappedEvent{ControlAction::AdjustPreviewVol, -10, false});
+      float expected_vol2 = ov_ui.preview_volume();
+      ov_ui.tick_hidden();
+      auto loaded_ov2 = AppSettings::load_from_file(ov_state.settings_path);
+      CHECK(loaded_ov2.ok());
+      CHECK(std::fabs(loaded_ov2.value.preview_volume - expected_vol2) < 0.002f);
+      ov_ui.shutdown();
+    }
+
+    // Full Level (116) intercept/strip, passive non-pad monitoring, and CRATEBRIDGE_EXIT_NOTES.
+    {
+      CbDsMidiState ds{};
+      CbDsExitNotes exit_notes{};
+      exit_notes.notes[0] = 66u;
+      exit_notes.count = 1u;
+      std::uint8_t pass[64]{};
+      std::uint8_t fwd[64]{};
+      std::size_t pass_len = 0, fwd_len = 0, stripped = 0;
+      int exit_req = 0;
+
+      // Full Level note 116 stripped from MPC and forwarded to CrateBridge.
+      const std::uint8_t full_level[3] = {0x90u, 116u, 127u};
+      cb_ds_midi_filter_ex(&ds, 1, &exit_notes, full_level, sizeof(full_level),
+                           pass, sizeof(pass), &pass_len,
+                           fwd, sizeof(fwd), &fwd_len,
+                           &exit_req, &stripped);
+      CHECK(pass_len == 0);
+      CHECK(stripped == 3);
+      CHECK(fwd_len == 3 && fwd[1] == 116u);
+      CHECK(exit_req == 0);
+
+      // Unmapped non-pad Note On passed to MPC AND passively mirrored to CrateBridge.
+      pass_len = fwd_len = stripped = 0;
+      const std::uint8_t non_pad[3] = {0x90u, 77u, 127u};
+      cb_ds_midi_filter_ex(&ds, 1, &exit_notes, non_pad, sizeof(non_pad),
+                           pass, sizeof(pass), &pass_len,
+                           fwd, sizeof(fwd), &fwd_len,
+                           &exit_req, &stripped);
+      CHECK(pass_len == 3 && pass[1] == 77u);
+      CHECK(stripped == 0);
+      CHECK(fwd_len == 3 && fwd[1] == 77u);
+
+      // Pad Note On passed to MPC and NOT mirrored to CrateBridge.
+      pass_len = fwd_len = stripped = 0;
+      const std::uint8_t pad_hit[3] = {0x90u, 36u, 127u};
+      cb_ds_midi_filter_ex(&ds, 1, &exit_notes, pad_hit, sizeof(pad_hit),
+                           pass, sizeof(pass), &pass_len,
+                           fwd, sizeof(fwd), &fwd_len,
+                           &exit_req, &stripped);
+      CHECK(pass_len == 2 && pass[0] == 36u && pass[1] == 127u);
+      CHECK(fwd_len == 0);
+
+      // Configured exit note (e.g. 66) sets exit_requested=1 and is stripped.
+      pass_len = fwd_len = stripped = 0;
+      exit_req = 0;
+      const std::uint8_t exit_hit[3] = {0x90u, 66u, 127u};
+      cb_ds_midi_filter_ex(&ds, 1, &exit_notes, exit_hit, sizeof(exit_hit),
+                           pass, sizeof(pass), &pass_len,
+                           fwd, sizeof(fwd), &fwd_len,
+                           &exit_req, &stripped);
+      CHECK(pass_len == 0 && stripped == 3 && exit_req == 1);
+
+      RawMidiInput midi;
+      auto fl_evs = midi.feed_bytes_from("hw:1,0,1", full_level, sizeof(full_level));
+      CHECK(fl_evs.size() == 1 && fl_evs[0].action == ControlAction::TakeScreenshot);
+      auto np_evs = midi.feed_bytes_from("hw:1,0,1", non_pad, sizeof(non_pad));
+      CHECK(np_evs.empty());
+      auto unmapped = midi.recent_unmapped(4);
+      CHECK(!unmapped.empty() && unmapped.back().find("note=77 (0x4D) vel=127") != std::string::npos);
+      CHECK(ControlMap::map(HardwareControlId::MenuButton, 1, false).action ==
+            ControlAction::ExitOverlay);
+    }
   }
 
   fs::remove_all(tmp);

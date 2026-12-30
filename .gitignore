@@ -4,6 +4,7 @@ dist/
 *.o
 *.so
 *.a
+*.tsbuildinfo
 
 # Local settings and secrets
 .env

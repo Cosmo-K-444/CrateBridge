@@ -1,0 +1,630 @@
+import { useEffect, useRef, useState } from 'react';
+import type { DriveEntry, LocalDrive, StatusBannerMsg, UploadJob } from '../types';
+
+interface Props {
+  drive: LocalDrive;
+  relPath: string;
+  entries: DriveEntry[];
+  msg: StatusBannerMsg;
+  onOpenFolder: (driveId: string, relPath: string) => Promise<void>;
+  onSetMsg: (msg: StatusBannerMsg) => void;
+}
+
+function fmtBytes(n: number): string {
+  if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${n} B`;
+}
+
+function fmtTime(sec: number): string {
+  if (!(sec > 0)) return '-';
+  const d = new Date(sec * 1000);
+  if (Number.isNaN(d.getTime())) return '-';
+  const p = (v: number) => (v < 10 ? `0${v}` : String(v));
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function kindLabel(e: DriveEntry): string {
+  if (e.is_dir) return 'DIR';
+  const dot = e.name.lastIndexOf('.');
+  if (dot > 0 && dot + 1 < e.name.length) {
+    return e.name.slice(dot + 1).toUpperCase().slice(0, 6);
+  }
+  return 'FILE';
+}
+
+function isValidMoveTarget(sources: string[], destDir: string): boolean {
+  return sources.every((src) => {
+    const slash = src.lastIndexOf('/');
+    const parent = slash >= 0 ? src.slice(0, slash) : '';
+    if (parent === destDir) return false;
+    if (destDir === src || destDir.startsWith(`${src}/`)) return false;
+    return true;
+  });
+}
+
+export function BrowseTab({ drive, relPath, entries, msg, onOpenFolder, onSetMsg }: Props) {
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [dropActive, setDropActive] = useState(false);
+  const [dragMovePaths, setDragMovePaths] = useState<string[]>([]);
+  const [hoverCrumb, setHoverCrumb] = useState<string | null>(null);
+  const [hoverRowId, setHoverRowId] = useState<string | null>(null);
+  const [uploadJobs, setUploadJobs] = useState<UploadJob[]>([]);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [moveSources, setMoveSources] = useState<string[]>([]);
+  const [moveDest, setMoveDest] = useState('');
+  const [moveChooseDest, setMoveChooseDest] = useState(false);
+  const [moveOverwrite, setMoveOverwrite] = useState(false);
+  const [moveErr, setMoveErr] = useState('');
+
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const nextJobIdRef = useRef(1);
+  const activeContextRef = useRef({ driveId: drive.id, relPath });
+  activeContextRef.current = { driveId: drive.id, relPath };
+
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [drive.id, relPath, entries]);
+
+  useEffect(() => {
+    const activeCount = uploadJobs.filter((j) => j.state === 'uploading').length;
+    if (activeCount >= 2) return;
+    const next = uploadJobs.find((j) => j.state === 'queued');
+    if (!next) return;
+
+    const form = new FormData();
+    form.append('file', next.file, next.name);
+    const xhr = new XMLHttpRequest();
+    const url =
+      `/api/drives/upload?drive=${encodeURIComponent(next.driveId)}` +
+      `&path=${encodeURIComponent(next.targetDir)}` +
+      (next.overwrite ? '&overwrite=1' : '');
+
+    setUploadJobs((prev) =>
+      prev.map((j) => (j.id === next.id ? { ...j, state: 'uploading', pct: 0, xhr } : j)),
+    );
+
+    xhr.open('POST', url, true);
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        const pct = Math.round((ev.loaded / ev.total) * 100);
+        setUploadJobs((prev) => prev.map((j) => (j.id === next.id ? { ...j, pct } : j)));
+      }
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        setUploadJobs((prev) =>
+          prev.map((j) => (j.id === next.id ? { ...j, state: 'done', pct: 100, xhr: null } : j)),
+        );
+        if (
+          activeContextRef.current.driveId === next.driveId &&
+          activeContextRef.current.relPath === next.targetDir
+        ) {
+          void onOpenFolder(next.driveId, next.targetDir);
+        }
+      } else if (xhr.status === 409) {
+        setUploadJobs((prev) =>
+          prev.map((j) =>
+            j.id === next.id ? { ...j, state: 'conflict', error: 'exists', xhr: null } : j,
+          ),
+        );
+      } else {
+        let errTxt = 'failed';
+        try {
+          errTxt = JSON.parse(xhr.responseText).error || errTxt;
+        } catch {
+          // keep default message
+        }
+        setUploadJobs((prev) =>
+          prev.map((j) =>
+            j.id === next.id ? { ...j, state: 'error', error: errTxt, xhr: null } : j,
+          ),
+        );
+      }
+    };
+    xhr.onerror = () => {
+      setUploadJobs((prev) =>
+        prev.map((j) =>
+          j.id === next.id ? { ...j, state: 'error', error: 'network error', xhr: null } : j,
+        ),
+      );
+    };
+    xhr.onabort = () => {
+      setUploadJobs((prev) =>
+        prev.map((j) => (j.id === next.id ? { ...j, state: 'cancelled', xhr: null } : j)),
+      );
+    };
+    xhr.send(form);
+  }, [uploadJobs, onOpenFolder]);
+
+  const queueUploads = (files: FileList | null) => {
+    if (drive.read_only || !files || files.length === 0) return;
+    const added: UploadJob[] = Array.from(files).map((file) => ({
+      id: nextJobIdRef.current++,
+      driveId: drive.id,
+      targetDir: relPath,
+      file,
+      name: file.name,
+      pct: 0,
+      state: 'queued',
+      overwrite: false,
+      error: '',
+      xhr: null,
+    }));
+    setUploadJobs((prev) => [...prev, ...added]);
+  };
+
+  const parts = relPath ? relPath.split('/').filter(Boolean) : [];
+  const crumbs: Array<{ label: string; path: string }> = [{ label: drive.label, path: '' }];
+  let acc = '';
+  for (const seg of parts) {
+    acc = acc ? `${acc}/${seg}` : seg;
+    crumbs.push({ label: seg, path: acc });
+  }
+
+  const moveDestOptions: Array<{ val: string; lbl: string }> = [];
+  if (moveChooseDest) {
+    if (relPath) {
+      moveDestOptions.push({ val: '', lbl: '/' });
+      const slash = relPath.lastIndexOf('/');
+      if (slash >= 0) {
+        const parent = relPath.slice(0, slash);
+        moveDestOptions.push({ val: parent, lbl: `/${parent}` });
+      }
+    }
+    for (const e of entries) {
+      if (e.is_dir && isValidMoveTarget(moveSources, e.id)) {
+        moveDestOptions.push({ val: e.id, lbl: `/${e.id}` });
+      }
+    }
+  }
+
+  const openMoveModal = (sources: string[], destDir: string, chooseDest: boolean) => {
+    if (sources.length === 0) return;
+    if (chooseDest) {
+      const opts: Array<{ val: string; lbl: string }> = [];
+      if (relPath) {
+        opts.push({ val: '', lbl: '/' });
+        const slash = relPath.lastIndexOf('/');
+        if (slash >= 0) {
+          const parent = relPath.slice(0, slash);
+          opts.push({ val: parent, lbl: `/${parent}` });
+        }
+      }
+      for (const e of entries) {
+        if (e.is_dir && isValidMoveTarget(sources, e.id)) {
+          opts.push({ val: e.id, lbl: `/${e.id}` });
+        }
+      }
+      if (opts.length === 0) {
+        onSetMsg({ text: 'No valid destination folder.', tone: 'err' });
+        return;
+      }
+      setMoveDest(opts[0].val);
+    } else {
+      if (!isValidMoveTarget(sources, destDir)) {
+        onSetMsg({ text: 'Invalid move destination.', tone: 'err' });
+        return;
+      }
+      setMoveDest(destDir);
+    }
+    setMoveSources(sources);
+    setMoveChooseDest(chooseDest);
+    setMoveOverwrite(false);
+    setMoveErr('');
+    setMoveOpen(true);
+  };
+
+  const commitMove = async () => {
+    if (moveSources.length === 0) return;
+    if (!isValidMoveTarget(moveSources, moveDest)) {
+      setMoveErr('Invalid destination folder.');
+      return;
+    }
+    const res = await fetch('/api/drives/move', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        drive: drive.id,
+        sources: moveSources,
+        dest_dir: moveDest,
+        overwrite: moveOverwrite,
+      }),
+    });
+    const data = await res.json().catch(() => ({ ok: false, error: 'invalid response' }));
+    if (!res.ok) {
+      setMoveErr(data.error || 'Move failed');
+      return;
+    }
+    setMoveOpen(false);
+    setMoveSources([]);
+    onSetMsg({ text: `Moved ${data.count || 0} item(s).`, tone: '' });
+    await onOpenFolder(drive.id, relPath);
+  };
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+
+  const selEntries = entries.filter((e) => selectedIds.includes(e.id));
+  const hasFileSel = selEntries.some((e) => !e.is_dir);
+  const allSelected = entries.length > 0 && selEntries.length === entries.length;
+
+  return (
+    <section id="tabBrowse" className="panel">
+      <div className="panel-head">
+        <div className="row wrap">
+          <h2>{drive.label}</h2>
+          <span className="badge">{drive.read_only ? 'Read-Only' : 'Writable'}</span>
+          {drive.has_space_info && (
+            <span className="badge">{`${fmtBytes(drive.free_bytes)} / ${fmtBytes(drive.total_bytes)}`}</span>
+          )}
+        </div>
+
+        <div className="row wrap">
+          <button
+            type="button"
+            disabled={!relPath}
+            onClick={() => {
+              const slash = relPath.lastIndexOf('/');
+              const parent = slash >= 0 ? relPath.slice(0, slash) : '';
+              void onOpenFolder(drive.id, parent);
+            }}
+          >
+            Up
+          </button>
+          <button type="button" onClick={() => void onOpenFolder(drive.id, relPath)}>
+            Refresh
+          </button>
+          <button
+            type="button"
+            disabled={!hasFileSel}
+            onClick={() => {
+              const firstFile = selEntries.find((e) => !e.is_dir);
+              if (!firstFile) return;
+              window.location.href = `/api/drives/download?drive=${encodeURIComponent(drive.id)}&path=${encodeURIComponent(firstFile.id)}`;
+            }}
+          >
+            Download
+          </button>
+          <button
+            type="button"
+            disabled={drive.read_only || selEntries.length === 0}
+            onClick={() =>
+              openMoveModal(
+                selEntries.map((e) => e.id),
+                relPath,
+                true,
+              )
+            }
+          >
+            Move to...
+          </button>
+          <input
+            ref={uploadInputRef}
+            type="file"
+            multiple
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              queueUploads(e.target.files);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            className="primary"
+            disabled={drive.read_only}
+            onClick={() => uploadInputRef.current?.click()}
+          >
+            Upload...
+          </button>
+        </div>
+      </div>
+
+      <div id="browseBreadcrumbs" className="crumbs">
+        {crumbs.map((c, idx) => (
+          <span key={c.path} className="row" style={{ gap: '0.2rem' }}>
+            {idx > 0 && <span className="crumb-sep">/</span>}
+            <button
+              type="button"
+              className={`crumb-btn${hoverCrumb === c.path ? ' drop-hover' : ''}`}
+              onClick={() => void onOpenFolder(drive.id, c.path)}
+              onDragOver={(ev) => {
+                if (dragMovePaths.length > 0 && isValidMoveTarget(dragMovePaths, c.path)) {
+                  ev.preventDefault();
+                  setHoverCrumb(c.path);
+                }
+              }}
+              onDragLeave={() => setHoverCrumb((prev) => (prev === c.path ? null : prev))}
+              onDrop={(ev) => {
+                setHoverCrumb(null);
+                if (dragMovePaths.length > 0 && isValidMoveTarget(dragMovePaths, c.path)) {
+                  ev.preventDefault();
+                  const mv = dragMovePaths.slice();
+                  setDragMovePaths([]);
+                  openMoveModal(mv, c.path, false);
+                }
+              }}
+            >
+              {c.label}
+            </button>
+          </span>
+        ))}
+      </div>
+
+      {!drive.read_only && (
+        <div
+          id="browseDropzone"
+          className={`dropzone${dropActive ? ' active' : ''}`}
+          onDragOver={(ev) => {
+            if (ev.dataTransfer?.types && Array.from(ev.dataTransfer.types).includes('Files')) {
+              ev.preventDefault();
+              setDropActive(true);
+            }
+          }}
+          onDragLeave={() => setDropActive(false)}
+          onDrop={(ev) => {
+            setDropActive(false);
+            if (ev.dataTransfer?.files && ev.dataTransfer.files.length > 0) {
+              ev.preventDefault();
+              queueUploads(ev.dataTransfer.files);
+            }
+          }}
+        >
+          Drop files here
+        </div>
+      )}
+
+      {uploadJobs.length > 0 && (
+        <div id="browseUploadQueue" className="up-queue">
+          {uploadJobs.map((u) => {
+            const pct = Math.max(0, Math.min(100, Math.round(u.pct || 0)));
+            const stTxt =
+              u.state === 'uploading'
+                ? `${pct}%`
+                : u.state === 'error' && u.error
+                  ? u.error
+                  : u.state;
+            return (
+              <div key={u.id} className="up-row">
+                <span className="up-name">{u.name}</span>
+                <div className="up-bar">
+                  <div className="up-fill" style={{ width: `${pct}%` }} />
+                </div>
+                <span className="up-st">{stTxt}</span>
+                <div className="row">
+                  {(u.state === 'queued' || u.state === 'uploading') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (u.xhr) u.xhr.abort();
+                        else {
+                          setUploadJobs((prev) =>
+                            prev.map((x) => (x.id === u.id ? { ...x, state: 'cancelled' } : x)),
+                          );
+                        }
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  )}
+                  {u.state === 'conflict' && (
+                    <>
+                      <button
+                        type="button"
+                        className="primary"
+                        onClick={() =>
+                          setUploadJobs((prev) =>
+                            prev.map((x) =>
+                              x.id === u.id
+                                ? { ...x, overwrite: true, state: 'queued', error: '' }
+                                : x,
+                            ),
+                          )
+                        }
+                      >
+                        Overwrite
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setUploadJobs((prev) => prev.filter((x) => x.id !== u.id))}
+                      >
+                        Dismiss
+                      </button>
+                    </>
+                  )}
+                  {u.state !== 'queued' && u.state !== 'uploading' && u.state !== 'conflict' && (
+                    <button
+                      type="button"
+                      onClick={() => setUploadJobs((prev) => prev.filter((x) => x.id !== u.id))}
+                    >
+                      Dismiss
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {msg.text && <div className={`msg ${msg.tone}`}>{msg.text}</div>}
+
+      <div className="tbl-wrap">
+        <table className="browse-tbl">
+          <thead>
+            <tr>
+              <th style={{ width: '34px' }}>
+                <input
+                  type="checkbox"
+                  checked={allSelected}
+                  onChange={(e) =>
+                    setSelectedIds(e.target.checked ? entries.map((x) => x.id) : [])
+                  }
+                />
+              </th>
+              <th>Name</th>
+              <th style={{ width: '74px' }}>Kind</th>
+              <th style={{ width: '92px' }}>Size</th>
+              <th style={{ width: '136px' }}>Modified</th>
+              <th style={{ width: '110px' }}>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {entries.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="item-meta">
+                  Empty folder.
+                </td>
+              </tr>
+            ) : (
+              entries.map((entry) => {
+                const isSel = selectedIds.includes(entry.id);
+                return (
+                  <tr
+                    key={entry.id}
+                    draggable={!drive.read_only}
+                    className={`${isSel ? 'selected' : ''}${hoverRowId === entry.id ? ' drop-hover' : ''}`}
+                    onClick={(ev) => {
+                      if ((ev.target as HTMLElement).closest('button,input')) return;
+                      toggleSelect(entry.id);
+                    }}
+                    onDoubleClick={() => {
+                      if (entry.is_dir) void onOpenFolder(drive.id, entry.id);
+                    }}
+                    onDragStart={(ev) => {
+                      if (drive.read_only) {
+                        ev.preventDefault();
+                        return;
+                      }
+                      const mv = selectedIds.includes(entry.id)
+                        ? selectedIds.slice()
+                        : [entry.id];
+                      setDragMovePaths(mv);
+                      if (ev.dataTransfer) {
+                        ev.dataTransfer.effectAllowed = 'move';
+                        ev.dataTransfer.setData('text/plain', mv.join('\n'));
+                      }
+                    }}
+                    onDragEnd={() => {
+                      setDragMovePaths([]);
+                      setHoverCrumb(null);
+                      setHoverRowId(null);
+                    }}
+                    onDragOver={(ev) => {
+                      if (
+                        entry.is_dir &&
+                        dragMovePaths.length > 0 &&
+                        isValidMoveTarget(dragMovePaths, entry.id)
+                      ) {
+                        ev.preventDefault();
+                        setHoverRowId(entry.id);
+                      }
+                    }}
+                    onDragLeave={() => setHoverRowId((prev) => (prev === entry.id ? null : prev))}
+                    onDrop={(ev) => {
+                      setHoverRowId(null);
+                      if (
+                        entry.is_dir &&
+                        dragMovePaths.length > 0 &&
+                        isValidMoveTarget(dragMovePaths, entry.id)
+                      ) {
+                        ev.preventDefault();
+                        const mv = dragMovePaths.slice();
+                        setDragMovePaths([]);
+                        openMoveModal(mv, entry.id, false);
+                      }
+                    }}
+                  >
+                    <td>
+                      <input
+                        type="checkbox"
+                        checked={isSel}
+                        onChange={() => toggleSelect(entry.id)}
+                      />
+                    </td>
+                    <td className="entry-name">{entry.name}</td>
+                    <td>
+                      <span className={`entry-tag${entry.is_dir ? ' dir' : ''}`}>
+                        {kindLabel(entry)}
+                      </span>
+                    </td>
+                    <td className="entry-mono">{entry.is_dir ? '-' : fmtBytes(entry.size)}</td>
+                    <td className="entry-mono">{fmtTime(entry.modified_unix)}</td>
+                    <td>
+                      {entry.is_dir ? (
+                        <button type="button" onClick={() => void onOpenFolder(drive.id, entry.id)}>
+                          Open
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            window.location.href = `/api/drives/download?drive=${encodeURIComponent(drive.id)}&path=${encodeURIComponent(entry.id)}`;
+                          }}
+                        >
+                          Download
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {moveOpen && (
+        <div id="moveModal" className="modal-back">
+          <div className="panel modal-card">
+            <div className="panel-head">
+              <h2>Move Items</h2>
+            </div>
+            <div className="item-meta" style={{ color: 'var(--text)', fontSize: '0.92rem' }}>
+              {moveChooseDest
+                ? `Move ${moveSources.length} item(s)`
+                : `Move ${moveSources.length} item(s) to ${moveDest ? `/${moveDest}` : '/'}`}
+            </div>
+            {moveChooseDest && (
+              <div style={{ marginTop: '0.5rem' }}>
+                <label htmlFor="moveDestSelect">Destination</label>
+                <select
+                  id="moveDestSelect"
+                  value={moveDest}
+                  onChange={(e) => setMoveDest(e.target.value)}
+                >
+                  {moveDestOptions.map((o) => (
+                    <option key={o.val} value={o.val}>
+                      {o.lbl}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <label className="chk">
+              <input
+                type="checkbox"
+                checked={moveOverwrite}
+                onChange={(e) => setMoveOverwrite(e.target.checked)}
+              />
+              Overwrite existing
+            </label>
+            {moveErr && <div className="msg err">{moveErr}</div>}
+            <div className="row" style={{ justifyContent: 'flex-end', marginTop: '0.8rem' }}>
+              <button type="button" onClick={() => setMoveOpen(false)}>
+                Cancel
+              </button>
+              <button type="button" className="primary" onClick={() => void commitMove()}>
+                Move
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

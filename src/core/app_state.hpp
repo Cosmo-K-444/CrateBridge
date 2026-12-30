@@ -120,6 +120,7 @@ struct AppState {
   HealthStatus health;
   TagStore tags;
   std::shared_ptr<std::mutex> tags_mutex = std::make_shared<std::mutex>();
+  std::shared_ptr<std::mutex> settings_mutex = std::make_shared<std::mutex>();
   std::string settings_path;
   std::string tags_path;
   std::string current_node_id;

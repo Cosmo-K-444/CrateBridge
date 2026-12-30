@@ -60,6 +60,12 @@ MappedEvent ControlMap::map(HardwareControlId control, int value, bool shift) {
     case HardwareControlId::QLinkTouch:
       ev.action = ControlAction::QLinkTouch;
       break;
+    case HardwareControlId::MenuButton:
+      ev.action = ControlAction::ExitOverlay;
+      break;
+    case HardwareControlId::FullLevelButton:
+      ev.action = ControlAction::TakeScreenshot;
+      break;
   }
   return ev;
 }
