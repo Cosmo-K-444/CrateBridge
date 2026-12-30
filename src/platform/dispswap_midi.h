@@ -8,8 +8,9 @@
  *     AND forwarded to CrateBridge so MPC never stays stuck on a touched knob.
  *   - Data wheel CC 100 (d2=1/127) and press notes 58/111 (d2>0) are stripped
  *     and forwarded to CrateBridge; press releases pass through cleanly.
- *   - Optional screen-switch exit notes emit exit_requested=1 and are stripped
- *     on press so modal_exit_copy_guard_ still protects active copies.
+ *   - Verified MPC One G2 buttons (notes 39=Full Level, 52=Menu exit default,
+ *     0=Q-Link/Edit, 82=Play, 81=Stop): press & release are stripped from MPC
+ *     and press is forwarded to CrateBridge (or triggers exit_requested=1).
  *   - Separate incoming vs emitted running status prevents stream corruption
  *     across stripped messages and split snd_rawmidi_read() calls.
  */
@@ -57,13 +58,10 @@ static inline void cb_ds_parse_exit_notes(const char *env, CbDsExitNotes *cfg) {
   if (!cfg) return;
   cfg->count = 0u;
   if (!env || env[0] == '\0') {
-    /* Tentative hardware screen-switch guesses from decompiled-0007.c:
-     *   - 90 (0x5A): unregistered gap between 0x59 and 0x5B in FUN_01803ea0
-     *   - 105 (0x69): "The Main mode button"
+    /* Verified MPC One G2 Menu button note 52 (0x34).
      * Overridable via CRATEBRIDGE_EXIT_NOTES="n1,n2" or "none". */
-    cfg->notes[0] = 90u;
-    cfg->notes[1] = 105u;
-    cfg->count = 2u;
+    cfg->notes[0] = 52u;
+    cfg->count = 1u;
     return;
   }
   if ((env[0] == 'n' || env[0] == 'N') &&
@@ -311,17 +309,23 @@ static inline void cb_ds_midi_filter_ex(CbDsMidiState *st,
       cb_ds_emit_fwd_msg(0x90u, norm, 2u, fwd_buf, fwd_cap, fwd_len);
       continue;
     }
-    if (msg_type == 0x90u && d2 > 0u && d1 == 116u) {
-      /* Full Level button (MPC note 116 / 0x74): intercept & strip from MPC, forward to CrateBridge. */
+    if ((msg_type == 0x90u || msg_type == 0x80u) &&
+        (d1 == 39u || d1 == 0u || d1 == 81u || d1 == 82u ||
+         cb_ds_is_exit_note(exit_notes, d1))) {
+      /* Verified MPC One G2 overlay buttons:
+       *   39 (0x27) Full Level (Screenshot) — checked BEFORE pad range 36..51
+       *   52 (0x34) Menu (default exit note, overridable via CRATEBRIDGE_EXIT_NOTES)
+       *    0 (0x00) Q-Link / Edit (Bank 1/2 toggle in Stems)
+       *   82 (0x52) Play
+       *   81 (0x51) Stop
+       * Swallow BOTH press and release from MPC so zero button events bleed through. */
+      const int is_press = (msg_type == 0x90u && d2 > 0u);
       if (stripped_bytes) *stripped_bytes += msg_wire_bytes;
-      cb_ds_emit_fwd_msg(st->in_status, st->data, 2u, fwd_buf, fwd_cap, fwd_len);
-      continue;
-    }
-    if (msg_type == 0x90u && d2 > 0u && cb_ds_is_exit_note(exit_notes, d1)) {
-      /* Screen-switch button press: ask CrateBridge UI to exit cleanly so
-       * modal_exit_copy_guard_ still protects active copies. */
-      if (stripped_bytes) *stripped_bytes += msg_wire_bytes;
-      if (exit_requested) *exit_requested = 1;
+      if (cb_ds_is_exit_note(exit_notes, d1)) {
+        if (is_press && exit_requested) *exit_requested = 1;
+      } else if (is_press) {
+        cb_ds_emit_fwd_msg(st->in_status, st->data, 2u, fwd_buf, fwd_cap, fwd_len);
+      }
       continue;
     }
 

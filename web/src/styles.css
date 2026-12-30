@@ -513,6 +513,23 @@ table.browse-tbl td {
 
 table.browse-tbl tbody tr {
   cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.drag-ghost {
+  position: fixed;
+  top: -1000px;
+  left: -1000px;
+  padding: 0.28rem 0.65rem;
+  border-radius: 6px;
+  background: var(--panel2);
+  border: 1px solid var(--brand-red-bright);
+  color: var(--text);
+  font-size: 0.82rem;
+  font-weight: 600;
+  pointer-events: none;
+  white-space: nowrap;
 }
 
 table.browse-tbl tbody tr:hover {

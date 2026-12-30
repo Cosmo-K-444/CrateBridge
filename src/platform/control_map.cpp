@@ -40,6 +40,12 @@ MappedEvent ControlMap::map(HardwareControlId control, int value, bool shift) {
     case HardwareControlId::PlayStop:
       ev.action = shift ? ControlAction::ToggleWarp : ControlAction::PlayStopAudition;
       break;
+    case HardwareControlId::PlayButton:
+      ev.action = ControlAction::PlayAudition;
+      break;
+    case HardwareControlId::StopButton:
+      ev.action = ControlAction::StopAudition;
+      break;
     case HardwareControlId::Pad:
       if (value >= 0 && value < 16) {
         ev.action = ControlAction::TriggerPad;
@@ -59,6 +65,9 @@ MappedEvent ControlMap::map(HardwareControlId control, int value, bool shift) {
       break;
     case HardwareControlId::QLinkTouch:
       ev.action = ControlAction::QLinkTouch;
+      break;
+    case HardwareControlId::QLinkBankToggle:
+      ev.action = ControlAction::ToggleQLinkBank;
       break;
     case HardwareControlId::MenuButton:
       ev.action = ControlAction::ExitOverlay;

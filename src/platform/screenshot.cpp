@@ -16,6 +16,24 @@ namespace cratebridge {
 
 namespace fs = std::filesystem;
 
+std::string resolve_default_screenshots_dir(const std::vector<LocalDriveInfo>& drives) {
+  for (const auto& d : drives) {
+    if (!d.present || d.read_only || d.mount_path.empty()) continue;
+    if (d.volume_id == "user" || d.mount_path == "/storage" || d.label == "User") {
+      return (fs::path(d.mount_path) / "CrateBridge" / "screenshots").string();
+    }
+  }
+  for (const auto& d : drives) {
+    if (!d.present || d.read_only || d.mount_path.empty()) continue;
+    return (fs::path(d.mount_path) / "CrateBridge" / "screenshots").string();
+  }
+  return "/tmp/cratebridge-screenshots";
+}
+
+std::string resolve_default_screenshots_dir() {
+  return resolve_default_screenshots_dir(LocalSource::discover_drives());
+}
+
 std::string make_screenshot_filename() {
   auto now = std::chrono::system_clock::now();
   std::time_t t = std::chrono::system_clock::to_time_t(now);

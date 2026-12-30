@@ -10,6 +10,7 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 
+#include "platform/screenshot.hpp"
 #include "core/file_atomic.hpp"
 #include "core/path_safety.hpp"
 
@@ -284,6 +285,19 @@ std::string WebCompanionServer::copy_tags_path_locked() const {
   return state_.tags_path;
 }
 
+std::string WebCompanionServer::resolve_screenshots_dir() const {
+  std::string configured;
+  DrivesDiscoverer disc;
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    configured = state_.settings.screenshot_dir;
+    disc = drive_discoverer_;
+  }
+  if (!configured.empty()) return configured;
+  std::vector<LocalDriveInfo> raw = disc ? disc() : LocalSource::discover_drives();
+  return resolve_default_screenshots_dir(raw);
+}
+
 std::vector<WebCompanionServer::DriveEntry> WebCompanionServer::current_drives() const {
   DrivesDiscoverer disc;
   {
@@ -306,7 +320,28 @@ std::vector<WebCompanionServer::DriveEntry> WebCompanionServer::current_drives()
 bool WebCompanionServer::find_drive_by_id(const std::string& drive_id,
                                           LocalDriveInfo& out_drive) const {
   if (drive_id.empty()) return false;
-  for (const auto& d : current_drives()) {
+  const auto drives = current_drives();
+  if (drive_id == "__screenshots__") {
+    const std::string shot_dir = resolve_screenshots_dir();
+    bool ro = false;
+    std::size_t best_len = 0;
+    for (const auto& d : drives) {
+      if (d.info.mount_path.empty()) continue;
+      if (is_within_root(d.info.mount_path, shot_dir) &&
+          d.info.mount_path.size() >= best_len) {
+        best_len = d.info.mount_path.size();
+        ro = d.info.read_only;
+      }
+    }
+    out_drive = LocalDriveInfo{};
+    out_drive.label = "Screenshots";
+    out_drive.mount_path = shot_dir;
+    out_drive.volume_id = "screenshots";
+    out_drive.present = true;
+    out_drive.read_only = ro;
+    return true;
+  }
+  for (const auto& d : drives) {
     if (d.id == drive_id) {
       out_drive = d.info;
       return true;
@@ -1005,6 +1040,22 @@ WebApiResponse WebCompanionServer::handle_browse_drive(const std::string& drive_
     return {400, nlohmann::json{{"ok", false}, {"error", norm.error.message}}.dump()};
   }
 
+  if (drive_id == "__screenshots__") {
+    std::error_code sec;
+    if (!fs::exists(drv.mount_path, sec)) {
+      return {200, nlohmann::json{
+                       {"ok", true},
+                       {"drive_id", drive_id},
+                       {"label", drv.label},
+                       {"read_only", drv.read_only},
+                       {"rel_path", norm.value},
+                       {"has_more", false},
+                       {"entries", nlohmann::json::array()},
+                   }
+                       .dump()};
+    }
+  }
+
   LocalSource src(drv.mount_path, drv.label);
   SourceProfile prof;
   prof.kind = SourceKind::Local;
@@ -1422,6 +1473,91 @@ WebApiResponse WebCompanionServer::handle_move_drive_items(const std::string& bo
                    .dump()};
 }
 
+WebApiResponse WebCompanionServer::handle_delete_drive_items(const std::string& body) {
+  auto j = nlohmann::json::parse(body, nullptr, false);
+  if (j.is_discarded() || !j.is_object()) {
+    return {400, R"({"ok":false,"error":"invalid json"})"};
+  }
+  const std::string drive_id = trim_copy(j.value("drive", std::string{}));
+  if (drive_id.empty()) {
+    return {400, R"({"ok":false,"error":"drive required"})"};
+  }
+  LocalDriveInfo drv;
+  if (!find_drive_by_id(drive_id, drv)) {
+    return {404, R"({"ok":false,"error":"drive not found"})"};
+  }
+  if (drv.read_only) {
+    return {403, R"({"ok":false,"error":"drive is read-only"})"};
+  }
+  if (!j.contains("sources") || !j["sources"].is_array() || j["sources"].empty()) {
+    return {400, R"({"ok":false,"error":"sources array required"})"};
+  }
+  if (j["sources"].size() > 500) {
+    return {400, R"({"ok":false,"error":"too many items in single delete"})"};
+  }
+
+  std::error_code ec;
+  fs::path canon_root = fs::weakly_canonical(drv.mount_path, ec);
+  if (ec || !fs::exists(canon_root, ec) || !fs::is_directory(canon_root, ec)) {
+    return {404, R"({"ok":false,"error":"drive root unavailable"})"};
+  }
+
+  std::vector<std::pair<std::string, fs::path>> targets;
+  std::vector<std::string> seen_rel;
+  targets.reserve(j["sources"].size());
+
+  for (const auto& item : j["sources"]) {
+    if (!item.is_string()) {
+      return {400, R"({"ok":false,"error":"invalid source path"})"};
+    }
+    auto norm_src = normalize_relative_path(item.get<std::string>());
+    if (!norm_src.ok()) {
+      return {400, nlohmann::json{{"ok", false}, {"error", norm_src.error.message}}.dump()};
+    }
+    const std::string& src_rel = norm_src.value;
+    if (src_rel.empty()) {
+      return {400, R"({"ok":false,"error":"cannot delete drive root"})"};
+    }
+    if (is_protected_drive_path(src_rel)) {
+      return {403, R"({"ok":false,"error":"protected system folder cannot be deleted"})"};
+    }
+    if (std::find(seen_rel.begin(), seen_rel.end(), src_rel) != seen_rel.end()) {
+      continue;
+    }
+    seen_rel.push_back(src_rel);
+
+    fs::path raw_src = canon_root / fs::path(src_rel);
+    auto lstat = fs::symlink_status(raw_src, ec);
+    if (ec || !fs::exists(lstat)) {
+      return {404, nlohmann::json{{"ok", false}, {"error", "not found: " + src_rel}}.dump()};
+    }
+    if (fs::is_symlink(lstat)) {
+      return {403, R"({"ok":false,"error":"cannot delete symlink"})"};
+    }
+    fs::path canon_src = fs::weakly_canonical(raw_src, ec);
+    if (ec || !is_within_root(canon_root.string(), canon_src.string())) {
+      return {403, R"({"ok":false,"error":"path escapes drive root"})"};
+    }
+    if (!fs::is_regular_file(lstat) && !fs::is_directory(lstat)) {
+      return {400, nlohmann::json{{"ok", false}, {"error", "unsupported entry type: " + src_rel}}.dump()};
+    }
+    targets.emplace_back(src_rel, canon_src);
+  }
+
+  nlohmann::json deleted = nlohmann::json::array();
+  for (const auto& t : targets) {
+    fs::remove(t.second, ec);
+    if (ec) {
+      return {409, nlohmann::json{{"ok", false}, {"error", ec.message()}}.dump()};
+    }
+    deleted.push_back(t.first);
+  }
+  return {200, nlohmann::json{{"ok", true},
+                              {"deleted", deleted},
+                              {"count", targets.size()}}
+                   .dump()};
+}
+
 Error WebCompanionServer::start(const std::string& bind_host, std::uint16_t port) {
 #if !CRATEBRIDGE_HAVE_HTTPLIB
   (void)bind_host;
@@ -1650,6 +1786,14 @@ Error WebCompanionServer::start(const std::string& bind_host, std::uint16_t port
                                                               httplib::Response& res) {
     if (!check_origin(req, res)) return;
     auto r = handle_move_drive_items(req.body);
+    res.status = r.status;
+    res.set_content(r.json, "application/json");
+  });
+
+  impl_->server.Post("/api/drives/delete", [this, check_origin](const httplib::Request& req,
+                                                                httplib::Response& res) {
+    if (!check_origin(req, res)) return;
+    auto r = handle_delete_drive_items(req.body);
     res.status = r.status;
     res.set_content(r.json, "application/json");
   });

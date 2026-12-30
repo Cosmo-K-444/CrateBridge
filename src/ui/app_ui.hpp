@@ -169,6 +169,8 @@ class AppUi {
   void refresh_listing();
   void open_selected();
   void trigger_preview_play_stop();
+  void trigger_play_action();
+  void trigger_stop_action();
   void trigger_copy_selected();
   void open_copy_destination_picker();
   void start_copy_to_destination(bool is_local, const std::string& dest_id,

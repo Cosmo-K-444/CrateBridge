@@ -56,6 +56,7 @@ export default function App() {
     setDrives(nextDrives);
     setActiveTab((prevTab) => {
       if (prevTab !== 'browse') return prevTab;
+      if (activeDriveId === '__screenshots__') return 'browse';
       return nextDrives.some((d) => d.id === activeDriveId) ? 'browse' : 'mounts';
     });
   }, [activeDriveId]);
@@ -109,7 +110,17 @@ export default function App() {
   }, [refreshStatus, refreshTags, refreshDrives]);
 
   const versionText = status?.version || readBootVersion();
-  const activeDrive = drives.find((d) => d.id === activeDriveId) || null;
+  const activeDrive: LocalDrive | null =
+    activeDriveId === '__screenshots__'
+      ? {
+          id: '__screenshots__',
+          label: 'Screenshots',
+          read_only: false,
+          has_space_info: false,
+          free_bytes: 0,
+          total_bytes: 0,
+        }
+      : drives.find((d) => d.id === activeDriveId) || null;
   const connectedCount = status?.profiles.filter((p) => p.connected).length || 0;
 
   return (
@@ -175,6 +186,14 @@ export default function App() {
             onClick={() => setActiveTab('tags')}
           >
             Tags
+          </button>
+          <button
+            type="button"
+            data-tab="screenshots"
+            className={`sidebar-page${activeTab === 'browse' && activeDriveId === '__screenshots__' ? ' active' : ''}`}
+            onClick={() => void openDriveFolder('__screenshots__', '')}
+          >
+            Screenshots
           </button>
           <button
             type="button"

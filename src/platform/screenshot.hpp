@@ -5,10 +5,17 @@
 #include <vector>
 
 #include "core/error.hpp"
+#include "local/local_source.hpp"
 
 namespace cratebridge {
 
 class DisplayBackend;
+
+// Resolves the default writable screenshots directory on Internal User storage
+// (<writable User drive>/CrateBridge/screenshots), falling back to the first
+// writable local drive's CrateBridge/screenshots, then /tmp/cratebridge-screenshots.
+std::string resolve_default_screenshots_dir(const std::vector<LocalDriveInfo>& drives);
+std::string resolve_default_screenshots_dir();
 
 // Saves a tightly packed RGB888 buffer to a PNG file using stb_image_write.h.
 Error save_rgb_png(const std::string& path,

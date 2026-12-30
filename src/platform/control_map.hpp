@@ -13,7 +13,9 @@ enum class ControlAction {
   OpenOrSelect,       // Data encoder push
   MoveSelection,      // Cursor arrows
   StepFolder,         // + / - buttons
-  PlayStopAudition,   // Play / Stop button
+  PlayStopAudition,   // Play / Stop toggle
+  PlayAudition,       // Hardware Play button (Note 82)
+  StopAudition,       // Hardware Stop button (Note 81)
   ToggleWarp,         // SHIFT + Play/Stop
   TriggerPad,         // Pads 1-16 (audition first 16 visible files, or Kit Builder pads)
   AdjustSeekOffset,   // Q-Link 1
@@ -21,8 +23,9 @@ enum class ControlAction {
   AdjustPitchSemi,    // Q-Link 3
   AdjustPreviewVol,   // Q-Link 4
   QLinkTouch,         // Capacitive touch Notes 84-87: (idx << 1) | (pressed ? 1 : 0)
-  ExitOverlay,        // Hardware Menu button -> request_exit()
-  TakeScreenshot,     // Hardware Full Level button (Note 116) -> trigger_screenshot()
+  ToggleQLinkBank,    // Hardware Q-Link/Edit button (Note 0) -> Bank 1/2 in Stems
+  ExitOverlay,        // Hardware Menu button (Note 52) -> request_exit()
+  TakeScreenshot,     // Hardware Full Level button (Note 39) -> trigger_screenshot()
 };
 
 enum class HardwareControlId {
@@ -35,12 +38,15 @@ enum class HardwareControlId {
   Plus,
   Minus,
   PlayStop,
+  PlayButton,
+  StopButton,
   Pad,
   QLink1,
   QLink2,
   QLink3,
   QLink4,
   QLinkTouch,
+  QLinkBankToggle,
   MenuButton,
   FullLevelButton,
 };

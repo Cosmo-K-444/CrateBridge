@@ -180,14 +180,6 @@ int main(int argc, char** argv) {
 
   if (!explicit_shot_dir.empty()) {
     state.settings.screenshot_dir = explicit_shot_dir;
-  } else if (!log_file_path.empty()) {
-    std::filesystem::path lp(log_file_path);
-    if (lp.has_parent_path()) {
-      state.settings.screenshot_dir = (lp.parent_path() / "screenshots").string();
-    }
-  }
-  if (state.settings.screenshot_dir.empty()) {
-    state.settings.screenshot_dir = "/tmp/cratebridge-screenshots";
   }
 
   auto reg = cratebridge::SourceRegistry::create_default();

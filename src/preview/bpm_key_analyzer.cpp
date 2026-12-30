@@ -76,8 +76,38 @@ bool parse_key_from_filename(const std::string& name, std::string& out_key) {
   auto dot = stem.find_last_of('.');
   if (dot != std::string::npos && dot > 0) stem = stem.substr(0, dot);
 
+  bool has_upper = false;
+  bool has_lower = false;
+  for (unsigned char ch : stem) {
+    if (std::isupper(ch)) has_upper = true;
+    else if (std::islower(ch)) has_lower = true;
+  }
+  const bool is_all_caps = has_upper && !has_lower;
+
+  // Priority 1: explicit key token right after "<digits>[_- ]*BPM[_- ]+".
+  static const std::regex re_post_bpm(
+      R"([0-9]+(?:\.[0-9]+)?[ \t_-]*[Bb][Pp][Mm][ \t_-]+([A-Ga-g])([#b]?)(?:[ \t]*([Mm][Aa][Jj](?:[Oo][Rr])?|[Mm][Ii][Nn](?:[Oo][Rr])?|m|M)(?:[79])?)?(?=[_\-\s.)\]]|$))");
+  std::smatch bpm_m;
+  if (std::regex_search(stem, bpm_m, re_post_bpm)) {
+    std::string norm;
+    norm.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(bpm_m[1].str()[0]))));
+    if (bpm_m[2].matched && !bpm_m[2].str().empty()) {
+      norm.push_back(bpm_m[2].str()[0]);
+    }
+    std::string suf = bpm_m[3].matched ? bpm_m[3].str() : std::string{};
+    std::string suf_low = suf;
+    std::transform(suf_low.begin(), suf_low.end(), suf_low.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (suf_low == "m" || suf_low == "min" || suf_low == "minor") {
+      norm.push_back('m');
+    }
+    out_key = std::move(norm);
+    return true;
+  }
+
+  // Priority 2: general separated key tokens (ALL-CAPS stems also map <NOTE>M to minor).
   static const std::regex re_key(
-      R"((?:^|[_\-\s(\[])(([A-G])([#b]?)(?:[ \t]*(maj(?:or)?|min(?:or)?|m)(?:[79])?)?|([a-g])(?:([#b])(?:[ \t]*(maj(?:or)?|min(?:or)?|m)(?:[79])?)?|[ \t]*(maj(?:or)?|min(?:or)?|m)(?:[79])?))(?:(?=[_\-\s.)\]])|$))");
+      R"((?:^|[_\-\s(\[])(([A-G])([#b]?)(?:[ \t]*([Mm][Aa][Jj](?:[Oo][Rr])?|[Mm][Ii][Nn](?:[Oo][Rr])?|m|M)(?:[79])?)?|([a-g])(?:([#b])(?:[ \t]*([Mm][Aa][Jj](?:[Oo][Rr])?|[Mm][Ii][Nn](?:[Oo][Rr])?|m)(?:[79])?)?|[ \t]*([Mm][Aa][Jj](?:[Oo][Rr])?|[Mm][Ii][Nn](?:[Oo][Rr])?|m)(?:[79])?))(?:(?=[_\-\s.)\]])|$))");
 
   int best_score = 0;
   std::string best_key;
@@ -90,6 +120,10 @@ bool parse_key_from_filename(const std::string& name, std::string& out_key) {
       root_ch = m[2].str()[0];
       if (m[3].matched && !m[3].str().empty()) acc_ch = m[3].str()[0];
       if (m[4].matched) qual = m[4].str();
+      // Ignore mixed-case "<NOTE>M" unless the stem is ALL-CAPS (avoids FM/AM non-key tokens).
+      if (qual == "M" && !is_all_caps) {
+        qual.clear();
+      }
     } else if (m[5].matched) {
       root_ch = m[5].str()[0];
       if (m[6].matched && !m[6].str().empty()) acc_ch = m[6].str()[0];

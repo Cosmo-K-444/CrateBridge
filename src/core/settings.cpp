@@ -34,6 +34,9 @@ Error AppSettings::save_to_file(const std::string& path) const {
   if (!stems_export_dir.empty()) {
     j["stems_export_dir"] = stems_export_dir;
   }
+  if (!screenshot_dir.empty()) {
+    j["screenshot_dir"] = screenshot_dir;
+  }
   j["warp"] = {
       {"bpm_warp_enabled", warp.bpm_warp_enabled},
       {"pitch_warp_enabled", warp.pitch_warp_enabled},
@@ -114,6 +117,7 @@ Result<AppSettings> AppSettings::load_from_file(const std::string& path) {
   s.stems_algorithm = j.value("stems_algorithm", std::string("fast_dsp"));
   if (s.stems_algorithm.empty()) s.stems_algorithm = "fast_dsp";
   s.stems_export_dir = j.value("stems_export_dir", std::string{});
+  s.screenshot_dir = j.value("screenshot_dir", std::string{});
 
   if (j.contains("warp") && j["warp"].is_object()) {
     const auto& w = j["warp"];

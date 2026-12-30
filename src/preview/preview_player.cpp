@@ -162,9 +162,11 @@ Error PreviewPlayer::load_and_prepare(RemoteSource& source, const Node& node,
         lp.skipped_low_confidence_bpm || lp.skipped_low_confidence_key;
     position_sec_.store(0.0);
     {
-      char logbuf[224];
+      char logbuf[256];
+      const std::string base_name = fs::path(node.name).filename().string();
       std::snprintf(logbuf, sizeof(logbuf),
-                    "key=%s src=%s conf=%.2f target=%s semi=%.2f",
+                    "file=%s key=%s src=%s conf=%.2f target=%s semi=%.2f",
+                    base_name.empty() ? "(none)" : base_name.c_str(),
                     sample_info_.key.empty() ? "(none)" : sample_info_.key.c_str(),
                     to_string(sample_info_.key_source).c_str(),
                     static_cast<double>(sample_info_.key_confidence),

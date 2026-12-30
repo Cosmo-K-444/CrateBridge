@@ -109,6 +109,7 @@ class WebCompanionServer {
                                           const std::string& data,
                                           bool overwrite = false);
   WebApiResponse handle_move_drive_items(const std::string& body);
+  WebApiResponse handle_delete_drive_items(const std::string& body);
 
  private:
   struct DriveEntry {
@@ -117,6 +118,7 @@ class WebCompanionServer {
   };
 
   std::string copy_tags_path_locked() const;
+  std::string resolve_screenshots_dir() const;
   std::vector<DriveEntry> current_drives() const;
   bool find_drive_by_id(const std::string& drive_id, LocalDriveInfo& out_drive) const;
 

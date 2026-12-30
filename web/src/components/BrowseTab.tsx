@@ -106,15 +106,28 @@ export function BrowseTab({
   const [moveChooseDest, setMoveChooseDest] = useState(false);
   const [moveOverwrite, setMoveOverwrite] = useState(false);
   const [moveErr, setMoveErr] = useState('');
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteErr, setDeleteErr] = useState('');
 
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const dragGhostRef = useRef<HTMLDivElement | null>(null);
+  const prevNavRef = useRef({ driveId: '', relPath: '' });
   const nextJobIdRef = useRef(1);
   const activeContextRef = useRef({ driveId: drive.id, relPath });
   activeContextRef.current = { driveId: drive.id, relPath };
 
   useEffect(() => {
-    setSelectedIds([]);
-    setAnchorIndex(-1);
+    const navChanged =
+      prevNavRef.current.driveId !== drive.id ||
+      prevNavRef.current.relPath !== relPath;
+    prevNavRef.current = { driveId: drive.id, relPath };
+    if (navChanged) {
+      setSelectedIds([]);
+      setAnchorIndex(-1);
+      return;
+    }
+    const valid = new Set(entries.map((e) => e.id));
+    setSelectedIds((prev) => prev.filter((id) => valid.has(id)));
   }, [drive.id, relPath, entries]);
 
   useEffect(() => {
@@ -293,6 +306,26 @@ export function BrowseTab({
     await onOpenFolder(drive.id, relPath);
   };
 
+  const commitDelete = async () => {
+    const targets = entries.filter((e) => selectedIds.includes(e.id)).map((e) => e.id);
+    if (targets.length === 0) return;
+    const res = await fetch('/api/drives/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ drive: drive.id, sources: targets }),
+    });
+    const data = await res.json().catch(() => ({ ok: false, error: 'invalid response' }));
+    if (!res.ok) {
+      setDeleteErr(data.error || 'Delete failed');
+      return;
+    }
+    setDeleteOpen(false);
+    setSelectedIds([]);
+    setAnchorIndex(-1);
+    onSetMsg({ text: `Deleted ${data.count || 0} item(s).`, tone: '' });
+    await onOpenFolder(drive.id, relPath, false);
+  };
+
   const handleRowClick = (
     ev: React.MouseEvent<HTMLTableRowElement>,
     entryId: string,
@@ -375,6 +408,16 @@ export function BrowseTab({
             }
           >
             Move to...
+          </button>
+          <button
+            type="button"
+            disabled={drive.read_only || selEntries.length === 0}
+            onClick={() => {
+              setDeleteErr('');
+              setDeleteOpen(true);
+            }}
+          >
+            Delete
           </button>
           <input
             ref={uploadInputRef}
@@ -561,13 +604,20 @@ export function BrowseTab({
                         ev.preventDefault();
                         return;
                       }
-                      const mv = canDragMove
-                        ? (selectedIds.includes(entry.id) ? selectedIds.slice() : [entry.id])
-                        : [];
+                      window.getSelection()?.removeAllRanges();
+                      const isPartOfMultiSel =
+                        selectedIds.length > 1 && selectedIds.includes(entry.id);
+                      const dragIds = isPartOfMultiSel ? selectedIds.slice() : [entry.id];
+                      const mv = canDragMove ? dragIds : [];
                       if (mv.length > 0) setDragMovePaths(mv);
                       if (ev.dataTransfer) {
                         ev.dataTransfer.effectAllowed = canDragMove ? 'copyMove' : 'copy';
-                        if (canDragOut && (mv.length <= 1)) {
+                        if (dragGhostRef.current) {
+                          dragGhostRef.current.textContent =
+                            dragIds.length > 1 ? `${dragIds.length} items` : entry.name;
+                          ev.dataTransfer.setDragImage(dragGhostRef.current, 14, 14);
+                        }
+                        if (canDragOut && dragIds.length === 1) {
                           const safeName = entry.name.replace(/:/g, '_');
                           const dlUrl =
                             `${window.location.origin}/api/drives/download` +
@@ -629,6 +679,30 @@ export function BrowseTab({
           </tbody>
         </table>
       </div>
+
+      <div ref={dragGhostRef} className="drag-ghost" aria-hidden="true" />
+
+      {deleteOpen && (
+        <div id="deleteModal" className="modal-back">
+          <div className="panel modal-card">
+            <div className="panel-head">
+              <h2>Delete Items</h2>
+            </div>
+            <div className="item-meta" style={{ color: 'var(--text)', fontSize: '0.92rem' }}>
+              {`Delete ${selEntries.length} selected item(s)?`}
+            </div>
+            {deleteErr && <div className="msg err">{deleteErr}</div>}
+            <div className="row" style={{ justifyContent: 'flex-end', marginTop: '0.8rem' }}>
+              <button type="button" onClick={() => setDeleteOpen(false)}>
+                Cancel
+              </button>
+              <button type="button" className="primary" onClick={() => void commitDelete()}>
+                Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {moveOpen && (
         <div id="moveModal" className="modal-back">

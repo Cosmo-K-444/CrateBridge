@@ -366,14 +366,27 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
     std::uint8_t d2 = (needed == 2u) ? ps.data[1] : 0u;
     msgs_rx_.fetch_add(1);
 
-    if (msg_type == 0x90u && d2 > 0u && d1 >= 36u && d1 <= 51u) {
-      events.push_back(ControlMap::map(HardwareControlId::Pad,
-                                       static_cast<int>(d1 - 36u), shift_held_));
-    } else if (msg_type == 0x90u && d2 > 0u && d1 == 116u) {
-      // Full Level button (MPC note 116 / 0x74) -> Screenshot.
+    if (msg_type == 0x90u && d2 > 0u && d1 == 39u) {
+      // Full Level button (MPC One G2 note 39 / 0x27) -> Screenshot (before pad range 36..51).
       events.push_back(ControlMap::map(HardwareControlId::FullLevelButton, 1, shift_held_));
     } else if (msg_type == 0x90u && d2 > 0u && is_configured_exit_note(d1)) {
       events.push_back(ControlMap::map(HardwareControlId::MenuButton, 1, shift_held_));
+    } else if (msg_type == 0x90u && d2 > 0u && d1 == 0u) {
+      // Q-Link/Edit button (note 0 / 0x00) -> toggle Q-Link Bank 1/2 in Stems.
+      events.push_back(ControlMap::map(HardwareControlId::QLinkBankToggle, 1, shift_held_));
+    } else if (msg_type == 0x90u && d2 > 0u && d1 == 82u) {
+      // Play button (note 82 / 0x52).
+      events.push_back(ControlMap::map(HardwareControlId::PlayButton, 1, shift_held_));
+    } else if (msg_type == 0x90u && d2 > 0u && d1 == 81u) {
+      // Stop button (note 81 / 0x51).
+      events.push_back(ControlMap::map(HardwareControlId::StopButton, 1, shift_held_));
+    } else if ((msg_type == 0x80u || (msg_type == 0x90u && d2 == 0u)) &&
+               (d1 == 39u || d1 == 0u || d1 == 81u || d1 == 82u ||
+                is_configured_exit_note(d1))) {
+      // Ignore releases for mapped hardware buttons (do not spam unmapped ring).
+    } else if (msg_type == 0x90u && d2 > 0u && d1 >= 36u && d1 <= 51u) {
+      events.push_back(ControlMap::map(HardwareControlId::Pad,
+                                       static_cast<int>(d1 - 36u), shift_held_));
     } else if (d1 >= 84u && d1 <= 87u &&
                ((msg_type == 0x90u && d2 > 0u) || msg_type == 0x80u ||
                 (msg_type == 0x90u && d2 == 0u))) {

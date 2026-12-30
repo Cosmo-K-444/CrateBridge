@@ -2354,9 +2354,14 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
           self->state_.settings.warp.target_key.empty() ? std::string("C")
                                                         : self->state_.settings.warp.target_key,
           static_cast<double>(self->pitch_override_semitones_));
-      char logbuf[224];
+      char logbuf[256];
+      std::string sample_base;
+      if (self->svc_.player) {
+        sample_base = std::filesystem::path(self->svc_.player->loaded_node_id()).filename().string();
+      }
       std::snprintf(logbuf, sizeof(logbuf),
-                    "key_toggle=%s orig_key=%s src=%s conf=%.2f semi=%.2f",
+                    "file=%s key_toggle=%s orig_key=%s src=%s conf=%.2f semi=%.2f",
+                    sample_base.empty() ? "(none)" : sample_base.c_str(),
                     self->state_.settings.warp.pitch_warp_enabled ? "ON" : "OFF",
                     sinfo.key.empty() ? "(none)" : sinfo.key.c_str(),
                     to_string(sinfo.key_source).c_str(),
@@ -2959,17 +2964,25 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
     float r = static_cast<float>(lv_arc_get_value(a)) / 100.0f;
-    if (self->active_screen_ == UiScreen::Stems && self->qlink_bank_ == QLinkBank::Bank2) {
-      r = std::clamp(r, self->stems_start_ratio_, self->stems_end_ratio_);
-      self->stems_zoom_anchor_ = StemsZoomAnchor::Playhead;
+    if (self->active_screen_ == UiScreen::Stems) {
+      if (self->stems_source_solo_) {
+        r = std::clamp(r, self->stems_start_ratio_, self->stems_end_ratio_);
+      }
+      if (self->qlink_bank_ == QLinkBank::Bank2) {
+        self->stems_zoom_anchor_ = StemsZoomAnchor::Playhead;
+      }
     }
     self->seek_ratio_ = std::clamp(r, 0.0f, 1.0f);
     self->last_stopped_ratio_ = static_cast<double>(self->seek_ratio_);
     if (self->svc_.player && self->svc_.player->metadata().duration_sec > 0.0) {
       self->svc_.player->seek(static_cast<double>(self->seek_ratio_) *
                               self->svc_.player->metadata().duration_sec);
-      if (self->active_screen_ == UiScreen::Stems && self->stems_wave_panel_) {
-        lv_obj_invalidate(static_cast<lv_obj_t*>(self->stems_wave_panel_));
+      if (self->active_screen_ == UiScreen::Stems) {
+        if (self->stems_source_solo_ && self->stems_wave_panel_) {
+          lv_obj_invalidate(static_cast<lv_obj_t*>(self->stems_wave_panel_));
+        } else if (!self->stems_source_solo_) {
+          self->rebuild_stems_output_list();
+        }
       } else {
         self->invalidate_waveform_for_node(self->loaded_waveform_node_id_);
       }
@@ -5656,11 +5669,13 @@ void AppUi::update_virtual_rows() {
       }
       meta = node_type_tag(n);
       if (n.kind == NodeKind::File && n.size > 0) meta += " | " + format_size(n.size);
+      double cached_dur_sec = 0.0;
       if (is_aud && !row_skey.empty()) {
         std::string ck = make_peak_cache_key(row_skey, n);
         std::lock_guard<std::mutex> lock(peak_mutex_);
         auto it = peak_cache_.find(ck);
         if (it != peak_cache_.end() && it->second.loaded) {
+          cached_dur_sec = it->second.meta.duration_sec;
           std::string am = format_audio_meta_short(it->second.meta);
           if (!am.empty()) meta = am + " | " + meta;
         }
@@ -5674,6 +5689,8 @@ void AppUi::update_virtual_rows() {
                              : (static_cast<double>(seek_ratio_) * dur_sec);
         pos_sec = std::clamp(pos_sec, 0.0, dur_sec);
         meta = format_time_ms(pos_sec) + " / " + format_time_ms(dur_sec) + " | " + meta;
+      } else if (is_aud && is_sel && cached_dur_sec > 0.0) {
+        meta = "0:00 / " + format_time_ms(cached_dur_sec) + " | " + meta;
       }
     }
     if (slot.tags_lbl) {
@@ -5736,10 +5753,12 @@ void AppUi::invalidate_waveform_for_node(const std::string& node_id) {
       if (is_audio_node(n) && slot.meta) {
         std::string meta = node_type_tag(n);
         if (n.size > 0) meta += " | " + format_size(n.size);
+        double cached_dur_sec = 0.0;
         std::string ck = make_peak_cache_key(skey, n);
         std::lock_guard<std::mutex> lock(peak_mutex_);
         auto it = peak_cache_.find(ck);
         if (it != peak_cache_.end() && it->second.loaded) {
+          cached_dur_sec = it->second.meta.duration_sec;
           std::string am = format_audio_meta_short(it->second.meta);
           if (!am.empty()) meta = am + " | " + meta;
         }
@@ -5752,6 +5771,8 @@ void AppUi::invalidate_waveform_for_node(const std::string& node_id) {
                                : (static_cast<double>(seek_ratio_) * dur_sec);
           pos_sec = std::clamp(pos_sec, 0.0, dur_sec);
           meta = format_time_ms(pos_sec) + " / " + format_time_ms(dur_sec) + " | " + meta;
+        } else if (slot.bound_index == selected_index_ && cached_dur_sec > 0.0) {
+          meta = "0:00 / " + format_time_ms(cached_dur_sec) + " | " + meta;
         }
         lv_label_set_text(static_cast<lv_obj_t*>(slot.meta), meta.c_str());
       }
@@ -5798,6 +5819,11 @@ void AppUi::select_and_autoplay_row(int idx, bool immediate_play, bool from_zero
     preview_loading_ = false;
     loaded_waveform_node_id_.clear();
     last_playhead_px_ = -1;
+    last_playhead_sec_ = -1;
+    seek_ratio_ = 0.0f;
+    last_stopped_ratio_ = 0.0;
+    pending_seek_apply_ = false;
+    last_seek_settle_until_ms_ = 0;
     if (svc_.player) svc_.player->clear_loaded_node();
     if (!prev_loaded.empty()) invalidate_waveform_for_node(prev_loaded);
   }
@@ -5839,6 +5865,10 @@ void AppUi::select_and_autoplay_row(int idx, bool immediate_play, bool from_zero
 }
 
 void AppUi::trigger_encoder_click() {
+  if (active_screen_ == UiScreen::Stems) {
+    trigger_preview_play_stop();
+    return;
+  }
   if (selected_index_ < 0 || static_cast<std::size_t>(selected_index_) >= entries_.size()) {
     return;
   }
@@ -6664,6 +6694,8 @@ void AppUi::stop_preview_for_navigation() {
   loaded_waveform_node_id_.clear();
   last_playhead_px_ = -1;
   last_playhead_sec_ = -1;
+  seek_ratio_ = 0.0f;
+  last_stopped_ratio_ = 0.0;
   if (svc_.player) svc_.player->clear_loaded_node();
   update_transport_labels();
 }
@@ -6775,23 +6807,27 @@ void AppUi::open_selected() {
   }
 }
 
-void AppUi::trigger_preview_play_stop() {
-  if (!svc_.player) return;
-  if (preview_loading_ || svc_.player->is_playing()) {
-    stop_audio_playback();
-    preview_loading_ = false;
-    stems_playing_stem_id_.clear();
-    update_transport_labels();
-    if (active_screen_ == UiScreen::Stems) {
-      rebuild_stems_output_list();
-      if (stems_wave_panel_) lv_obj_invalidate(static_cast<lv_obj_t*>(stems_wave_panel_));
-    } else {
-      invalidate_waveform_for_node(loaded_waveform_node_id_);
-    }
-    return;
+void AppUi::trigger_stop_action() {
+  autoplay_pending_ = false;
+  stop_audio_playback();
+  preview_loading_ = false;
+  stems_playing_stem_id_.clear();
+  update_transport_labels();
+  if (active_screen_ == UiScreen::Stems) {
+    rebuild_stems_output_list();
+    if (stems_wave_panel_) lv_obj_invalidate(static_cast<lv_obj_t*>(stems_wave_panel_));
+  } else {
+    invalidate_waveform_for_node(loaded_waveform_node_id_);
   }
+}
+
+void AppUi::trigger_play_action() {
+  if (!svc_.player) return;
   if (active_screen_ == UiScreen::Stems) {
     if (!stems_has_sample_ || stems_source_decoded_.empty()) return;
+    if (stems_source_solo_ && (playback_starting_ || preview_loading_ || svc_.player->is_playing())) {
+      return;
+    }
     stop_audio_playback();
     stems_playing_stem_id_.clear();
     stems_source_solo_ = true;
@@ -6807,6 +6843,20 @@ void AppUi::trigger_preview_play_stop() {
     start_audio_playback(start_r);
     update_transport_labels();
     rebuild_stems_output_list();
+    return;
+  }
+  if (preview_loading_ || playback_starting_ || svc_.player->is_playing()) return;
+  trigger_preview_play_stop();
+}
+
+void AppUi::trigger_preview_play_stop() {
+  if (!svc_.player) return;
+  if (preview_loading_ || playback_starting_ || svc_.player->is_playing()) {
+    trigger_stop_action();
+    return;
+  }
+  if (active_screen_ == UiScreen::Stems) {
+    trigger_play_action();
     return;
   }
   if (selected_index_ < 0 || static_cast<std::size_t>(selected_index_) >= entries_.size()) {
@@ -7126,7 +7176,10 @@ void AppUi::trigger_screenshot() {
     show_error_status("Screenshot failed: no display backend.");
     return;
   }
-  auto res = capture_drm_screenshot(*svc_.display, state_.settings.screenshot_dir);
+  const std::string shot_dir = !state_.settings.screenshot_dir.empty()
+                                   ? state_.settings.screenshot_dir
+                                   : resolve_default_screenshots_dir();
+  auto res = capture_drm_screenshot(*svc_.display, shot_dir);
   if (res.ok()) {
     show_warp_indicator("", offer_signalsmith_switch_);
     show_transient_status("Screenshot saved: " + res.value);
@@ -8406,16 +8459,13 @@ void AppUi::play_stop_stem_solo(std::size_t idx) {
   if (!svc_.player || idx >= stems_outputs_.size()) return;
   const std::string target_id = stems_outputs_[idx].id;
   if (!stems_source_solo_ && stems_playing_stem_id_ == target_id &&
-      (svc_.player->is_playing() || preview_loading_)) {
-    stop_audio_playback();
-    stems_playing_stem_id_.clear();
-    stems_source_solo_ = true;
-    update_transport_labels();
-    rebuild_stems_output_list();
+      (svc_.player->is_playing() || preview_loading_ || playback_starting_)) {
+    trigger_stop_action();
     return;
   }
 
   stop_audio_playback();
+  preview_loading_ = false;
   stems_source_solo_ = false;
   stems_playing_stem_id_ = target_id;
   loaded_waveform_node_id_ = "__stem:" + target_id;
@@ -8887,12 +8937,34 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
   switch (ev.action) {
     case ControlAction::ScrollList: {
       const int step = (ev.value >= 0) ? 1 : -1;
+      if (active_screen_ == UiScreen::Stems) {
+#if CRATEBRIDGE_HAVE_LVGL
+        if (stems_output_list_) {
+          lv_obj_t* list = static_cast<lv_obj_t*>(stems_output_list_);
+          const int sy = std::max(0, static_cast<int>(lv_obj_get_scroll_y(list)));
+          lv_obj_scroll_to_y(list, std::max(0, sy + step * 56), LV_ANIM_OFF);
+        }
+#else
+        (void)step;
+#endif
+        break;
+      }
       if (entries_.empty()) break;
       int next = std::clamp(selected_index_ + step, 0, static_cast<int>(entries_.size()) - 1);
       select_and_autoplay_row(next, false, true);
       break;
     }
     case ControlAction::MoveSelection: {
+      if (active_screen_ == UiScreen::Stems) {
+#if CRATEBRIDGE_HAVE_LVGL
+        if (stems_output_list_) {
+          lv_obj_t* list = static_cast<lv_obj_t*>(stems_output_list_);
+          const int sy = std::max(0, static_cast<int>(lv_obj_get_scroll_y(list)));
+          lv_obj_scroll_to_y(list, std::max(0, sy + (ev.value >= 0 ? 56 : -56)), LV_ANIM_OFF);
+        }
+#endif
+        break;
+      }
       if (entries_.empty()) break;
       int next = std::clamp(selected_index_ + (ev.value >= 0 ? 1 : -1),
                             0, static_cast<int>(entries_.size()) - 1);
@@ -8908,6 +8980,17 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
       break;
     case ControlAction::PlayStopAudition:
       trigger_preview_play_stop();
+      break;
+    case ControlAction::PlayAudition:
+      trigger_play_action();
+      break;
+    case ControlAction::StopAudition:
+      trigger_stop_action();
+      break;
+    case ControlAction::ToggleQLinkBank:
+      if (active_screen_ == UiScreen::Stems) {
+        set_qlink_bank(qlink_bank_ == QLinkBank::Bank1 ? QLinkBank::Bank2 : QLinkBank::Bank1);
+      }
       break;
     case ControlAction::ToggleWarp: {
       bool next = !state_.settings.warp.bpm_warp_enabled;
@@ -8971,11 +9054,15 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
                                   svc_.player->metadata().duration_sec > 0.0);
       const double live_ratio = can_seed_live ? svc_.player->position_ratio() : 0.0;
       apply_qlink_seek_delta(seek_ratio_, can_seed_live, live_ratio, ev.value);
-      if (bank2) {
-        seek_ratio_ = std::clamp(seek_ratio_, stems_start_ratio_, stems_end_ratio_);
+      if (active_screen_ == UiScreen::Stems) {
+        if (stems_source_solo_) {
+          seek_ratio_ = std::clamp(seek_ratio_, stems_start_ratio_, stems_end_ratio_);
 #if CRATEBRIDGE_HAVE_LVGL
-        if (stems_wave_panel_) lv_obj_invalidate(static_cast<lv_obj_t*>(stems_wave_panel_));
+          if (stems_wave_panel_) lv_obj_invalidate(static_cast<lv_obj_t*>(stems_wave_panel_));
 #endif
+        } else {
+          rebuild_stems_output_list();
+        }
       }
       last_stopped_ratio_ = static_cast<double>(seek_ratio_);
       pending_seek_ratio_ = seek_ratio_;

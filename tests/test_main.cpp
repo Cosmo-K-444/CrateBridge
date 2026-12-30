@@ -2225,12 +2225,69 @@ void test_vault_controls_ui_web_and_kit_builder() {
                 R"({"drive":"user","sources":["Sorted/Snare01.wav"],"dest_dir":"Trash"})")
                 .status == 403);
 
-      // HTML verification: Drives appear above Mounts, move API wired, zero inline onclick=", zero inline <audio>.
+      // Screenshots virtual drive ("__screenshots__") & delete API checks.
+      {
+        AppState sh_state;
+        CredentialVault sh_vault((tmp / "sh_vault.enc").string(), (tmp / "sh_auto").string());
+        fs::path shots_root = tmp / "user_shots_root";
+        fs::path sh_ro_drv = tmp / "sh_ro_drv";
+        fs::create_directories(shots_root);
+        fs::create_directories(sh_ro_drv);
+        sh_state.settings.screenshot_dir = (shots_root / "CrateBridge" / "screenshots").string();
+        WebCompanionServer sh_srv(sh_state, sh_vault);
+        sh_srv.set_drive_discoverer([&]() -> std::vector<LocalDriveInfo> {
+          return std::vector<LocalDriveInfo>{
+              LocalDriveInfo{"User", shots_root.string(), "user", true, false, true, false, 0, 0},
+              LocalDriveInfo{"SDCard", sh_ro_drv.string(), "sd", true, true, false, false, 0, 0},
+          };
+        });
+
+        // Resolve helper checks: User drive preferred -> other writable -> /tmp fallback.
+        CHECK(resolve_default_screenshots_dir({
+                  LocalDriveInfo{"SD", sh_ro_drv.string(), "sd", true, false, false, false, 0, 0},
+                  LocalDriveInfo{"User", shots_root.string(), "user", true, false, true, false, 0, 0},
+              }) == (shots_root / "CrateBridge" / "screenshots").string());
+        CHECK(resolve_default_screenshots_dir({
+                  LocalDriveInfo{"RO", sh_ro_drv.string(), "ro", true, true, false, false, 0, 0},
+              }) == "/tmp/cratebridge-screenshots");
+
+        // Before first screenshot exists, __screenshots__ still lists cleanly with 0 entries.
+        auto empty_sh = sh_srv.handle_browse_drive("__screenshots__", "");
+        CHECK(empty_sh.status == 200);
+        CHECK(empty_sh.json.find("\"entries\":[]") != std::string::npos);
+
+        fs::create_directories(sh_state.settings.screenshot_dir);
+        fs::create_directories(fs::path(sh_state.settings.screenshot_dir) / "SubNonEmpty");
+        {
+          std::ofstream p1((fs::path(sh_state.settings.screenshot_dir) / "shot-20261231-010203.png").string(),
+                           std::ios::binary);
+          p1 << "PNGDATA";
+          std::ofstream p2((fs::path(sh_state.settings.screenshot_dir) / "SubNonEmpty" / "keep.png").string(),
+                           std::ios::binary);
+          p2 << "KEEP";
+        }
+        auto list_sh = sh_srv.handle_browse_drive("__screenshots__", "");
+        CHECK(list_sh.status == 200 && list_sh.json.find("shot-20261231-010203.png") != std::string::npos);
+        auto dl_sh = sh_srv.handle_download_drive_file("__screenshots__", "shot-20261231-010203.png");
+        CHECK(dl_sh.status == 200 && dl_sh.body == "PNGDATA");
+
+        // Delete safety guards + valid deletion on __screenshots__.
+        CHECK(sh_srv.handle_delete_drive_items(R"({"drive":"__screenshots__","sources":["../escape"]})").status == 400);
+        CHECK(sh_srv.handle_delete_drive_items(R"({"drive":"__screenshots__","sources":["SubNonEmpty"]})").status == 409);
+        auto del_ok = sh_srv.handle_delete_drive_items(
+            R"({"drive":"__screenshots__","sources":["shot-20261231-010203.png"]})");
+        CHECK(del_ok.status == 200);
+        CHECK(!fs::exists(fs::path(sh_state.settings.screenshot_dir) / "shot-20261231-010203.png"));
+      }
+
+      // HTML verification: Drives appear above Mounts, move/delete APIs wired, zero inline onclick=", zero inline <audio>.
       std::string html = WebCompanionServer::render_html_page(w_dst_state);
       auto p_drv = html.find("id:\"driveNavList\"");
       auto p_mnt = html.find("\"data-tab\":\"mounts\"");
       CHECK(p_drv != std::string::npos && p_mnt != std::string::npos && p_drv < p_mnt);
       CHECK(html.find("/api/drives/move") != std::string::npos);
+      CHECK(html.find("/api/drives/delete") != std::string::npos);
+      CHECK(html.find("\"data-tab\":\"screenshots\"") != std::string::npos);
       CHECK(html.find("browseBreadcrumbs") != std::string::npos);
       CHECK(html.find("browseDropzone") != std::string::npos);
       CHECK(html.find("entry-ico") != std::string::npos);
@@ -2242,16 +2299,18 @@ void test_vault_controls_ui_web_and_kit_builder() {
       CHECK(html.find("<audio") == std::string::npos);
     }
 
-    // preview_volume persistence round-trip + AppUi navigation stopping active preview.
+    // preview_volume & screenshot_dir persistence round-trip + AppUi navigation stopping active preview.
     {
       AppSettings vs;
       vs.preview_volume = 0.64f;
+      vs.screenshot_dir = "/storage/CrateBridge/screenshots";
       vs.warp.target_key = "";
       std::string vp = (tmp / "vol-settings.json").string();
       CHECK(vs.save_to_file(vp).ok());
       auto loaded_vs = AppSettings::load_from_file(vp);
       CHECK(loaded_vs.ok());
       CHECK(std::fabs(loaded_vs.value.preview_volume - 0.64f) < 0.001f);
+      CHECK(loaded_vs.value.screenshot_dir == "/storage/CrateBridge/screenshots");
       CHECK(loaded_vs.value.warp.target_key == "C");
 
       AppState vstate;
@@ -2369,16 +2428,43 @@ void test_vault_controls_ui_web_and_kit_builder() {
       std::size_t pass_len = 0, fwd_len = 0, stripped = 0;
       int exit_req = 0;
 
-      // Full Level note 116 stripped from MPC and forwarded to CrateBridge.
-      const std::uint8_t full_level[3] = {0x90u, 116u, 127u};
+      // Full Level note 39 (0x27, inside 36..51 pad range) MUST be intercepted before pads,
+      // and BOTH press & release swallowed from MPC while forwarding press to CrateBridge.
+      const std::uint8_t full_level[3] = {0x90u, 39u, 127u};
       cb_ds_midi_filter_ex(&ds, 1, &exit_notes, full_level, sizeof(full_level),
                            pass, sizeof(pass), &pass_len,
                            fwd, sizeof(fwd), &fwd_len,
                            &exit_req, &stripped);
       CHECK(pass_len == 0);
       CHECK(stripped == 3);
-      CHECK(fwd_len == 3 && fwd[1] == 116u);
+      CHECK(fwd_len == 3 && fwd[1] == 39u);
       CHECK(exit_req == 0);
+
+      pass_len = fwd_len = stripped = 0;
+      const std::uint8_t full_level_rel[3] = {0x80u, 39u, 0u};
+      cb_ds_midi_filter_ex(&ds, 1, &exit_notes, full_level_rel, sizeof(full_level_rel),
+                           pass, sizeof(pass), &pass_len,
+                           fwd, sizeof(fwd), &fwd_len,
+                           &exit_req, &stripped);
+      CHECK(pass_len == 0 && stripped == 3);
+
+      // Hardware Play (82), Stop (81), and Q-Link/Edit (0): press+release swallowed, press forwarded.
+      for (std::uint8_t mapped_n : {std::uint8_t(82u), std::uint8_t(81u), std::uint8_t(0u)}) {
+        pass_len = fwd_len = stripped = 0;
+        const std::uint8_t p_msg[3] = {0x90u, mapped_n, 127u};
+        cb_ds_midi_filter_ex(&ds, 1, &exit_notes, p_msg, sizeof(p_msg),
+                             pass, sizeof(pass), &pass_len,
+                             fwd, sizeof(fwd), &fwd_len,
+                             &exit_req, &stripped);
+        CHECK(pass_len == 0 && stripped == 3 && fwd_len == 3 && fwd[1] == mapped_n);
+        pass_len = fwd_len = stripped = 0;
+        const std::uint8_t r_msg[3] = {0x90u, mapped_n, 0u};
+        cb_ds_midi_filter_ex(&ds, 1, &exit_notes, r_msg, sizeof(r_msg),
+                             pass, sizeof(pass), &pass_len,
+                             fwd, sizeof(fwd), &fwd_len,
+                             &exit_req, &stripped);
+        CHECK(pass_len == 0 && stripped == 3);
+      }
 
       // Unmapped non-pad Note On passed to MPC AND passively mirrored to CrateBridge.
       pass_len = fwd_len = stripped = 0;
@@ -2401,7 +2487,7 @@ void test_vault_controls_ui_web_and_kit_builder() {
       CHECK(pass_len == 2 && pass[0] == 36u && pass[1] == 127u);
       CHECK(fwd_len == 0);
 
-      // Configured exit note (e.g. 66) sets exit_requested=1 and is stripped.
+      // Configured exit note (e.g. 66) sets exit_requested=1 and is stripped (press & release).
       pass_len = fwd_len = stripped = 0;
       exit_req = 0;
       const std::uint8_t exit_hit[3] = {0x90u, 66u, 127u};
@@ -2410,10 +2496,27 @@ void test_vault_controls_ui_web_and_kit_builder() {
                            fwd, sizeof(fwd), &fwd_len,
                            &exit_req, &stripped);
       CHECK(pass_len == 0 && stripped == 3 && exit_req == 1);
+      pass_len = fwd_len = stripped = 0;
+      exit_req = 0;
+      const std::uint8_t exit_rel[3] = {0x80u, 66u, 0u};
+      cb_ds_midi_filter_ex(&ds, 1, &exit_notes, exit_rel, sizeof(exit_rel),
+                           pass, sizeof(pass), &pass_len,
+                           fwd, sizeof(fwd), &fwd_len,
+                           &exit_req, &stripped);
+      CHECK(pass_len == 0 && stripped == 3 && exit_req == 0);
 
       RawMidiInput midi;
       auto fl_evs = midi.feed_bytes_from("hw:1,0,1", full_level, sizeof(full_level));
       CHECK(fl_evs.size() == 1 && fl_evs[0].action == ControlAction::TakeScreenshot);
+      const std::uint8_t play_msg[3] = {0x90u, 82u, 127u};
+      const std::uint8_t stop_msg[3] = {0x90u, 81u, 127u};
+      const std::uint8_t qlink_msg[3] = {0x90u, 0u, 127u};
+      auto pl_evs = midi.feed_bytes_from("hw:1,0,1", play_msg, sizeof(play_msg));
+      auto st_evs = midi.feed_bytes_from("hw:1,0,1", stop_msg, sizeof(stop_msg));
+      auto ql_evs = midi.feed_bytes_from("hw:1,0,1", qlink_msg, sizeof(qlink_msg));
+      CHECK(pl_evs.size() == 1 && pl_evs[0].action == ControlAction::PlayAudition);
+      CHECK(st_evs.size() == 1 && st_evs[0].action == ControlAction::StopAudition);
+      CHECK(ql_evs.size() == 1 && ql_evs[0].action == ControlAction::ToggleQLinkBank);
       auto np_evs = midi.feed_bytes_from("hw:1,0,1", non_pad, sizeof(non_pad));
       CHECK(np_evs.empty());
       auto unmapped = midi.recent_unmapped(4);
@@ -2427,7 +2530,7 @@ void test_vault_controls_ui_web_and_kit_builder() {
     {
       CbDsExitNotes ex_def{};
       cb_ds_parse_exit_notes(nullptr, &ex_def);
-      CHECK(ex_def.count == 2 && ex_def.notes[0] == 90u && ex_def.notes[1] == 105u);
+      CHECK(ex_def.count == 1 && ex_def.notes[0] == 52u);
       CbDsExitNotes ex_none{};
       cb_ds_parse_exit_notes("none", &ex_none);
       CHECK(ex_none.count == 0);
@@ -2492,6 +2595,23 @@ void test_vault_controls_ui_web_and_kit_builder() {
 
       CHECK(AppUi::format_time_ms(65.0) == "1:05");
       CHECK(AppUi::format_time_msd(4.24) == "0:04.2");
+
+      // Post-BPM & ALL-CAPS filename key parser checks via BpmKeyAnalyzer::analyze().
+      {
+        auto fname_key = [](const char* fname) -> std::string {
+          return BpmKeyAnalyzer::analyze(fname, AudioMetadata{}, StereoFloatBuffer{}).key;
+        };
+        CHECK(fname_key("01_BBL_MELODY_PIANO_76 BPM_C#_VINTAGE_WAV.wav") == "C#");
+        CHECK(fname_key("01_BBL_SYNTH_76 BPM_EM_LOOP.wav") == "Em");
+        CHECK(fname_key("76 BPM_FM_CHORD.wav") == "Fm");
+        CHECK(fname_key("83_BPM_DM_ARP.wav") == "Dm");
+        CHECK(fname_key("83 BPM_CM_BASS.wav") == "Cm");
+        CHECK(fname_key("91_BPM_AM_KEYS.wav") == "Am");
+        CHECK(fname_key("VINTAGE_AM_CHORD.wav") == "Am");
+        CHECK(fname_key("DARK_C#M_PAD.wav") == "C#m");
+        CHECK(fname_key("Amp_Loop.wav").empty());
+        CHECK(fname_key("AMP_LOOP.wav").empty());
+      }
 
       // Tags session restore: remembers open tag folder and selected row across restart.
       AppState ts_state;
@@ -2701,7 +2821,15 @@ void test_vault_controls_ui_web_and_kit_builder() {
       CHECK(st_ui.active_screen() == UiScreen::Stems);
       st_ui.set_qlink_bank(QLinkBank::Bank2);
       CHECK(st_ui.qlink_bank() == QLinkBank::Bank2);
+      st_ui.handle_control_event(MappedEvent{ControlAction::ToggleQLinkBank, 1, false});
+      CHECK(st_ui.qlink_bank() == QLinkBank::Bank1);
+      // Scroll on Stems must not start playback or hijack selection into Browse.
+      st_ui.handle_control_event(MappedEvent{ControlAction::ScrollList, 1, false});
+      CHECK(!st_ui.is_playback_or_loading());
       st_ui.set_screen(UiScreen::Browse);
+      CHECK(st_ui.qlink_bank() == QLinkBank::Bank1);
+      // ToggleQLinkBank outside Stems is ignored.
+      st_ui.handle_control_event(MappedEvent{ControlAction::ToggleQLinkBank, 1, false});
       CHECK(st_ui.qlink_bank() == QLinkBank::Bank1);
       st_ui.shutdown();
     }
