@@ -15,4 +15,9 @@ struct WaveformPeak {
 std::vector<WaveformPeak> compute_waveform_peaks(const StereoFloatBuffer& buffer,
                                                  std::size_t bins);
 
+std::vector<WaveformPeak> compute_waveform_peaks_range(const StereoFloatBuffer& buffer,
+                                                       std::size_t start_frame,
+                                                       std::size_t end_frame,
+                                                       std::size_t bins);
+
 }  // namespace cratebridge

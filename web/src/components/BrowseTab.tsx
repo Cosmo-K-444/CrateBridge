@@ -5,8 +5,10 @@ interface Props {
   drive: LocalDrive;
   relPath: string;
   entries: DriveEntry[];
+  canGoBack: boolean;
   msg: StatusBannerMsg;
-  onOpenFolder: (driveId: string, relPath: string) => Promise<void>;
+  onGoBack: () => Promise<void>;
+  onOpenFolder: (driveId: string, relPath: string, pushHistory?: boolean) => Promise<void>;
   onSetMsg: (msg: StatusBannerMsg) => void;
 }
 
@@ -25,13 +27,50 @@ function fmtTime(sec: number): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-function kindLabel(e: DriveEntry): string {
-  if (e.is_dir) return 'DIR';
-  const dot = e.name.lastIndexOf('.');
-  if (dot > 0 && dot + 1 < e.name.length) {
-    return e.name.slice(dot + 1).toUpperCase().slice(0, 6);
+function isAudioName(name: string): boolean {
+  const dot = name.lastIndexOf('.');
+  if (dot < 0) return false;
+  const ext = name.slice(dot).toLowerCase();
+  return ext === '.wav' || ext === '.aif' || ext === '.aiff' ||
+         ext === '.flac' || ext === '.mp3' || ext === '.ogg';
+}
+
+function EntryIcon({ entry }: { entry: DriveEntry }) {
+  if (entry.is_dir) {
+    return (
+      <svg className="entry-ico dir" viewBox="0 0 20 20" width="17" height="17" aria-hidden="true">
+        <path
+          fill="currentColor"
+          d="M2.5 4.5A1.5 1.5 0 0 1 4 3h4l1.6 1.8H16A1.5 1.5 0 0 1 17.5 6.3v8.2A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5z"
+        />
+      </svg>
+    );
   }
-  return 'FILE';
+  if (isAudioName(entry.name)) {
+    return (
+      <svg className="entry-ico audio" viewBox="0 0 20 20" width="17" height="17" aria-hidden="true">
+        <path
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          d="M8.5 14.5a2 2 0 1 1-4 0 2 2 0 0 1 4 0zm7-1.5a2 2 0 1 1-4 0 2 2 0 0 1 4 0zm-7 1.5V5.2l7-1.4v9.2"
+        />
+      </svg>
+    );
+  }
+  return (
+    <svg className="entry-ico file" viewBox="0 0 20 20" width="17" height="17" aria-hidden="true">
+      <path
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+        d="M5 3.5h6.5L15.5 7.5v9H5z"
+      />
+    </svg>
+  );
 }
 
 function isValidMoveTarget(sources: string[], destDir: string): boolean {
@@ -44,8 +83,18 @@ function isValidMoveTarget(sources: string[], destDir: string): boolean {
   });
 }
 
-export function BrowseTab({ drive, relPath, entries, msg, onOpenFolder, onSetMsg }: Props) {
+export function BrowseTab({
+  drive,
+  relPath,
+  entries,
+  canGoBack,
+  msg,
+  onGoBack,
+  onOpenFolder,
+  onSetMsg,
+}: Props) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [anchorIndex, setAnchorIndex] = useState<number>(-1);
   const [dropActive, setDropActive] = useState(false);
   const [dragMovePaths, setDragMovePaths] = useState<string[]>([]);
   const [hoverCrumb, setHoverCrumb] = useState<string | null>(null);
@@ -65,6 +114,7 @@ export function BrowseTab({ drive, relPath, entries, msg, onOpenFolder, onSetMsg
 
   useEffect(() => {
     setSelectedIds([]);
+    setAnchorIndex(-1);
   }, [drive.id, relPath, entries]);
 
   useEffect(() => {
@@ -243,15 +293,35 @@ export function BrowseTab({ drive, relPath, entries, msg, onOpenFolder, onSetMsg
     await onOpenFolder(drive.id, relPath);
   };
 
-  const toggleSelect = (id: string) => {
-    setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-    );
+  const handleRowClick = (
+    ev: React.MouseEvent<HTMLTableRowElement>,
+    entryId: string,
+    rowIndex: number,
+  ) => {
+    if (ev.shiftKey && anchorIndex >= 0 && entries.length > 0) {
+      const lo = Math.min(anchorIndex, rowIndex);
+      const hi = Math.max(anchorIndex, rowIndex);
+      const rangeIds = entries.slice(lo, hi + 1).map((e) => e.id);
+      if (ev.ctrlKey || ev.metaKey) {
+        setSelectedIds((prev) => Array.from(new Set([...prev, ...rangeIds])));
+      } else {
+        setSelectedIds(rangeIds);
+      }
+      return;
+    }
+    if (ev.ctrlKey || ev.metaKey) {
+      setSelectedIds((prev) =>
+        prev.includes(entryId) ? prev.filter((x) => x !== entryId) : [...prev, entryId],
+      );
+      setAnchorIndex(rowIndex);
+      return;
+    }
+    setSelectedIds([entryId]);
+    setAnchorIndex(rowIndex);
   };
 
   const selEntries = entries.filter((e) => selectedIds.includes(e.id));
   const hasFileSel = selEntries.some((e) => !e.is_dir);
-  const allSelected = entries.length > 0 && selEntries.length === entries.length;
 
   return (
     <section id="tabBrowse" className="panel">
@@ -265,6 +335,9 @@ export function BrowseTab({ drive, relPath, entries, msg, onOpenFolder, onSetMsg
         </div>
 
         <div className="row wrap">
+          <button type="button" disabled={!canGoBack} onClick={() => void onGoBack()}>
+            Back
+          </button>
           <button
             type="button"
             disabled={!relPath}
@@ -276,7 +349,7 @@ export function BrowseTab({ drive, relPath, entries, msg, onOpenFolder, onSetMsg
           >
             Up
           </button>
-          <button type="button" onClick={() => void onOpenFolder(drive.id, relPath)}>
+          <button type="button" onClick={() => void onOpenFolder(drive.id, relPath, false)}>
             Refresh
           </button>
           <button
@@ -457,56 +530,58 @@ export function BrowseTab({ drive, relPath, entries, msg, onOpenFolder, onSetMsg
         <table className="browse-tbl">
           <thead>
             <tr>
-              <th style={{ width: '34px' }}>
-                <input
-                  type="checkbox"
-                  checked={allSelected}
-                  onChange={(e) =>
-                    setSelectedIds(e.target.checked ? entries.map((x) => x.id) : [])
-                  }
-                />
-              </th>
               <th>Name</th>
-              <th style={{ width: '74px' }}>Kind</th>
-              <th style={{ width: '92px' }}>Size</th>
-              <th style={{ width: '136px' }}>Modified</th>
-              <th style={{ width: '110px' }}>Action</th>
+              <th style={{ width: '96px' }}>Size</th>
+              <th style={{ width: '148px' }}>Modified</th>
             </tr>
           </thead>
           <tbody>
             {entries.length === 0 ? (
               <tr>
-                <td colSpan={6} className="item-meta">
+                <td colSpan={3} className="item-meta">
                   Empty folder.
                 </td>
               </tr>
             ) : (
-              entries.map((entry) => {
+              entries.map((entry, idx) => {
                 const isSel = selectedIds.includes(entry.id);
+                const canDragOut = !entry.is_dir;
+                const canDragMove = !drive.read_only;
                 return (
                   <tr
                     key={entry.id}
-                    draggable={!drive.read_only}
+                    draggable={canDragOut || canDragMove}
                     className={`${isSel ? 'selected' : ''}${hoverRowId === entry.id ? ' drop-hover' : ''}`}
-                    onClick={(ev) => {
-                      if ((ev.target as HTMLElement).closest('button,input')) return;
-                      toggleSelect(entry.id);
-                    }}
+                    onClick={(ev) => handleRowClick(ev, entry.id, idx)}
                     onDoubleClick={() => {
                       if (entry.is_dir) void onOpenFolder(drive.id, entry.id);
                     }}
                     onDragStart={(ev) => {
-                      if (drive.read_only) {
+                      if (!canDragOut && !canDragMove) {
                         ev.preventDefault();
                         return;
                       }
-                      const mv = selectedIds.includes(entry.id)
-                        ? selectedIds.slice()
-                        : [entry.id];
-                      setDragMovePaths(mv);
+                      const mv = canDragMove
+                        ? (selectedIds.includes(entry.id) ? selectedIds.slice() : [entry.id])
+                        : [];
+                      if (mv.length > 0) setDragMovePaths(mv);
                       if (ev.dataTransfer) {
-                        ev.dataTransfer.effectAllowed = 'move';
-                        ev.dataTransfer.setData('text/plain', mv.join('\n'));
+                        ev.dataTransfer.effectAllowed = canDragMove ? 'copyMove' : 'copy';
+                        if (canDragOut && (mv.length <= 1)) {
+                          const safeName = entry.name.replace(/:/g, '_');
+                          const dlUrl =
+                            `${window.location.origin}/api/drives/download` +
+                            `?drive=${encodeURIComponent(drive.id)}` +
+                            `&path=${encodeURIComponent(entry.id)}`;
+                          ev.dataTransfer.setData(
+                            'DownloadURL',
+                            `application/octet-stream:${safeName}:${dlUrl}`,
+                          );
+                        }
+                        if (mv.length > 0) {
+                          ev.dataTransfer.setData('application/x-cb-move', JSON.stringify(mv));
+                        }
+                        ev.dataTransfer.setData('text/plain', entry.name);
                       }
                     }}
                     onDragEnd={() => {
@@ -539,37 +614,14 @@ export function BrowseTab({ drive, relPath, entries, msg, onOpenFolder, onSetMsg
                       }
                     }}
                   >
-                    <td>
-                      <input
-                        type="checkbox"
-                        checked={isSel}
-                        onChange={() => toggleSelect(entry.id)}
-                      />
-                    </td>
-                    <td className="entry-name">{entry.name}</td>
-                    <td>
-                      <span className={`entry-tag${entry.is_dir ? ' dir' : ''}`}>
-                        {kindLabel(entry)}
+                    <td className="entry-name">
+                      <span className="entry-name-cell">
+                        <EntryIcon entry={entry} />
+                        <span>{entry.name}</span>
                       </span>
                     </td>
                     <td className="entry-mono">{entry.is_dir ? '-' : fmtBytes(entry.size)}</td>
                     <td className="entry-mono">{fmtTime(entry.modified_unix)}</td>
-                    <td>
-                      {entry.is_dir ? (
-                        <button type="button" onClick={() => void onOpenFolder(drive.id, entry.id)}>
-                          Open
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            window.location.href = `/api/drives/download?drive=${encodeURIComponent(drive.id)}&path=${encodeURIComponent(entry.id)}`;
-                          }}
-                        >
-                          Download
-                        </button>
-                      )}
-                    </td>
                   </tr>
                 );
               })

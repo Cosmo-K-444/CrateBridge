@@ -11,6 +11,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "core/app_state.hpp"
@@ -19,6 +20,8 @@
 #include "preview/audio_buffer.hpp"
 #include "preview/bpm_key_analyzer.hpp"
 #include "preview/waveform.hpp"
+#include "stems/model_manager.hpp"
+#include "stems/stem_pipeline.hpp"
 
 namespace cratebridge {
 
@@ -50,9 +53,21 @@ struct AppServices {
 enum class UiScreen {
   Browse,
   KitBuilder,
+  Stems,
   MountsVault,
   WebCompanion,
   Diagnostics,
+};
+
+enum class QLinkBank {
+  Bank1 = 0,
+  Bank2 = 1,
+};
+
+enum class StemsZoomAnchor {
+  Playhead = 0,
+  StartMarker = 1,
+  EndMarker = 2,
 };
 
 // Full 1280x800 Matte Black + Crimson LVGL 10 UI (software rendering, touch primary).
@@ -107,6 +122,16 @@ class AppUi {
   static void apply_qlink_pitch_delta(int& accum, int& pitch_semi, int delta);
   static void apply_qlink_bpm_delta(double& bpm, int delta);
   static std::string format_detected_key_readout(const SampleMusicalInfo& info, bool sample_active);
+  static std::string format_time_ms(double sec);
+  static std::string format_time_msd(double sec);
+
+  // Pure Stems Bank 2 marker / zoom math (unit-testable without LVGL).
+  static void apply_stems_start_delta(float& s_ratio, float e_ratio,
+                                      float min_span, float view_span, int delta);
+  static void apply_stems_end_delta(float s_ratio, float& e_ratio,
+                                    float min_span, float view_span, int delta);
+  static void apply_stems_zoom_delta(float& view_start, float& view_end,
+                                     float anchor_ratio, float min_span, int delta);
 
   // Thread-safe hooks invoked from Web Companion HTTP handler threads.
   // Never touch LVGL widgets directly; all work is queued onto the UI thread.
@@ -120,7 +145,22 @@ class AppUi {
   void select_source(SourceKind kind);
   void select_mount_profile(const std::string& profile_id);
   void select_favorites_view();
-  void select_tags_view();
+  void select_tags_view(bool restore_saved = true);
+  void open_stems_screen();
+  void open_stems_for_entry(int entry_index);
+  void return_from_stems_to_caller();
+  void set_qlink_bank(QLinkBank bank);
+  QLinkBank qlink_bank() const { return qlink_bank_; }
+  void toggle_stem_discard(std::size_t idx);
+  bool stems_has_unsaved_outputs() const;
+  std::pair<float, float> stems_trim_markers() const {
+    return {stems_start_ratio_, stems_end_ratio_};
+  }
+  std::pair<float, float> stems_zoom_window() const {
+    return {stems_view_start_, stems_view_end_};
+  }
+  void set_stems_markers_for_test(float s, float e);
+  const std::vector<StagedStem>& stems_staged_outputs() const { return stems_outputs_; }
   void open_local_drive(const std::string& mount_path, const std::string& label);
   void toggle_favorite_for_entry(int entry_index);
   bool is_entry_favorited(const Node& n) const;
@@ -288,6 +328,72 @@ class AppUi {
   void switch_center_panel(UiScreen screen);
   void record_conn_history(const std::string& line);
 
+  // Stem separation & models workflow helpers.
+  enum class CopyDestPurpose {
+    CopyFile = 0,
+    StemsSaveSingle = 1,
+    StemsSaveAll = 2,
+  };
+  enum class StemsGuardAction {
+    None = 0,
+    ReturnToCaller = 1,
+    SwitchScreen = 2,
+    ChangeSample = 3,
+    RerunSeparate = 4,
+  };
+  struct StemsCallerState {
+    bool valid = false;
+    UiScreen screen = UiScreen::Browse;
+    bool viewing_favorites = false;
+    bool viewing_tags = false;
+    SourceKind active_kind = SourceKind::Local;
+    std::string active_profile_id;
+    std::string local_root_path;
+    std::string current_dir_id;
+    std::string source_label;
+    int selected_index = -1;
+    int scroll_y = 0;
+    std::string search_query;
+  };
+  void capture_stems_caller_state();
+  void load_stems_source_node(std::shared_ptr<RemoteSource> src,
+                              std::string source_key,
+                              std::string badge_label,
+                              bool is_local,
+                              std::string profile_id,
+                              std::string local_root,
+                              const Node& node);
+  void start_stems_separation(bool bypass_long_guard = false);
+  void cancel_stems_separation();
+  void schedule_stems_rebake();
+  void clear_stems_outputs();
+  void rebuild_stems_output_list();
+  void rebuild_stems_algo_dropdown();
+  void update_stems_controls_ui();
+  void play_stop_stem_solo(std::size_t idx);
+  void export_stem_single_to_dest(std::size_t idx, bool is_local,
+                                  const std::string& dest_id,
+                                  const std::string& dest_label,
+                                  const std::string& dest_subpath);
+  void export_stems_all_to_dest(bool is_local,
+                                const std::string& dest_id,
+                                const std::string& dest_label,
+                                const std::string& dest_subpath);
+  void show_stems_models_modal();
+  void hide_stems_models_modal();
+  void rebuild_stems_models_modal();
+  void start_stems_model_download(const std::string& model_id);
+  void cancel_stems_model_download();
+  void show_stems_picker_modal();
+  void hide_stems_picker_modal();
+  void rebuild_stems_picker_contents();
+  void show_stems_confirm_modal(const std::string& msg, const std::string& ok_lbl,
+                                StemsGuardAction guard_act, bool is_long_warn);
+  void hide_stems_confirm_modal();
+  void execute_stems_guard_continue();
+  bool confirm_unsaved_stems_before(StemsGuardAction act, std::function<void()> pending_fn);
+  void stop_stems_threads();
+
   AppState& state_;
   AppServices svc_;
   UiScreen active_screen_ = UiScreen::Browse;
@@ -377,6 +483,7 @@ class AppUi {
   bool wf_drag_decided_ = false;
   bool wf_is_horiz_seek_ = false;
   int last_playhead_px_ = -1;
+  int last_playhead_sec_ = -1;
   std::string editing_profile_id_;
   std::map<std::string, std::string> session_passwords_;
   Node pending_copy_node_{};
@@ -433,11 +540,73 @@ class AppUi {
   int last_ui_loop_ = -1;
   int last_ui_key_warp_ = -1;
   std::string last_ui_detected_key_ = "__UNINIT__";
-  int last_ql_seek_pct_ = -999;
+  int last_ql_seek_ds_ = -999;
   int last_ql_bpm_ = -999;
   int last_ql_pitch_ = -999;
   int last_ql_vol_pct_ = -999;
   int last_ql_warp_on_ = -1;
+  int last_ql_bank_ = -1;
+  int last_ql_start_ds_ = -999;
+  int last_ql_end_ds_ = -999;
+  int last_ql_zoom_x10_ = -999;
+
+  // Stems screen & separation state.
+  CopyDestPurpose copy_dest_purpose_ = CopyDestPurpose::CopyFile;
+  std::size_t stems_save_target_idx_ = 0;
+  QLinkBank qlink_bank_ = QLinkBank::Bank1;
+  StemsZoomAnchor stems_zoom_anchor_ = StemsZoomAnchor::Playhead;
+  StemsCallerState stems_caller_{};
+  std::shared_ptr<RemoteSource> stems_source_hold_;
+  std::string stems_source_key_;
+  std::string stems_badge_label_;
+  bool stems_src_is_local_ = true;
+  std::string stems_src_profile_id_;
+  std::string stems_src_local_root_;
+  Node stems_node_{};
+  bool stems_has_sample_ = false;
+  bool stems_decoding_ = false;
+  bool stems_separating_ = false;
+  bool stems_baking_ = false;
+  bool stems_source_solo_ = true;
+  std::string stems_playing_stem_id_;
+  std::string stems_session_dir_;
+  bool stems_need_reseparate_ = false;
+  std::atomic<bool> stems_cancel_requested_{false};
+  StereoFloatBuffer stems_source_decoded_{};
+  AudioMetadata stems_source_meta_{};
+  SampleMusicalInfo stems_source_info_{};
+  std::vector<WaveformPeak> stems_source_peaks_;
+  float stems_start_ratio_ = 0.0f;
+  float stems_end_ratio_ = 1.0f;
+  float stems_view_start_ = 0.0f;
+  float stems_view_end_ = 1.0f;
+  int stems_wave_drag_mode_ = 0;  // 0=none, 1=S, 2=E, 3=scrub
+  std::vector<StemModelStatus> stems_model_catalog_;
+  std::vector<std::string> stems_algo_ids_;
+  std::vector<StagedStem> stems_outputs_;
+  float stems_progress_ = 0.0f;
+  std::string stems_progress_stage_;
+  std::string stems_footer_status_;
+  std::thread stem_worker_thread_;
+  std::thread model_dl_thread_;
+  std::atomic<bool> model_dl_active_{false};
+  std::atomic<bool> model_dl_cancel_{false};
+  std::string model_dl_active_id_;
+  float model_dl_progress_ = 0.0f;
+  std::string model_dl_status_;
+  std::uint32_t last_stems_playhead_ms_ = 0;
+  StemsGuardAction stems_guard_action_ = StemsGuardAction::None;
+  bool stems_confirm_is_long_warn_ = false;
+  std::function<void()> stems_pending_nav_;
+
+  // Stems sample picker modal state.
+  bool stems_pick_folders_ = false;
+  bool stems_pick_is_local_ = true;
+  std::string stems_pick_root_id_;
+  std::string stems_pick_label_;
+  std::string stems_pick_cur_dir_;
+  std::vector<Node> stems_pick_entries_;
+  std::uint64_t stems_pick_gen_ = 0;
 
   // Lightweight inline waveform peak + metadata cache (~1.1 KB/file, capped).
   mutable std::mutex peak_mutex_;
@@ -473,6 +642,7 @@ class AppUi {
     void* tags_lbl = nullptr;
     void* meta = nullptr;
     void* tag_btn = nullptr;
+    void* stems_btn = nullptr;
     void* tag_ren_btn = nullptr;
     void* tag_del_btn = nullptr;
     void* star_btn = nullptr;
@@ -495,6 +665,7 @@ class AppUi {
   void* side_mounts_box_ = nullptr;
   void* side_btn_favorites_ = nullptr;
   void* side_btn_tags_ = nullptr;
+  void* side_btn_stems_ = nullptr;
   void* side_btn_mounts_ = nullptr;
   void* side_btn_web_ = nullptr;
   void* side_btn_diag_ = nullptr;
@@ -510,6 +681,7 @@ class AppUi {
   void* copy_progress_bar_ = nullptr;
   void* warp_label_ = nullptr;
   void* panel_browse_ = nullptr;
+  void* panel_stems_ = nullptr;
   void* panel_mounts_ = nullptr;
   void* panel_web_ = nullptr;
   void* panel_diag_ = nullptr;
@@ -581,6 +753,10 @@ class AppUi {
   void* modal_tag_del_confirm_label_ = nullptr;
   void* qlink_backdrop_ = nullptr;
   void* qlink_overlay_ = nullptr;
+  void* qlink_title_1_ = nullptr;
+  void* qlink_title_2_ = nullptr;
+  void* qlink_title_3_ = nullptr;
+  void* qlink_title_4_ = nullptr;
   void* qlink_seek_arc_ = nullptr;
   void* qlink_seek_val_ = nullptr;
   void* qlink_bpm_arc_ = nullptr;
@@ -589,6 +765,35 @@ class AppUi {
   void* qlink_pitch_val_ = nullptr;
   void* qlink_vol_arc_ = nullptr;
   void* qlink_vol_val_ = nullptr;
+  void* stems_back_btn_ = nullptr;
+  void* stems_source_badge_ = nullptr;
+  void* stems_sample_label_ = nullptr;
+  void* stems_change_btn_ = nullptr;
+  void* stems_wave_panel_ = nullptr;
+  void* stems_bank_btn_ = nullptr;
+  void* stems_bank_btn_label_ = nullptr;
+  void* stems_algo_dd_ = nullptr;
+  void* stems_models_btn_ = nullptr;
+  void* stems_prog_bar_ = nullptr;
+  void* stems_prog_lbl_ = nullptr;
+  void* stems_cancel_btn_ = nullptr;
+  void* stems_sep_btn_ = nullptr;
+  void* stems_sep_btn_label_ = nullptr;
+  void* stems_output_list_ = nullptr;
+  void* stems_footer_status_lbl_ = nullptr;
+  void* stems_save_all_btn_ = nullptr;
+  void* modal_stems_models_ = nullptr;
+  void* modal_stems_models_list_ = nullptr;
+  void* modal_stems_models_status_ = nullptr;
+  void* modal_stems_models_bar_ = nullptr;
+  void* modal_stems_picker_ = nullptr;
+  void* modal_stems_picker_path_ = nullptr;
+  void* modal_stems_picker_back_btn_ = nullptr;
+  void* modal_stems_picker_list_ = nullptr;
+  void* modal_stems_confirm_ = nullptr;
+  void* modal_stems_confirm_label_ = nullptr;
+  void* modal_stems_confirm_ok_btn_ = nullptr;
+  void* modal_stems_confirm_ok_lbl_ = nullptr;
 };
 
 }  // namespace cratebridge

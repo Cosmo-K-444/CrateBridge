@@ -18,6 +18,11 @@ function readBootVersion(): string {
   return v.startsWith('__') ? '' : v;
 }
 
+interface HistoryEntry {
+  driveId: string;
+  relPath: string;
+}
+
 export default function App() {
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [tags, setTags] = useState<TagSummary[]>([]);
@@ -25,6 +30,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('mounts');
   const [activeDriveId, setActiveDriveId] = useState('');
   const [activeDrivePath, setActiveDrivePath] = useState('');
+  const [browseHistory, setBrowseHistory] = useState<HistoryEntry[]>([]);
   const [browseEntries, setBrowseEntries] = useState<DriveEntry[]>([]);
   const [browseMsg, setBrowseMsg] = useState<StatusBannerMsg>({ text: '', tone: '' });
 
@@ -54,23 +60,44 @@ export default function App() {
     });
   }, [activeDriveId]);
 
-  const openDriveFolder = useCallback(async (driveId: string, relPath: string) => {
-    setActiveDriveId(driveId);
-    setActiveDrivePath(relPath);
-    setActiveTab('browse');
-    setBrowseMsg({ text: '', tone: '' });
-    const res = await fetch(
-      `/api/drives/list?drive=${encodeURIComponent(driveId)}&path=${encodeURIComponent(relPath)}`,
-    );
-    const data = (await res.json().catch(() => ({ ok: false, error: 'Browse failed' }))) as BrowseResponse;
-    if (!res.ok || !data.ok) {
-      setBrowseEntries([]);
-      setBrowseMsg({ text: data.error || 'Browse failed', tone: 'err' });
-      return;
-    }
-    setActiveDrivePath(data.rel_path || '');
-    setBrowseEntries(data.entries || []);
-  }, []);
+  const openDriveFolder = useCallback(
+    async (driveId: string, relPath: string, pushHistory = true) => {
+      if (
+        pushHistory &&
+        activeTab === 'browse' &&
+        activeDriveId &&
+        (activeDriveId !== driveId || activeDrivePath !== relPath)
+      ) {
+        setBrowseHistory((prev) => [
+          ...prev.slice(-63),
+          { driveId: activeDriveId, relPath: activeDrivePath },
+        ]);
+      }
+      setActiveDriveId(driveId);
+      setActiveDrivePath(relPath);
+      setActiveTab('browse');
+      setBrowseMsg({ text: '', tone: '' });
+      const res = await fetch(
+        `/api/drives/list?drive=${encodeURIComponent(driveId)}&path=${encodeURIComponent(relPath)}`,
+      );
+      const data = (await res.json().catch(() => ({ ok: false, error: 'Browse failed' }))) as BrowseResponse;
+      if (!res.ok || !data.ok) {
+        setBrowseEntries([]);
+        setBrowseMsg({ text: data.error || 'Browse failed', tone: 'err' });
+        return;
+      }
+      setActiveDrivePath(data.rel_path || '');
+      setBrowseEntries(data.entries || []);
+    },
+    [activeTab, activeDriveId, activeDrivePath],
+  );
+
+  const navigateBack = useCallback(async () => {
+    if (browseHistory.length === 0) return;
+    const prev = browseHistory[browseHistory.length - 1];
+    setBrowseHistory((h) => h.slice(0, -1));
+    await openDriveFolder(prev.driveId, prev.relPath, false);
+  }, [browseHistory, openDriveFolder]);
 
   useEffect(() => {
     const refreshAll = async () => {
@@ -176,7 +203,9 @@ export default function App() {
               drive={activeDrive}
               relPath={activeDrivePath}
               entries={browseEntries}
+              canGoBack={browseHistory.length > 0}
               msg={browseMsg}
+              onGoBack={navigateBack}
               onOpenFolder={openDriveFolder}
               onSetMsg={setBrowseMsg}
             />

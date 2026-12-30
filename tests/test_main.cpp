@@ -39,6 +39,12 @@
 #include "preview/warp_engine.hpp"
 #include "preview/waveform.hpp"
 #include "preview/xpj_target_reader.hpp"
+#include "stems/dsp_separator.hpp"
+#include "stems/model_manager.hpp"
+#include "stems/onnx_separator.hpp"
+#include "stems/stem_pipeline.hpp"
+#include "stems/stem_types.hpp"
+#include "stems/wav_writer.hpp"
 #include "transfer/transfer_queue.hpp"
 #include "ui/app_ui.hpp"
 #include "vfs/staging_cache.hpp"
@@ -338,7 +344,8 @@ void test_warp_and_setting_sources() {
     append_wav_chunk(smpl_wav, "smpl", smpl_body);
     AudioMetadata smeta{};
     CHECK(AudioDecoder::decode(smpl_wav, &smeta).ok());
-    CHECK(smeta.has_key_tag && smeta.key_tag == "A");
+    // Numeric MIDI root note in smpl chunk must be ignored unless a text key tag exists.
+    CHECK(!smeta.has_key_tag);
 
     std::vector<std::uint8_t> id3_wav = wav_bytes;
     // ID3v2.3 header (10) + TKEY frame (10 + 1 enc + 3 "F#m") = 24 bytes total, tag size = 14
@@ -758,7 +765,7 @@ void test_vault_controls_ui_web_and_kit_builder() {
   const std::uint8_t unmapped_msg[] = {0xB0, 99, 42};
   CHECK(midi.feed_bytes(unmapped_msg, sizeof(unmapped_msg)).empty());
   CHECK(!midi.recent_unmapped(4).empty());
-  CHECK(midi.recent_unmapped(4).back().find("d1=99") != std::string::npos);
+  CHECK(midi.recent_unmapped(4).back().find("CC99 val=42") != std::string::npos);
   // Logging isolation: with CRATEBRIDGE_MIDI_LOG unset, mapped CC 16-19, unmapped msgs,
   // and unmapped Private CCs never emit Logger::log() entries (pure in-memory ring only).
   {
@@ -771,13 +778,13 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(isolated.feed_bytes_from("hw:1,0,1", priv_unmapped, sizeof(priv_unmapped)).empty());
     CHECK(isolated.feed_bytes(unmapped_msg, sizeof(unmapped_msg)).empty());
     auto ring = isolated.recent_unmapped(8);
-    bool saw_priv_cc70 = false, saw_d1_99 = false, saw_mapped_cc16 = false;
+    bool saw_priv_cc70 = false, saw_cc99 = false, saw_mapped_cc16 = false;
     for (const auto& s : ring) {
       if (s.find("priv CC70") != std::string::npos) saw_priv_cc70 = true;
-      if (s.find("d1=99") != std::string::npos) saw_d1_99 = true;
+      if (s.find("CC99 val=42") != std::string::npos) saw_cc99 = true;
       if (s.find("CC16") != std::string::npos) saw_mapped_cc16 = true;
     }
-    CHECK(saw_priv_cc70 && saw_d1_99 && !saw_mapped_cc16);
+    CHECK(saw_priv_cc70 && saw_cc99 && !saw_mapped_cc16);
     auto logs_after = Logger::instance().recent_lines(8);
     CHECK(!logs_after.empty() && logs_after.back().find("rawmidi_isolation_sentinel") != std::string::npos);
   }
@@ -786,7 +793,7 @@ void test_vault_controls_ui_web_and_kit_builder() {
   CHECK(midi.recent_unmapped(1).back().find("[hw:1,0,1] sysex=F0 47 7F 2A F7") != std::string::npos);
   const std::uint8_t pgm_msg[] = {0xC0, 7};
   CHECK(midi.feed_bytes_from("hw:1,0,0", pgm_msg, sizeof(pgm_msg)).empty());
-  CHECK(midi.recent_unmapped(1).back().find("[hw:1,0,0] status=0xC0 d1=7") != std::string::npos);
+  CHECK(midi.recent_unmapped(1).back().find("[hw:1,0,0] PC=7") != std::string::npos);
   // MPC Studio Live port matching + Identity Reply redaction (no serial leakage).
   CHECK(RawMidiInput::is_matching_mpc_port_name("MPC Studio Live"));
   CHECK(RawMidiInput::is_matching_mpc_port_name("MPC Studio Live Private"));
@@ -1412,7 +1419,8 @@ void test_vault_controls_ui_web_and_kit_builder() {
     const std::uint8_t seq1[] = {0xB0, 16, 64, 7, 100};
     cb_ds_midi_filter(&ms, 1, &ex, seq1, sizeof(seq1), pass, sizeof(pass), &plen,
                       fwd, sizeof(fwd), &flen, &exit_req);
-    CHECK(flen == 3u && fwd[0] == 0xB0 && fwd[1] == 16 && fwd[2] == 64);
+    CHECK(flen == 6u && fwd[0] == 0xB0 && fwd[1] == 16 && fwd[2] == 64 &&
+          fwd[3] == 0xB0 && fwd[4] == 7 && fwd[5] == 100);
     CHECK(plen == 3u && pass[0] == 0xB0 && pass[1] == 7 && pass[2] == 100);
     CHECK(exit_req == 0);
 
@@ -1605,7 +1613,7 @@ void test_vault_controls_ui_web_and_kit_builder() {
     cb_ds_midi_filter_ex(&ms2, 1, &no_ex, mix, sizeof(mix),
                          pass2, sizeof(pass2), &p2, fwd2, sizeof(fwd2), &f2,
                          &er2, &stripped2);
-    CHECK(p2 == 3u && f2 == 6u && stripped2 == 5u);
+    CHECK(p2 == 3u && f2 == 9u && stripped2 == 5u);
 
     // Split 3-call stripped CC reports exact wire bytes (3) on completion.
     CbDsMidiState ms_split;
@@ -2225,6 +2233,11 @@ void test_vault_controls_ui_web_and_kit_builder() {
       CHECK(html.find("/api/drives/move") != std::string::npos);
       CHECK(html.find("browseBreadcrumbs") != std::string::npos);
       CHECK(html.find("browseDropzone") != std::string::npos);
+      CHECK(html.find("entry-ico") != std::string::npos);
+      CHECK(html.find("DownloadURL") != std::string::npos);
+      CHECK(html.find("Back") != std::string::npos);
+      CHECK(html.find("check-col") == std::string::npos);
+      CHECK(html.find("dir-pill") == std::string::npos);
       CHECK(html.find("onclick=\"") == std::string::npos);
       CHECK(html.find("<audio") == std::string::npos);
     }
@@ -2407,6 +2420,290 @@ void test_vault_controls_ui_web_and_kit_builder() {
       CHECK(!unmapped.empty() && unmapped.back().find("note=77 (0x4D) vel=127") != std::string::npos);
       CHECK(ControlMap::map(HardwareControlId::MenuButton, 1, false).action ==
             ControlAction::ExitOverlay);
+    }
+
+    // Part 1 extra checks: exit-note defaults, passive CC/PC/noteOff/SysEx, key chroma (Dm/Em),
+    // time formatting, and Tags session persistence.
+    {
+      CbDsExitNotes ex_def{};
+      cb_ds_parse_exit_notes(nullptr, &ex_def);
+      CHECK(ex_def.count == 2 && ex_def.notes[0] == 90u && ex_def.notes[1] == 105u);
+      CbDsExitNotes ex_none{};
+      cb_ds_parse_exit_notes("none", &ex_none);
+      CHECK(ex_none.count == 0);
+      CbDsExitNotes ex_custom{};
+      cb_ds_parse_exit_notes("70,88", &ex_custom);
+      CHECK(ex_custom.count == 2 && ex_custom.notes[0] == 70u && ex_custom.notes[1] == 88u);
+
+      CbDsMidiState ds2{};
+      std::uint8_t pass[64]{};
+      std::uint8_t fwd[64]{};
+      std::size_t pass_len = 0, fwd_len = 0, stripped = 0;
+      int exit_req = 0;
+      const std::uint8_t msgs[] = {
+          0x80u, 77u, 0u,             // Note Off (non-pad)
+          0xB0u, 55u, 42u,            // Unmapped CC
+          0xC0u, 12u,                 // Program Change
+          0xF0u, 0x7Eu, 0x7Fu, 0x06u, 0x01u, 0xF7u,  // Short SysEx
+      };
+      cb_ds_midi_filter_ex(&ds2, 1, &ex_none, msgs, sizeof(msgs),
+                           pass, sizeof(pass), &pass_len,
+                           fwd, sizeof(fwd), &fwd_len,
+                           &exit_req, &stripped);
+      CHECK(pass_len == sizeof(msgs));
+      CHECK(stripped == 0);
+      CHECK(fwd_len == sizeof(msgs));
+
+      RawMidiInput midi2;
+      auto r1 = midi2.feed_bytes_from("hw:1,0,1", msgs, sizeof(msgs));
+      CHECK(r1.empty());
+      auto logs2 = midi2.recent_unmapped(8);
+      CHECK(logs2.size() >= 3);
+
+      // Synthesized D-minor & E-minor loops detect cleanly as Dm and Em.
+      auto synth_chord = [](double f1, double f2, double f3, double dur_s) {
+        StereoFloatBuffer b;
+        b.sample_rate = 44100;
+        std::size_t n = static_cast<std::size_t>(dur_s * 44100.0);
+        b.left.resize(n);
+        b.right.resize(n);
+        const double two_pi = 6.283185307179586;
+        for (std::size_t i = 0; i < n; ++i) {
+          double t = static_cast<double>(i) / 44100.0;
+          float s = static_cast<float>(
+              0.25 * std::sin(two_pi * f1 * t) +
+              0.22 * std::sin(two_pi * f2 * t) +
+              0.20 * std::sin(two_pi * f3 * t));
+          b.left[i] = s;
+          b.right[i] = s;
+        }
+        return b;
+      };
+      AudioMetadata dm_meta{};
+      dm_meta.sample_rate = 44100;
+      dm_meta.duration_sec = 4.0;
+      auto dm_buf = synth_chord(146.83, 174.61, 220.00, 4.0);  // D3, F3, A3
+      auto dm_info = BpmKeyAnalyzer::analyze("chord_loop_01.wav", dm_meta, dm_buf);
+      CHECK(dm_info.key == "Dm");
+
+      auto em_buf = synth_chord(164.81, 196.00, 246.94, 4.0);  // E3, G3, B3
+      auto em_info = BpmKeyAnalyzer::analyze("chord_loop_02.wav", dm_meta, em_buf);
+      CHECK(em_info.key == "Em");
+
+      CHECK(AppUi::format_time_ms(65.0) == "1:05");
+      CHECK(AppUi::format_time_msd(4.24) == "0:04.2");
+
+      // Tags session restore: remembers open tag folder and selected row across restart.
+      AppState ts_state;
+      ts_state.settings_path = (tmp / "tag-sess-settings.json").string();
+      ts_state.tags_path = (tmp / "tag-sess-tags.json").string();
+      CHECK(ts_state.tags.create_tag("Break").ok());
+      CHECK(ts_state.tags.set_sample_tag("local:u", "a.wav", "Break", true, "a.wav", false, 100, 1).ok());
+      CHECK(ts_state.tags.set_sample_tag("local:u", "b.wav", "Break", true, "b.wav", false, 100, 1).ok());
+      AppUi ts_ui(ts_state);
+      CHECK(ts_ui.initialize(1280, 800));
+      ts_ui.select_tags_view();
+      ts_ui.handle_control_event(MappedEvent{ControlAction::ScrollList, 1, false});
+      ts_ui.open_selected();  // opens Break folder
+      CHECK(ts_ui.current_dir_id() == "Break");
+      ts_ui.handle_control_event(MappedEvent{ControlAction::ScrollList, 1, false});
+      ts_ui.handle_control_event(MappedEvent{ControlAction::ScrollList, 1, false});
+      ts_ui.shutdown();
+
+      auto reloaded_ts = AppSettings::load_from_file(ts_state.settings_path);
+      CHECK(reloaded_ts.ok());
+      AppState ts_state2;
+      ts_state2.settings = reloaded_ts.value;
+      ts_state2.settings_path = ts_state.settings_path;
+      ts_state2.tags = ts_state.tags;
+      ts_state2.tags_path = ts_state.tags_path;
+      AppUi ts_ui2(ts_state2);
+      CHECK(ts_ui2.initialize(1280, 800));
+      ts_ui2.select_tags_view();
+      CHECK(ts_ui2.current_dir_id() == "Break");
+      ts_ui2.shutdown();
+    }
+
+    // Part 2 Stem Separation backend + pipeline + model manager + Bank 2 UI tests.
+    {
+      // 1) 24-bit WAV encoding, atomic write, and non-clobbering _2.wav suffix.
+      StereoFloatBuffer wav_buf;
+      wav_buf.sample_rate = 44100;
+      wav_buf.left.resize(4410, 0.25f);
+      wav_buf.right.resize(4410, -0.25f);
+      fs::path exp_dir = tmp / "stems_export";
+      fs::create_directories(exp_dir);
+      std::string fn1 = compute_unique_stem_filename(exp_dir.string(), "My Loop", "Vocals");
+      CHECK(fn1 == "My Loop_Vocals.wav");
+      CHECK(write_wav_24bit_pcm_atomic((exp_dir / fn1).string(), wav_buf).ok());
+      std::string fn2 = compute_unique_stem_filename(exp_dir.string(), "My Loop", "Vocals");
+      CHECK(fn2 == "My Loop_Vocals_2.wav");
+
+      std::ifstream wifs((exp_dir / fn1).string(), std::ios::binary);
+      std::vector<std::uint8_t> wbytes((std::istreambuf_iterator<char>(wifs)),
+                                       std::istreambuf_iterator<char>());
+      AudioMetadata dec_meta{};
+      auto dec_back = AudioDecoder::decode(wbytes, &dec_meta);
+      CHECK(dec_back.ok());
+      CHECK(dec_meta.sample_rate == 44100);
+      CHECK(dec_meta.bit_depth == 24);
+      CHECK(dec_back.value.frames() == 4410);
+
+      // 2) Fast DSP separator preserves exact complement & supports cancellation.
+      StereoFloatBuffer mix;
+      mix.sample_rate = 44100;
+      mix.left.resize(22050);
+      mix.right.resize(22050);
+      for (std::size_t i = 0; i < 22050; ++i) {
+        double t = static_cast<double>(i) / 44100.0;
+        float center = static_cast<float>(0.4 * std::sin(2.0 * 3.14159265 * 440.0 * t));
+        float side = static_cast<float>(0.3 * std::sin(2.0 * 3.14159265 * 220.0 * t));
+        mix.left[i] = center + side;
+        mix.right[i] = center - side;
+      }
+      auto dsp_res = separate_fast_dsp(mix);
+      CHECK(dsp_res.ok() && dsp_res.value.stems.size() == 2);
+      CHECK(dsp_res.value.stems[0].label == "Vocals");
+      CHECK(dsp_res.value.stems[1].label == "Inst");
+      double max_err = 0.0;
+      for (std::size_t i = 0; i < mix.frames(); ++i) {
+        double dl = std::abs((dsp_res.value.stems[0].audio.left[i] +
+                              dsp_res.value.stems[1].audio.left[i]) - mix.left[i]);
+        max_err = std::max(max_err, dl);
+      }
+      CHECK(max_err < 1e-4);
+
+      auto dsp_cancel = separate_fast_dsp(mix, [](float, const std::string&) { return false; });
+      CHECK(!dsp_cancel.ok() && dsp_cancel.error.code == ErrorCode::Cancelled);
+
+      // 3) Waveform range helper + StemPipeline trim/cache/bake/sweep.
+      auto range_peaks = compute_waveform_peaks_range(mix, 2000, 8000, 32);
+      CHECK(range_peaks.size() == 32);
+
+      auto trimmed = StemPipeline::trim_stereo_range(mix, 0.2, 0.8, 0.003);
+      CHECK(trimmed.ok() && trimmed.value.frames() < mix.frames());
+      CHECK(std::abs(trimmed.value.left.front()) < 0.05f);
+
+      StemBakeSettings bake_cfg;
+      bake_cfg.warp.bpm_warp_enabled = true;
+      bake_cfg.warp.target_bpm = 132.0;
+      bake_cfg.source_info.bpm = 120.0;
+      bake_cfg.source_info.bpm_confidence = 0.9f;
+      bake_cfg.source_info.key = "Dm";
+      bake_cfg.source_info.key_confidence = 0.9f;
+      bake_cfg.warp.pitch_warp_enabled = true;
+      bake_cfg.warp.target_key = "C";
+
+      auto cat = StemModelManager::builtin_catalog();
+      const auto* dsp_spec = StemModelManager::find_spec(cat, "fast_dsp");
+      CHECK(dsp_spec != nullptr);
+      fs::path tmp_stems_root = tmp / "stems_tmp_root";
+      auto pipe_res = StemPipeline::run_separation(
+          mix, 0.1, 0.9, *dsp_spec, "", bake_cfg, tmp_stems_root.string());
+      CHECK(pipe_res.ok() && pipe_res.value.stems.size() == 2);
+      CHECK(!pipe_res.value.stems[0].peaks.empty());
+      pipe_res.value.stems[0].saved = true;
+
+      bake_cfg.warp.target_bpm = 140.0;
+      CHECK(StemPipeline::rebake_staged(pipe_res.value.stems, bake_cfg).ok());
+      CHECK(!pipe_res.value.stems[0].saved);
+      StemPipeline::cleanup_session_dir(pipe_res.value.session_dir);
+      CHECK(!fs::exists(pipe_res.value.session_dir));
+
+      // 4) PreviewPlayer [S, E] region clamp + memory buffer playback.
+      PreviewCache pcache(1024 * 1024);
+      auto pout = create_audio_output();
+      PreviewPlayer pplayer(pcache, *pout);
+      CHECK(pplayer.load_memory_buffer("stem_mem", mix, bake_cfg.source_info, WarpSettings{}).ok());
+      pplayer.set_playback_region_ratios(0.25, 0.75);
+      auto reg = pplayer.playback_region_ratios();
+      CHECK(std::abs(reg.first - 0.25) < 0.001 && std::abs(reg.second - 0.75) < 0.001);
+
+      // 5) ModelManager offline scan + SHA-256 verified mock download + mismatch + delete.
+      fs::path drv_a = tmp / "drv_models";
+      fs::create_directories(drv_a / "CrateBridge" / "models");
+      LocalDriveInfo drv_info{"USB", drv_a.string(), "", true, false, false, true,
+                              1024ull * 1024ull * 1024ull, 2ull * 1024ull * 1024ull * 1024ull};
+      {
+        std::ofstream mf((drv_a / "CrateBridge" / "models" / "2stem.onnx").string(), std::ios::binary);
+        mf << "dummy-onnx-weights";
+      }
+      auto scanned = StemModelManager::scan_models(cat, {drv_info});
+      bool found_2stem = false;
+      for (const auto& s : scanned) {
+        if (s.spec.id == "2stem") {
+          found_2stem = s.installed && s.disk_bytes == 18u;
+        }
+      }
+      CHECK(found_2stem);
+
+      StemModelSpec dl_spec{};
+      dl_spec.id = "htdemucs";
+      dl_spec.filename = "htdemucs.onnx";
+      dl_spec.download_url = "https://example.invalid/htdemucs.onnx";
+      dl_spec.backend = StemBackendKind::Onnx;
+      dl_spec.approx_bytes = 12;
+      const std::string payload = "hello-weights";
+      dl_spec.expected_sha256 = sha256_bytes_hex(payload.data(), payload.size());
+      std::atomic<bool> dl_cancel{false};
+      std::string inst_path;
+      auto mock_ok = StemModelManager::download_model(
+          dl_spec, {drv_info}, dl_cancel, nullptr, &inst_path,
+          [&](const std::string&, const std::string& part, std::atomic<bool>&,
+              ModelDownloadProgressCb cb) {
+            std::ofstream ofs(part, std::ios::binary);
+            ofs << payload;
+            if (cb) cb(payload.size(), payload.size());
+            return Error::success();
+          });
+      CHECK(mock_ok.ok() && fs::exists(inst_path));
+      CHECK(StemModelManager::delete_model(dl_spec, {drv_info}).ok());
+      CHECK(!fs::exists(inst_path));
+
+      dl_spec.expected_sha256 = std::string(64, '0');
+      auto mock_bad = StemModelManager::download_model(
+          dl_spec, {drv_info}, dl_cancel, nullptr, nullptr,
+          [&](const std::string&, const std::string& part, std::atomic<bool>&,
+              ModelDownloadProgressCb) {
+            std::ofstream ofs(part, std::ios::binary);
+            ofs << payload;
+            return Error::success();
+          });
+      CHECK(!mock_bad.ok());
+      CHECK(!fs::exists(drv_a / "CrateBridge" / "models" / "htdemucs.onnx.part"));
+
+      // 6) ONNX meminfo parser + clean absent-runtime fallback.
+      std::uint64_t avail_ram = 0, tot_ram = 0;
+      CHECK(parse_proc_meminfo_bytes("MemTotal: 4000000 kB\nMemAvailable: 2500000 kB\n",
+                                     avail_ram, &tot_ram));
+      CHECK(avail_ram == 2500000ull * 1024ull && tot_ram == 4000000ull * 1024ull);
+
+      // 7) Q-Link Bank 2 marker/zoom math + screen scoping + settings persistence.
+      float ms = 0.20f, me = 0.80f;
+      AppUi::apply_stems_start_delta(ms, me, 0.01f, 1.0f, 5);
+      CHECK(ms > 0.20f && ms < me);
+      AppUi::apply_stems_end_delta(ms, me, 0.01f, 1.0f, -5);
+      CHECK(me < 0.80f && me > ms);
+      float vs = 0.0f, ve = 1.0f;
+      AppUi::apply_stems_zoom_delta(vs, ve, 0.5f, 0.05f, 3);
+      CHECK(vs > 0.0f && ve < 1.0f && (ve - vs) < 1.0f);
+
+      AppState st_ui_state;
+      st_ui_state.settings.stems_algorithm = "htdemucs";
+      std::string st_sp = (tmp / "stems-settings.json").string();
+      CHECK(st_ui_state.settings.save_to_file(st_sp).ok());
+      auto st_loaded = AppSettings::load_from_file(st_sp);
+      CHECK(st_loaded.ok() && st_loaded.value.stems_algorithm == "htdemucs");
+
+      AppUi st_ui(st_ui_state);
+      CHECK(st_ui.initialize(1280, 800));
+      st_ui.open_stems_screen();
+      CHECK(st_ui.active_screen() == UiScreen::Stems);
+      st_ui.set_qlink_bank(QLinkBank::Bank2);
+      CHECK(st_ui.qlink_bank() == QLinkBank::Bank2);
+      st_ui.set_screen(UiScreen::Browse);
+      CHECK(st_ui.qlink_bank() == QLinkBank::Bank1);
+      st_ui.shutdown();
     }
   }
 

@@ -1,0 +1,239 @@
+#include "stems/wav_writer.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <unordered_set>
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+#include "core/path_safety.hpp"
+
+namespace cratebridge {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+void put_le16(std::uint8_t* dst, std::uint16_t v) {
+  dst[0] = static_cast<std::uint8_t>(v & 0xFFu);
+  dst[1] = static_cast<std::uint8_t>((v >> 8) & 0xFFu);
+}
+
+void put_le32(std::uint8_t* dst, std::uint32_t v) {
+  dst[0] = static_cast<std::uint8_t>(v & 0xFFu);
+  dst[1] = static_cast<std::uint8_t>((v >> 8) & 0xFFu);
+  dst[2] = static_cast<std::uint8_t>((v >> 16) & 0xFFu);
+  dst[3] = static_cast<std::uint8_t>((v >> 24) & 0xFFu);
+}
+
+void pack_s24(std::uint8_t* dst, float sample) {
+  const float clamped = std::clamp(std::isfinite(sample) ? sample : 0.0f, -1.0f, 1.0f);
+  const double scaled = std::round(static_cast<double>(clamped) * 8388607.0);
+  const std::int32_t v = static_cast<std::int32_t>(
+      std::clamp(scaled, -8388608.0, 8388607.0));
+  const std::uint32_t u = static_cast<std::uint32_t>(v);
+  dst[0] = static_cast<std::uint8_t>(u & 0xFFu);
+  dst[1] = static_cast<std::uint8_t>((u >> 8) & 0xFFu);
+  dst[2] = static_cast<std::uint8_t>((u >> 16) & 0xFFu);
+}
+
+bool fsync_wav_path(const fs::path& p) {
+#ifdef _WIN32
+  int fd = ::_wopen(p.wstring().c_str(), _O_RDWR | _O_BINARY);
+  if (fd < 0) return false;
+  int rc = ::_commit(fd);
+  ::_close(fd);
+  return rc == 0;
+#else
+  int fd = ::open(p.c_str(), O_RDWR);
+  if (fd < 0) fd = ::open(p.c_str(), O_RDONLY);
+  if (fd < 0) return false;
+  int rc = ::fsync(fd);
+  ::close(fd);
+  return rc == 0;
+#endif
+}
+
+std::string lowercase_str(std::string s) {
+  std::transform(s.begin(), s.end(), s.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return s;
+}
+
+std::string build_stem_base(const std::string& base_name,
+                            const std::string& stem_label) {
+  fs::path bp(base_name);
+  std::string orig_stem = sanitize_stem_filename_part(bp.stem().string());
+  if (orig_stem.empty()) orig_stem = "sample";
+  std::string st = sanitize_stem_filename_part(stem_label);
+  if (st.empty()) st = "stem";
+  return orig_stem + "_" + st;
+}
+
+}  // namespace
+
+std::string sanitize_stem_filename_part(const std::string& raw) {
+  std::string out;
+  out.reserve(raw.size());
+  for (unsigned char ch : raw) {
+    if (ch < 0x20 || ch == 0x7F || ch == '/' || ch == '\\' || ch == ':' ||
+        ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|') {
+      out.push_back('_');
+    } else {
+      out.push_back(static_cast<char>(ch));
+    }
+  }
+  while (!out.empty() && (out.front() == '.' || out.front() == ' ')) out.erase(out.begin());
+  while (!out.empty() && (out.back() == '.' || out.back() == ' ')) out.pop_back();
+  if (out.size() > 180) out.resize(180);
+  return out;
+}
+
+std::string compute_unique_stem_filename(const std::string& local_dir,
+                                         const std::string& base_name,
+                                         const std::string& stem_label) {
+  const std::string prefix = build_stem_base(base_name, stem_label);
+  std::string cand = prefix + ".wav";
+  std::error_code ec;
+  if (!fs::exists(fs::path(local_dir) / cand, ec)) {
+    return cand;
+  }
+  for (int i = 2; i < 10000; ++i) {
+    cand = prefix + "_" + std::to_string(i) + ".wav";
+    if (!fs::exists(fs::path(local_dir) / cand, ec)) {
+      return cand;
+    }
+  }
+  return prefix + "_export.wav";
+}
+
+std::string compute_unique_stem_filename_from_set(const std::vector<std::string>& existing_names,
+                                                  const std::string& base_name,
+                                                  const std::string& stem_label) {
+  std::unordered_set<std::string> used;
+  used.reserve(existing_names.size());
+  for (const auto& n : existing_names) {
+    used.insert(lowercase_str(n));
+  }
+  const std::string prefix = build_stem_base(base_name, stem_label);
+  std::string cand = prefix + ".wav";
+  if (used.count(lowercase_str(cand)) == 0) {
+    return cand;
+  }
+  for (int i = 2; i < 10000; ++i) {
+    cand = prefix + "_" + std::to_string(i) + ".wav";
+    if (used.count(lowercase_str(cand)) == 0) {
+      return cand;
+    }
+  }
+  return prefix + "_export.wav";
+}
+
+Error encode_wav_24bit_pcm(const StereoFloatBuffer& buf,
+                           std::vector<std::uint8_t>& out_bytes) {
+  out_bytes.clear();
+  if (buf.empty() || buf.sample_rate == 0) {
+    return Error::make(ErrorCode::InvalidPath, "Cannot encode empty audio buffer to WAV");
+  }
+  const std::size_t frames = buf.frames();
+  const std::uint16_t channels = 2u;
+  const std::uint16_t bits = 24u;
+  const std::uint16_t block_align = static_cast<std::uint16_t>(channels * (bits / 8u));
+  const std::uint64_t data_bytes_u64 =
+      static_cast<std::uint64_t>(frames) * static_cast<std::uint64_t>(block_align);
+  if (data_bytes_u64 > 0x7FFFFFF0ull) {
+    return Error::make(ErrorCode::IoError, "WAV payload exceeds 2 GB RIFF limit");
+  }
+  const std::uint32_t data_bytes = static_cast<std::uint32_t>(data_bytes_u64);
+  const std::uint32_t riff_size = 36u + data_bytes;
+
+  out_bytes.resize(44u + static_cast<std::size_t>(data_bytes));
+  std::uint8_t* h = out_bytes.data();
+  std::memcpy(h + 0, "RIFF", 4);
+  put_le32(h + 4, riff_size);
+  std::memcpy(h + 8, "WAVE", 4);
+  std::memcpy(h + 12, "fmt ", 4);
+  put_le32(h + 16, 16u);
+  put_le16(h + 20, 1u);  // PCM
+  put_le16(h + 22, channels);
+  put_le32(h + 24, buf.sample_rate);
+  put_le32(h + 28, buf.sample_rate * static_cast<std::uint32_t>(block_align));
+  put_le16(h + 32, block_align);
+  put_le16(h + 34, bits);
+  std::memcpy(h + 36, "data", 4);
+  put_le32(h + 40, data_bytes);
+
+  std::uint8_t* pcm = h + 44;
+  for (std::size_t i = 0; i < frames; ++i) {
+    pack_s24(pcm + i * 6u, buf.left[i]);
+    pack_s24(pcm + i * 6u + 3u, buf.right[i]);
+  }
+  return Error::success();
+}
+
+Error write_wav_24bit_pcm_atomic(const std::string& final_path,
+                                 const StereoFloatBuffer& buf) {
+  std::vector<std::uint8_t> bytes;
+  Error enc = encode_wav_24bit_pcm(buf, bytes);
+  if (!enc.ok()) return enc;
+
+  fs::path target(final_path);
+  std::string fname = target.filename().string();
+  if (!validate_single_filename(fname).ok()) {
+    return Error::make(ErrorCode::InvalidPath, "Invalid WAV filename");
+  }
+  std::error_code ec;
+  if (target.has_parent_path()) {
+    fs::create_directories(target.parent_path(), ec);
+    if (ec) {
+      return Error::make(ErrorCode::IoError, "Cannot create destination folder");
+    }
+  }
+
+  fs::path part_path = target.string() + ".part";
+  {
+    std::ofstream ofs(part_path, std::ios::binary | std::ios::trunc);
+    if (!ofs) {
+      return Error::make(ErrorCode::IoError, "Cannot open temp .part file for WAV export");
+    }
+    ofs.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+    ofs.flush();
+    if (!ofs) {
+      ofs.close();
+      fs::remove(part_path, ec);
+      return Error::make(ErrorCode::IoError, "Failed writing WAV data");
+    }
+  }
+
+  if (!fsync_wav_path(part_path)) {
+    fs::remove(part_path, ec);
+    return Error::make(ErrorCode::IoError, "fsync failed writing WAV export");
+  }
+
+  const auto written_size = fs::file_size(part_path, ec);
+  if (ec || written_size != bytes.size()) {
+    fs::remove(part_path, ec);
+    return Error::make(ErrorCode::IoError, "WAV size verification failed");
+  }
+
+  fs::rename(part_path, target, ec);
+  if (ec) {
+    fs::remove(part_path, ec);
+    return Error::make(ErrorCode::IoError, "Failed finalizing WAV export");
+  }
+  return Error::success();
+}
+
+}  // namespace cratebridge

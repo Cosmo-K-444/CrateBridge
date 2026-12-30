@@ -229,21 +229,7 @@ static void parse_env_config(void) {
       g_rot_override = (int)v;
     }
   }
-  g_exit_notes.count = 0u;
-  const char *en = getenv("CRATEBRIDGE_EXIT_NOTES");
-  if (en && en[0] != '\0') {
-    const char *p = en;
-    while (*p != '\0' && g_exit_notes.count < 16u) {
-      char *end = NULL;
-      long v = strtol(p, &end, 10);
-      if (end == p) break;
-      if (v >= 0 && v <= 127) {
-        g_exit_notes.notes[g_exit_notes.count++] = (uint8_t)v;
-      }
-      p = end;
-      while (*p == ',' || *p == ' ' || *p == '\t') ++p;
-    }
-  }
+  cb_ds_parse_exit_notes(getenv("CRATEBRIDGE_EXIT_NOTES"), &g_exit_notes);
   const char *dlp = getenv("CRATEBRIDGE_DISPSWAP_LOG");
   if (dlp && dlp[0] != '\0') {
     strncpy(g_debug_log_path, dlp, sizeof(g_debug_log_path) - 1u);

@@ -138,15 +138,21 @@ void detect_key_chroma(const StereoFloatBuffer& audio, std::string& out_key, flo
   const double eff_sr = static_cast<double>(audio.sample_rate) / static_cast<double>(stride);
   if (eff_sr < 4000.0) return;
 
-  const std::size_t max_in = std::min<std::size_t>(audio.frames(), audio.sample_rate * 3u);
+  const std::size_t max_in = std::min<std::size_t>(audio.frames(), audio.sample_rate * 12u);
   std::vector<float> mono;
   mono.reserve(max_in / stride + 1);
-  for (std::size_t i = 0; i < max_in; i += stride) {
-    mono.push_back(0.5f * (audio.left[i] + audio.right[i]));
+  // Anti-alias boxcar average across each stride window before decimation.
+  const float inv_2stride = 0.5f / static_cast<float>(stride);
+  for (std::size_t i = 0; i + stride <= max_in; i += stride) {
+    float acc = 0.0f;
+    for (std::size_t k = 0; k < stride; ++k) {
+      acc += audio.left[i + k] + audio.right[i + k];
+    }
+    mono.push_back(acc * inv_2stride);
   }
   if (mono.size() < 2048) return;
 
-  constexpr int kMinMidi = 48;  // C3 (~130.8 Hz) .. B5 (~987.8 Hz) cleanly resolved at win=4096
+  constexpr int kMinMidi = 40;  // E2 (~82.4 Hz) .. B5 (~987.8 Hz) resolved with win=8192
   constexpr int kMaxMidi = 83;
   constexpr int kNumBins = kMaxMidi - kMinMidi + 1;
   double coeff[kNumBins]{};
@@ -156,8 +162,17 @@ void detect_key_chroma(const StereoFloatBuffer& audio, std::string& out_key, flo
     coeff[b] = 2.0 * std::cos(w);
   }
 
-  const std::size_t win = std::min<std::size_t>(4096, mono.size());
-  const std::size_t hop = win / 2;
+  const std::size_t win = std::min<std::size_t>(8192, mono.size());
+  std::size_t hop = std::max<std::size_t>(1, win / 2);
+  if (mono.size() > win) {
+    const std::size_t span = mono.size() - win;
+    const std::size_t est_frames = span / hop + 1;
+    if (est_frames > 28) {
+      hop = std::max<std::size_t>(hop, span / 27);
+    } else if (est_frames < 4) {
+      hop = std::max<std::size_t>(512, span / 3);
+    }
+  }
   std::vector<double> hann(win, 0.0);
   for (std::size_t n = 0; n < win; ++n) {
     hann[n] = 0.5 * (1.0 - std::cos((2.0 * 3.14159265358979323846 * static_cast<double>(n)) /
@@ -191,8 +206,9 @@ void detect_key_chroma(const StereoFloatBuffer& audio, std::string& out_key, flo
       }
       double pwr = q1 * q1 + q2 * q2 - q1 * q2 * c;
       if (pwr < 0.0) pwr = 0.0;
-      frame_bins[b] = pwr;
-      frame_sum += pwr;
+      double mag = std::sqrt(pwr);
+      frame_bins[b] = mag;
+      frame_sum += mag;
     }
     if (frame_sum > 1e-9) {
       for (int b = 0; b < kNumBins; ++b) {
@@ -205,12 +221,17 @@ void detect_key_chroma(const StereoFloatBuffer& audio, std::string& out_key, flo
   if (voiced_frames == 0 || total_energy <= 1e-6) return;
 
   double max_c = 0.0;
-  for (double v : chroma) {
-    if (v > max_c) max_c = v;
+  int pc_bins[12]{};
+  for (int b = 0; b < kNumBins; ++b) ++pc_bins[(kMinMidi + b) % 12];
+  total_energy = 0.0;
+  for (int pc = 0; pc < 12; ++pc) {
+    if (pc_bins[pc] > 0) chroma[pc] /= static_cast<double>(pc_bins[pc]);
+    total_energy += chroma[pc];
+    if (chroma[pc] > max_c) max_c = chroma[pc];
   }
   const double mean_c = total_energy / 12.0;
   const double peak_ratio = (mean_c > 0.0) ? (max_c / mean_c) : 0.0;
-  if (peak_ratio < 1.40) return;  // Flat/noisy spectrum (atonal drum or noise).
+  if (peak_ratio < 1.50) return;  // Flat/noisy spectrum (atonal drum or noise).
 
   static const double kMajProf[12] = {6.35, 2.23, 3.48, 2.33, 4.38, 4.09,
                                       2.52, 5.19, 2.39, 3.66, 2.29, 2.88};
@@ -264,11 +285,11 @@ void detect_key_chroma(const StereoFloatBuffer& audio, std::string& out_key, flo
     }
   }
 
-  if (best_r < 0.48) return;
+  if (best_r < 0.55) return;
   const double margin = std::max(0.0, best_r - std::max(0.0, second_r));
   float conf = static_cast<float>(std::clamp(
-      0.47 + 0.36 * (best_r - 0.45) + 0.25 * margin +
-          0.04 * std::min(3.5, peak_ratio - 1.40),
+      0.50 + 0.36 * (best_r - 0.45) + 0.25 * margin +
+          0.04 * std::min(3.5, peak_ratio - 1.25),
       0.0, 0.90));
   if (conf < 0.50f) return;
   out_key = std::string(kKeyNames[best_pc]) + (best_minor ? "m" : "");

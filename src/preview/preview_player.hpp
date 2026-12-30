@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/app_state.hpp"
@@ -35,8 +36,21 @@ class PreviewPlayer {
                              double manual_pitch_semitones,
                              WarpStatusCallback status_cb = nullptr);
 
+  // Loads a pre-decoded/baked in-memory buffer directly (e.g. Stems solo audition).
+  Error load_memory_buffer(const std::string& node_id, StereoFloatBuffer buf,
+                           const SampleMusicalInfo& info,
+                           const WarpSettings& warp_settings,
+                           double manual_pitch_semitones = 0.0);
+
   // Updates live warp parameters atomically (applied immediately in Signalsmith stream).
   void set_live_warp(const WarpSettings& warp_settings, double manual_pitch_semitones);
+
+  // Restricts playback & loop wrap to [start_ratio, end_ratio] within [0, 1].
+  void set_playback_region_ratios(double start_ratio, double end_ratio);
+  void clear_playback_region() { set_playback_region_ratios(0.0, 1.0); }
+  std::pair<double, double> playback_region_ratios() const {
+    return {region_start_ratio_.load(), region_end_ratio_.load()};
+  }
 
   void play();
   void play_from_ratio(double ratio);
@@ -63,6 +77,7 @@ class PreviewPlayer {
   const WarpReadout& warp_readout() const { return warp_readout_; }
   const SampleMusicalInfo& sample_info() const { return sample_info_; }
   const std::vector<WaveformPeak>& waveform() const { return peaks_; }
+  const StereoFloatBuffer& raw_decoded() const { return raw_decoded_; }
   const StereoFloatBuffer& prepared_audio() const { return prepared_; }
 
  private:
@@ -93,6 +108,8 @@ class PreviewPlayer {
   std::atomic<bool> seek_pending_{false};
   std::atomic<double> seek_target_sec_{0.0};
   std::atomic<double> position_sec_{0.0};
+  std::atomic<double> region_start_ratio_{0.0};
+  std::atomic<double> region_end_ratio_{1.0};
   std::atomic<float> volume_{kDefaultVolume};
 };
 

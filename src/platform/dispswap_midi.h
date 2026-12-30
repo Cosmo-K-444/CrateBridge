@@ -31,6 +31,8 @@ typedef struct CbDsMidiState {
   uint8_t in_sysex;
   uint8_t qlink_held_mask; /* bits 0..3 correspond to Notes 84..87 intercepted Note On */
   uint8_t cur_msg_len;     /* actual input wire bytes of current message (incl. status if sent) */
+  uint8_t sysex_len;       /* short SysEx capture buffer length for passive Diagnostics */
+  uint8_t sysex_buf[24];   /* short SysEx capture buffer */
 } CbDsMidiState;
 
 typedef struct CbDsExitNotes {
@@ -48,6 +50,43 @@ static inline void cb_ds_midi_init(CbDsMidiState *st) {
   st->in_sysex = 0u;
   st->qlink_held_mask = 0u;
   st->cur_msg_len = 0u;
+  st->sysex_len = 0u;
+}
+
+static inline void cb_ds_parse_exit_notes(const char *env, CbDsExitNotes *cfg) {
+  if (!cfg) return;
+  cfg->count = 0u;
+  if (!env || env[0] == '\0') {
+    /* Tentative hardware screen-switch guesses from decompiled-0007.c:
+     *   - 90 (0x5A): unregistered gap between 0x59 and 0x5B in FUN_01803ea0
+     *   - 105 (0x69): "The Main mode button"
+     * Overridable via CRATEBRIDGE_EXIT_NOTES="n1,n2" or "none". */
+    cfg->notes[0] = 90u;
+    cfg->notes[1] = 105u;
+    cfg->count = 2u;
+    return;
+  }
+  if ((env[0] == 'n' || env[0] == 'N') &&
+      (env[1] == 'o' || env[1] == 'O') &&
+      (env[2] == 'n' || env[2] == 'N') &&
+      (env[3] == 'e' || env[3] == 'E') && env[4] == '\0') {
+    return;
+  }
+  const char *p = env;
+  while (*p != '\0' && cfg->count < 16u) {
+    if (*p >= '0' && *p <= '9') {
+      unsigned v = 0u;
+      while (*p >= '0' && *p <= '9') {
+        v = v * 10u + (unsigned)(*p - '0');
+        ++p;
+      }
+      if (v <= 127u) {
+        cfg->notes[cfg->count++] = (uint8_t)v;
+      }
+    } else {
+      ++p;
+    }
+  }
 }
 
 static inline int cb_ds_is_exit_note(const CbDsExitNotes *cfg, uint8_t note) {
@@ -144,15 +183,28 @@ static inline void cb_ds_midi_filter_ex(CbDsMidiState *st,
       st->in_sysex = 1u;
       st->out_status = 0u;
       st->cur_msg_len = 0u;
+      st->sysex_len = 0u;
+      st->sysex_buf[st->sysex_len++] = b;
       cb_ds_buf_push(pass_buf, pass_cap, pass_len, b);
       continue;
     }
     if (st->in_sysex) {
       if (b == 0xF7u) {
+        if (st->sysex_len < sizeof(st->sysex_buf)) {
+          st->sysex_buf[st->sysex_len++] = b;
+        } else {
+          st->sysex_buf[sizeof(st->sysex_buf) - 1u] = b;
+        }
+        if (active && st->sysex_len >= 2u) {
+          for (size_t k = 0u; k < (size_t)st->sysex_len; ++k) {
+            cb_ds_buf_push(fwd_buf, fwd_cap, fwd_len, st->sysex_buf[k]);
+          }
+        }
         st->in_sysex = 0u;
         st->in_status = 0u;
         st->out_status = 0u;
         st->cur_msg_len = 0u;
+        st->sysex_len = 0u;
         cb_ds_buf_push(pass_buf, pass_cap, pass_len, b);
         continue;
       }
@@ -162,6 +214,7 @@ static inline void cb_ds_midi_filter_ex(CbDsMidiState *st,
         st->in_status = 0u;
         st->out_status = 0u;
         st->cur_msg_len = 0u;
+        st->sysex_len = 0u;
         if (b < 0xF0u) {
           st->in_status = b;
           st->data_pos = 0u;
@@ -170,6 +223,9 @@ static inline void cb_ds_midi_filter_ex(CbDsMidiState *st,
         }
         cb_ds_buf_push(pass_buf, pass_cap, pass_len, b);
         continue;
+      }
+      if (st->sysex_len < (uint8_t)(sizeof(st->sysex_buf) - 1u)) {
+        st->sysex_buf[st->sysex_len++] = b;
       }
       cb_ds_buf_push(pass_buf, pass_cap, pass_len, b);
       continue;
@@ -269,10 +325,12 @@ static inline void cb_ds_midi_filter_ex(CbDsMidiState *st,
       continue;
     }
 
-    /* Passively mirror unmapped non-pad hardware Note On messages to CrateBridge Diagnostics
-     * while passing them untouched to MPC (helps capture Menu note on live hardware). */
-    if (msg_type == 0x90u && d2 > 0u && (d1 < 36u || d1 > 51u)) {
-      cb_ds_emit_fwd_msg(st->in_status, st->data, 2u, fwd_buf, fwd_cap, fwd_len);
+    /* Passively mirror ALL unmapped non-pad hardware MIDI messages (Note On, Note Off,
+     * CC, Program Change, plus SysEx handled above) to CrateBridge Diagnostics while
+     * passing them untouched to MPC. */
+    if (((msg_type == 0x90u || msg_type == 0x80u) && (d1 < 36u || d1 > 51u)) ||
+        msg_type == 0xB0u || msg_type == 0xC0u) {
+      cb_ds_emit_fwd_msg(st->in_status, st->data, needed, fwd_buf, fwd_cap, fwd_len);
     }
 
     /* Everything else (pads, transport, releases, etc.) passes untouched. */

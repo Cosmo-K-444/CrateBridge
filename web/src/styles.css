@@ -556,6 +556,29 @@ table.browse-tbl tr:last-child td {
 .entry-name {
   font-weight: 500;
   word-break: break-word;
+  user-select: none;
+}
+
+.entry-name-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.entry-ico {
+  flex: none;
+}
+
+.entry-ico.dir {
+  color: var(--brand-red-bright);
+}
+
+.entry-ico.audio {
+  color: var(--text);
+}
+
+.entry-ico.file {
+  color: var(--muted);
 }
 
 .entry-mono {

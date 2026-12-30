@@ -1,4 +1,5 @@
 #include "platform/rawmidi_input.hpp"
+#include "platform/dispswap_midi.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -47,24 +48,12 @@ bool is_qlink_adjust_action(ControlAction a) {
 }
 
 bool is_configured_exit_note(std::uint8_t note) {
-  static const std::vector<std::uint8_t> kExitNotes = []() {
-    std::vector<std::uint8_t> out;
-    const char* env = std::getenv("CRATEBRIDGE_EXIT_NOTES");
-    if (!env || env[0] == '\0') return out;
-    const char* p = env;
-    while (*p != '\0' && out.size() < 16u) {
-      char* end = nullptr;
-      long v = std::strtol(p, &end, 10);
-      if (end == p) break;
-      if (v >= 0 && v <= 127) {
-        out.push_back(static_cast<std::uint8_t>(v));
-      }
-      p = end;
-      while (*p == ',' || *p == ' ' || *p == '\t') ++p;
-    }
-    return out;
+  static const CbDsExitNotes kExitNotes = []() {
+    CbDsExitNotes cfg{};
+    cb_ds_parse_exit_notes(std::getenv("CRATEBRIDGE_EXIT_NOTES"), &cfg);
+    return cfg;
   }();
-  return std::find(kExitNotes.begin(), kExitNotes.end(), note) != kExitNotes.end();
+  return cb_ds_is_exit_note(&kExitNotes, note) != 0;
 }
 
 }  // namespace
@@ -440,13 +429,14 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
     } else {
       bool is_private = (ps.device_id == "hw:1,0,1") ||
                         (ps.name.find("Private") != std::string::npos);
-      if (is_private && msg_type == 0xB0u) {
+      if (msg_type == 0xB0u) {
         const std::int64_t now_ms = steady_now_ms();
-        if (now_ms - ps.last_private_log_ms >= 250) {
+        if (now_ms - ps.last_private_log_ms >= 80) {
           ps.last_private_log_ms = now_ms;
           std::ostringstream ss;
-          ss << "[" << ps.device_id << "] priv CC" << static_cast<int>(d1)
-             << " d2=" << static_cast<int>(d2) << " (0x" << hex_byte(d2) << ")";
+          ss << "[" << ps.device_id << "] " << (is_private ? "priv " : "")
+             << "CC" << static_cast<int>(d1)
+             << " val=" << static_cast<int>(d2) << " (0x" << hex_byte(d2) << ")";
           std::string msg = ss.str();
           push_unmapped(msg);
           if (midi_file_log_enabled()) {
@@ -456,8 +446,11 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
       } else {
         std::ostringstream ss;
         if (msg_type == 0x90u || msg_type == 0x80u) {
-          ss << "[" << ps.device_id << "] note=" << static_cast<int>(d1)
-             << " (0x" << hex_byte(d1) << ") vel=" << static_cast<int>(d2);
+          ss << "[" << ps.device_id << "] " << (msg_type == 0x80u ? "noteOff=" : "note=")
+             << static_cast<int>(d1) << " (0x" << hex_byte(d1) << ") vel=" << static_cast<int>(d2);
+        } else if (msg_type == 0xC0u) {
+          ss << "[" << ps.device_id << "] PC=" << static_cast<int>(d1)
+             << " (0x" << hex_byte(d1) << ")";
         } else {
           ss << "[" << ps.device_id << "] status=0x" << hex_byte(ps.running_status)
              << " d1=" << static_cast<int>(d1);

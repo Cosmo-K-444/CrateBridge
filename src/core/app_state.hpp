@@ -56,6 +56,8 @@ struct AppSettings {
   bool preview_loop = false;
   float preview_volume = 0.28f;
   std::string screenshot_dir;
+  std::string stems_algorithm = "fast_dsp";
+  std::string stems_export_dir;
   WarpSettings warp;
   std::vector<SourceProfile> profiles;
   std::vector<FavoriteEntry> favorites;

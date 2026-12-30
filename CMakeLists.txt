@@ -61,6 +61,11 @@ add_library(cratebridge_core STATIC
   src/vfs/vfs_protocol.cpp
   src/vfs/staging_cache.cpp
   src/kit-builder/kit_builder.cpp
+  src/stems/wav_writer.cpp
+  src/stems/dsp_separator.cpp
+  src/stems/model_manager.cpp
+  src/stems/onnx_separator.cpp
+  src/stems/stem_pipeline.cpp
 )
 
 if(CRATEBRIDGE_ENABLE_SMB2)
@@ -161,7 +166,7 @@ if(WIN32)
   target_link_libraries(cratebridge_core PUBLIC ws2_32)
 else()
   find_package(Threads REQUIRED)
-  target_link_libraries(cratebridge_core PUBLIC Threads::Threads)
+  target_link_libraries(cratebridge_core PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")

@@ -33,10 +33,6 @@ std::uint32_t read_be32(const std::uint8_t* p) {
          (static_cast<std::uint32_t>(p[2]) << 8) | p[3];
 }
 
-std::uint16_t read_le16(const std::uint8_t* p) {
-  return static_cast<std::uint16_t>(p[0] | (static_cast<std::uint16_t>(p[1]) << 8));
-}
-
 std::uint32_t read_le32(const std::uint8_t* p) {
   return static_cast<std::uint32_t>(p[0]) |
          (static_cast<std::uint32_t>(p[1]) << 8) |
@@ -225,8 +221,6 @@ void parse_vorbis_comments(const std::uint8_t* p, std::size_t len, AudioMetadata
 void parse_wav_metadata_chunks(const std::uint8_t* p, std::size_t len, AudioMetadata* out_meta) {
   if (!out_meta || !p || len < 12) return;
   std::size_t pos = 12;
-  int smpl_note = -1;
-  int acid_note = -1;
   double acid_bpm = 0.0;
   while (pos + 8 <= len) {
     const std::uint8_t* ch = p + pos;
@@ -236,25 +230,14 @@ void parse_wav_metadata_chunks(const std::uint8_t* p, std::size_t len, AudioMeta
     if ((std::memcmp(ch, "id3 ", 4) == 0 || std::memcmp(ch, "ID3 ", 4) == 0) && csize >= 10) {
       parse_id3v2_tags(p + body, csize, out_meta);
     } else if (std::memcmp(ch, "acid", 4) == 0 && csize >= 24) {
-      const std::uint32_t props = read_le32(p + body);
-      const std::uint16_t root_note = read_le16(p + body + 4);
-      // Ignore unflagged/default MIDI note 60 (C4); many exporters write 60 as a generic root.
-      if ((props & 0x02u) != 0 && root_note >= 12 && root_note <= 127 && root_note != 60) {
-        acid_note = static_cast<int>(root_note);
-      }
+      // Numeric MIDI root notes in acid/smpl cannot encode minor vs major and often
+      // hold generic root assignments; ignore unless backed by an explicit text tag.
       std::uint32_t tempo_bits = read_le32(p + body + 20);
       float tempo = 0.0f;
       std::memcpy(&tempo, &tempo_bits, sizeof(float));
       acid_bpm = static_cast<double>(tempo);
-    } else if (std::memcmp(ch, "smpl", 4) == 0 && csize >= 20) {
-      const std::uint32_t unity = read_le32(p + body + 12);
-      if (unity >= 12 && unity <= 127 && unity != 60) smpl_note = static_cast<int>(unity);
     }
     pos = body + csize + (csize & 1u);
-  }
-  if (!out_meta->has_key_tag) {
-    int chosen = (acid_note >= 0) ? acid_note : smpl_note;
-    if (chosen >= 0) maybe_set_key_tag(out_meta, midi_note_to_key(chosen));
   }
   if (acid_bpm > 0.0) maybe_set_bpm_tag(out_meta, acid_bpm);
 }
@@ -357,11 +340,6 @@ Result<StereoFloatBuffer> decode_aiff(const std::vector<std::uint8_t>& bytes,
       std::uint32_t offset = read_be32(bytes.data() + body);
       ssnd_off = body + 8 + offset;
       ssnd_size = (csize > 8 + offset) ? (csize - 8 - offset) : 0;
-    } else if (out_meta && std::memcmp(ch, "INST", 4) == 0 && csize >= 1) {
-      int base_note = static_cast<int>(bytes[body]);
-      if (base_note >= 12 && base_note <= 127 && base_note != 60) {
-        maybe_set_key_tag(out_meta, midi_note_to_key(base_note));
-      }
     } else if (out_meta &&
                (std::memcmp(ch, "ID3 ", 4) == 0 || std::memcmp(ch, "id3 ", 4) == 0) &&
                csize >= 10) {

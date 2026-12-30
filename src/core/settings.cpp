@@ -30,6 +30,10 @@ Error AppSettings::save_to_file(const std::string& path) const {
   j["vault_dont_ask_again"] = vault_dont_ask_again;
   j["preview_loop"] = preview_loop;
   j["preview_volume"] = std::clamp(preview_volume, 0.0f, 1.0f);
+  j["stems_algorithm"] = stems_algorithm.empty() ? std::string("fast_dsp") : stems_algorithm;
+  if (!stems_export_dir.empty()) {
+    j["stems_export_dir"] = stems_export_dir;
+  }
   j["warp"] = {
       {"bpm_warp_enabled", warp.bpm_warp_enabled},
       {"pitch_warp_enabled", warp.pitch_warp_enabled},
@@ -107,6 +111,9 @@ Result<AppSettings> AppSettings::load_from_file(const std::string& path) {
   s.vault_dont_ask_again = j.value("vault_dont_ask_again", false);
   s.preview_loop = j.value("preview_loop", false);
   s.preview_volume = std::clamp(j.value("preview_volume", 0.28f), 0.0f, 1.0f);
+  s.stems_algorithm = j.value("stems_algorithm", std::string("fast_dsp"));
+  if (s.stems_algorithm.empty()) s.stems_algorithm = "fast_dsp";
+  s.stems_export_dir = j.value("stems_export_dir", std::string{});
 
   if (j.contains("warp") && j["warp"].is_object()) {
     const auto& w = j["warp"];

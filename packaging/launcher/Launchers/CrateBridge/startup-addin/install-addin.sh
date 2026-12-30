@@ -41,10 +41,11 @@ AUTORUN_PATH=""
 MODE=""
 ALLOW_SAVE=1
 DEBUG_LOG=0
+EXIT_NOTES="${CRATEBRIDGE_EXIT_NOTES:-}"
 INSTALL_DEVICE_SCRIPT=1
 
 usage() {
-  echo "Usage: $0 (--install | --dry-run) [--read-only] [--debug-log] [--no-device-script] [--settings <path>] [--autorun <path>]" >&2
+  echo "Usage: $0 (--install | --dry-run) [--read-only] [--debug-log] [--exit-notes <n1,n2>] [--no-device-script] [--settings <path>] [--autorun <path>]" >&2
 }
 
 while [ "$#" -gt 0 ]; do
@@ -60,6 +61,14 @@ while [ "$#" -gt 0 ]; do
       ;;
     --debug-log)
       DEBUG_LOG=1
+      ;;
+    --exit-notes)
+      if [ "$#" -lt 2 ]; then
+        usage
+        exit 2
+      fi
+      EXIT_NOTES="$2"
+      shift
       ;;
     --no-device-script)
       INSTALL_DEVICE_SCRIPT=0
@@ -164,6 +173,10 @@ EOF
   fi
   if [ "${DEBUG_LOG}" -eq 1 ]; then
     echo 'Environment="CRATEBRIDGE_VFS_LOG=/tmp/cb-vfs.log"'
+    echo 'Environment="CRATEBRIDGE_DISPSWAP_LOG=/tmp/cb-dispswap.log"'
+  fi
+  if [ -n "${EXIT_NOTES}" ]; then
+    echo "Environment=\"CRATEBRIDGE_EXIT_NOTES=${EXIT_NOTES}\""
   fi
 }
 
