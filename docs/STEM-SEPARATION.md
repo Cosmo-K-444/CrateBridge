@@ -32,7 +32,8 @@ Design invariants matching the rest of CrateBridge:
    - Top header row inside the **Stems** panel showing:
      - Active sample filename + mount/drive badge (`Local: ...` or `[SMB] <label>`).
      - **Change** button opening CrateBridge's browser picker modal to pick any audio file without leaving the Stems context.
-4. **Navigation Safety:**
+4. **Navigation Safety & Caller State Preservation:**
+   - Entering **Stems** preserves the caller's full browser state (active view, mount, folder path, scroll position, selected row, and search/filter query) so returning restores the exact spot.
    - Entering/leaving **Stems**, opening **Change**, or switching source stops active preview immediately via `AppUi::stop_preview_for_navigation()` (`src/ui/app_ui.cpp:5786-5794`).
    - Leaving **Stems** or loading a new sample while unsaved separated stems are staged prompts a confirmation modal (`Discard & Continue` / `Stay`), matching the guard pattern used by `modal_exit_copy_guard_` (`src/ui/app_ui.cpp:2174-2222`).
 
@@ -138,7 +139,7 @@ Exact processing stages run on the background separation worker:
      - Aligned 128-bin mini-waveform (`LV_EVENT_DRAW_MAIN` with live playhead when playing)
      - **Play / Stop** button (mutually exclusive: playing any stem stops source preview or any previously active stem)
      - **Save** button (writes single stem)
-     - **Discard** button (removes staged stem immediately from memory/temp)
+     - **Discard** reversible toggle (dims row, excludes from **Save All**, remains playable/restorable; staged files are deleted only when closing **Stems**, loading a new sample, or re-separating)
 2. **Export (`Save` / `Save All`):**
    - Footer **Save All** writes all remaining staged stems `<orig_stem_name>_<stem_label>.wav` into a user-chosen writable destination folder (reusing CrateBridge's folder picker `modal_copy_dest_` supporting writable Local/USB/SD drives and connected writable SMB profiles).
    - **Collision handling:** Default safe non-overwriting behavior (`_2`, `_3`, ... or skip per user selection — matches `TransferQueue::compute_unique_name()` safety philosophy at `src/transfer/transfer_queue.cpp:41-53`).
@@ -241,9 +242,11 @@ All file paths and line numbers below were verified directly against `2877aea`.
 - **Model tensor compatibility:** Different ONNX exports (Demucs vs Spleeter vs custom 2-stem) expect different input tensor shapes/domains (time-domain stereo `(1, 2, T)` vs STFT magnitude/complex spectrogram `(B, C, F, T)`). Each supported model ID in the registry needs an explicit pre/post-processing adapter (`WaveformAdapter` vs `SpectrogramAdapter`) pinned alongside its asset URL and SHA-256.
 - **Long track RAM/time:** Even with `[S, E]` trim, leaving `S=0, E=end` on a 5-minute track requires windowed overlap-add chunking and early-cancel checks between chunks.
 
-### Open Questions to Confirm Before Phase 2/3/4 Implementation
-1. **Q-Link Bank switch hardware note on G2:** Is there a physical MPC One G2 button note (e.g., `Q-Link` button on `hw:1,0,1`) you want mapped to Bank 1 / Bank 2 toggle once captured in `Diagnostics -> MIDI Monitor`, alongside the on-screen Bank toggle pill?
-2. **HTTPS model download TLS stack:** Should the Phase 3 downloader invoke system `curl` (`curl --fail --location -o <name>.onnx.part ...` with bounded stderr/progress pipe — zero OpenSSL build dependency in CMake) OR link `libcurl`/`OpenSSL` (`CPPHTTPLIB_OPENSSL_SUPPORT`) directly into `cratebridge`?
-3. **Exported WAV sample format default:** Should `<name>_<stem>.wav` export default to **24-bit PCM** (wide dynamic range, broadly compatible with MPC OS 3.11), **16-bit PCM**, or **32-bit float**?
-4. **Export collision default (`Save` / `Save All`):** When `<name>_<stem>.wav` already exists in the chosen destination folder, should default behavior auto-suffix `<name>_<stem>_2.wav` (non-clobbering), **Skip**, or prompt?
-5. **ONNX model release hosting & ONNX Runtime packaging:** Will `Cosmo-K-444/CrateBridge` GitHub Releases host both the curated `.onnx` model assets (with pinned SHA-256s) and the `aarch64` glibc `2.39` `libonnxruntime.so` shared library for packaging in `Launchers/CrateBridge/lib/`?
+### Locked Decisions (30 December 2026)
+1. **HTTPS model download TLS stack:** Invoke system `curl` (`curl --fail --location -o <name>.onnx.part ...` with progress parsing and `Cancel` support — zero OpenSSL build dependency in CMake).
+2. **Exported WAV sample format default:** **24-bit PCM** (`<name>_<stem>.wav`, preserving source sample rate and channel count).
+3. **Save / Save All collision default:** **Auto-suffix** (`<name>_<stem>_2.wav`, non-clobbering).
+4. **ONNX assets & runtime hosting:** Host curated `.onnx` weights (pinned SHA-256s) and the `aarch64` glibc `2.39` `libonnxruntime.so` shared library on `Cosmo-K-444/CrateBridge` GitHub Releases (never committed to git or bundled in the base launcher ZIP).
+
+### Open Question (Pending Live Capture)
+1. **Q-Link Bank switch hardware note on G2:** Physical MPC One G2 button note (e.g., `Q-Link` button on `hw:1,0,1`) to map to the Bank 1 / Bank 2 toggle alongside the on-screen Bank toggle pill, once captured via `Diagnostics -> MIDI Monitor`.

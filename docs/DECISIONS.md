@@ -348,8 +348,8 @@ All items below were decided on 26 December 2026 and take precedence over earlie
 8. **Q7 — "Sync" removed:**
    - Remove all "sync" wording from `README.md`, `docs/ARCHITECTURE.md`, and related docs. Stick strictly to Copy/Import plus Save/Load (with overwrite, no rename or move).
 9. **Q8 — Preview Warp setting sources:**
-   - **Target BPM/key:** read from saved `.xpj` project (with manual override/fallback remembering last values).
-   - **Sample original BPM/key:** file metadata first, filename second, detection third (showing confidence), manual override always.
+   - **Target BPM/key:** read from saved `.xpj` project (manual override/fallback remembering last values).
+   - **Sample original BPM/key:** file metadata first, filename second, detection third (with confidence shown), manual override always.
    - **Low-confidence sample:** keep Warp off for that sample until original BPM/key is set manually (no silent wrong warp).
 10. **Q9 — Baseline control map (touchscreen stays primary):**
     - Data encoder: turn = scroll file/folder lists, push = open/select.
@@ -381,3 +381,13 @@ All items below were decided on 26 December 2026 and take precedence over earlie
   `libcratebridge_vfs.so` with no restart loop.
 - **Preserved boundaries:** `/` (`dm-verity`, `ext4 ro`) and `/etc`
   (read-only overlay) remain untouched, and root `autorun.sh` stays free.
+
+## Design Update — 30 December 2026 (Stem Separation Locked)
+
+- **Status:** locked for implementation (only the physical G2 Q-Link Bank switch MIDI note remains open pending live capture).
+- **Spec:** See [STEM-SEPARATION.md](STEM-SEPARATION.md) for the full design, UI layout, Q-Link banks, ONNX/DSP algorithms, staging, and baking pipeline.
+- **Locked implementation choices:**
+  1. **HTTPS model downloads:** Invoke system `curl` (`curl --fail --location -o <name>.onnx.part ...` with progress parsing and `Cancel`).
+  2. **Exported WAV format:** **24-bit PCM** default (`<name>_<stem>.wav`).
+  3. **Save / Save All collisions:** **Auto-suffix** (`<name>_<stem>_2.wav`, non-clobbering).
+  4. **ONNX assets & runtime hosting:** Curated `.onnx` weights (pinned SHA-256) and `aarch64` glibc `2.39` `libonnxruntime.so` hosted on `Cosmo-K-444/CrateBridge` GitHub Releases.
