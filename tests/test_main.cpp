@@ -493,6 +493,17 @@ void test_vault_controls_ui_web_and_kit_builder() {
   CHECK(std::fabs(state.settings.warp.target_bpm - 125.0) < 0.001);
   CHECK(ui.pitch_override_semitones() == 1);
   CHECK(std::fabs((ui.seek_ratio() - seek_before) - (15.0f / 127.0f)) < 0.002f);
+  // Zero bottom-bar encoder focus hijack: ScrollList never alters BPM/Pitch/Vol/Warp.
+  {
+    const double bpm_before = state.settings.warp.target_bpm;
+    const float vol_before = ui.preview_volume();
+    const int pitch_before = ui.pitch_override_semitones();
+    ui.handle_control_event(MappedEvent{ControlAction::ScrollList, 1, false});
+    ui.handle_control_event(MappedEvent{ControlAction::ScrollList, -1, false});
+    CHECK(state.settings.warp.target_bpm == bpm_before);
+    CHECK(ui.preview_volume() == vol_before);
+    CHECK(ui.pitch_override_semitones() == pitch_before);
+  }
   state.settings.warp.bpm_warp_enabled = false;
   ui.set_qlink_overlay_visible(false);
   // Transient status auto-clears after ~3s; error persists until cleared by next success.
@@ -765,6 +776,9 @@ void test_vault_controls_ui_web_and_kit_builder() {
   std::string status_json = WebCompanionServer::build_safe_status_json(state, web_vault);
   CHECK(status_json.find("StudioNAS") != std::string::npos);
   CHECK(status_json.find("convenience-only") != std::string::npos);
+  CHECK(status_json.find("\"mode\"") != std::string::npos);
+  CHECK(status_json.find("\"lan_ip\"") != std::string::npos);
+  CHECK(status_json.find("\"connection_history\"") != std::string::npos);
   std::string html = WebCompanionServer::render_html_page(state);
   CHECK(html.find("libsodium") == std::string::npos);
   CHECK(html.find("Save Profile") != std::string::npos);
@@ -777,6 +791,30 @@ void test_vault_controls_ui_web_and_kit_builder() {
   CHECK(html.find("milhouse") == std::string::npos);
   CHECK(html.find("passwordEye") != std::string::npos);
   CHECK(html.find("vaultPinEye") != std::string::npos);
+  CHECK(html.find("tabMounts") != std::string::npos);
+  CHECK(html.find("tabTags") != std::string::npos);
+  CHECK(html.find("tabSystem") != std::string::npos);
+  CHECK(html.find("labelInput") != std::string::npos);
+  CHECK(html.find("portInput") != std::string::npos);
+  CHECK(html.find("connHistory") != std::string::npos);
+  CHECK(html.find("syncPeerBtn") != std::string::npos);
+  CHECK(html.find("onclick=") == std::string::npos);
+  // HTML escaping on version.
+  {
+    AppState xss_state = state;
+    xss_state.health.version = "0.1.0<script>alert(1)</script>";
+    std::string xhtml = WebCompanionServer::render_html_page(xss_state);
+    CHECK(xhtml.find("<script>alert(1)</script>") == std::string::npos);
+    CHECK(xhtml.find("&lt;script&gt;alert(1)&lt;/script&gt;") != std::string::npos);
+  }
+  // Origin / CSRF checks (LAN-compatible).
+  CHECK(WebCompanionServer::is_same_origin_headers("192.168.1.50:8765", "http://192.168.1.50:8765", "", ""));
+  CHECK(WebCompanionServer::is_same_origin_headers("mpc.local:8765", "http://mpc.local:8765", "", ""));
+  CHECK(!WebCompanionServer::is_same_origin_headers("192.168.1.50:8765", "http://evil.example", "", ""));
+  CHECK(!WebCompanionServer::is_same_origin_headers("192.168.1.50:8765", "null", "", ""));
+  CHECK(!WebCompanionServer::is_same_origin_headers("192.168.1.50:8765", "", "", "cross-site"));
+  CHECK(!WebCompanionServer::is_same_origin_headers("192.168.1.50:8765", "", "http://evil.example/a", ""));
+  CHECK(WebCompanionServer::is_same_origin_headers("127.0.0.1:8765", "", "", ""));
 
   // web_allow_lan persists across save/load (defaults false).
   {
@@ -951,6 +989,21 @@ void test_vault_controls_ui_web_and_kit_builder() {
   auto cr_dup = web_srv.handle_create_profile(
       R"({"kind":"smb","host":"192.168.1.10","share":"Samples","username":"music","guest":false})");
   CHECK(cr_dup.status == 409);  // exact duplicate rejected
+  // Locked vault refuses silent password drop on create & update.
+  const std::size_t prof_cnt_before_pw = state.settings.profiles.size();
+  auto cr_locked_pw = web_srv.handle_create_profile(
+      R"({"kind":"smb","host":"192.168.1.15","share":"Audio","username":"u","password":"secret","guest":false})");
+  CHECK(cr_locked_pw.status == 409);
+  CHECK(state.settings.profiles.size() == prof_cnt_before_pw);
+  auto up_locked_pw = web_srv.handle_update_profile("nas1", R"({"password":"secret"})");
+  CHECK(up_locked_pw.status == 409);
+  // Distinct non-default port is allowed; default 0 and 445 match as duplicate.
+  auto cr_port_445 = web_srv.handle_create_profile(
+      R"({"kind":"smb","host":"192.168.1.10","port":445,"share":"Samples","username":"music","guest":false})");
+  CHECK(cr_port_445.status == 409);
+  auto cr_port_alt = web_srv.handle_create_profile(
+      R"({"kind":"smb","label":"AltPort","host":"192.168.1.10","port":1445,"share":"Samples","username":"music","guest":false})");
+  CHECK(cr_port_alt.status == 201);
   auto cr_sub = web_srv.handle_create_profile(
       R"({"kind":"smb","host":"192.168.1.10","share":"Samples","subpath":"Drums","username":"music","guest":false})");
   CHECK(cr_sub.status == 201);  // different subpath allowed
@@ -959,6 +1012,23 @@ void test_vault_controls_ui_web_and_kit_builder() {
   CHECK(cr_ok.status == 201);
   auto dup_res = web_srv.handle_duplicate_profile("nas1");
   CHECK(dup_res.status == 201);
+  {
+    auto pos = dup_res.json.find("\"id\":\"");
+    CHECK(pos != std::string::npos);
+    std::size_t start = pos + 6;
+    std::size_t end = dup_res.json.find('"', start);
+    CHECK(end != std::string::npos);
+    std::string dup_id = dup_res.json.substr(start, end - start);
+    // Editing the duplicated profile (e.g. changing only Label or Port) must NOT fail with 409.
+    auto dup_edit = web_srv.handle_update_profile(dup_id, R"({"label":"StudioNAS Clone"})");
+    CHECK(dup_edit.status == 200);
+    // Partial PUT omitting label keeps existing label intact.
+    auto keep_lbl = web_srv.handle_update_profile(dup_id, R"({"port":2445})");
+    CHECK(keep_lbl.status == 200);
+    auto pit = std::find_if(state.settings.profiles.begin(), state.settings.profiles.end(),
+                            [&](const SourceProfile& sp) { return sp.id == dup_id; });
+    CHECK(pit != state.settings.profiles.end() && pit->label == "StudioNAS Clone" && pit->port == 2445);
+  }
   state.health.mark_profile_connected("nas1");
   CHECK(state.health.is_profile_connected("nas1"));
   state.health.mark_profile_connected("nas2");
@@ -1692,23 +1762,42 @@ void test_vault_controls_ui_web_and_kit_builder() {
       }
     }
 
-    // TagStore CRUD, presets tombstone, Favorites empty-tag hiding, search, sidecar merge, Web export/import.
+    // TagStore: zero built-in starter presets; Favorites empty-tag hiding & '#' prefix; search; multi-MPC sync.
     TagStore tstore;
-    tstore.ensure_presets_seeded(100);
-    CHECK(tstore.presets_seeded());
-    CHECK(!tstore.list_all_tags().empty());
+    CHECK(tstore.list_all_tags().empty());
+    CHECK(tstore.list_non_empty_tag_folders().empty());
+
+    // Loading legacy bundle with saved tags preserves them untouched while ignoring legacy presets_seeded.
+    const std::string legacy_bundle = R"({
+      "version": 1,
+      "presets_seeded": true,
+      "catalog": {
+        "drums": { "name": "Drums", "active": true, "updated_ms": 100 }
+      },
+      "sources": {}
+    })";
+    auto leg_imp = tstore.import_bundle_json(legacy_bundle);
+    CHECK(leg_imp.ok());
+    CHECK(tstore.list_all_tags().size() == 1);
     CHECK(tstore.delete_tag("Drums", 200).ok());
-    tstore.ensure_presets_seeded(300);  // Deleted starter preset must stay deleted
-    auto tags_after_del = tstore.list_all_tags();
-    CHECK(std::none_of(tags_after_del.begin(), tags_after_del.end(),
-                       [](const TagSummary& s) { return s.key == "drums"; }));
 
     CHECK(tstore.create_tag("Synthwave", 400).ok());
     auto all_tags = tstore.list_all_tags();
     CHECK(std::any_of(all_tags.begin(), all_tags.end(),
                       [](const TagSummary& s) { return s.name == "Synthwave" && s.sample_count == 0; }));
-    // Favorites VFS view hides empty tags.
+    // Favorites VFS view hides empty tags and prefixes non-empty tag folders with single '#'.
     CHECK(tstore.list_non_empty_tag_folders().empty());
+    {
+      std::vector<std::string> used_fav;
+      CHECK(cratebridge::vfs::make_unique_favorites_tag_folder("Kick", used_fav) == "#Kick");
+      CHECK(cratebridge::vfs::make_unique_favorites_tag_folder("#808", used_fav) == "#808");
+      CHECK(cratebridge::vfs::make_unique_favorites_tag_folder("##808", used_fav) == "#808");
+      CHECK(cratebridge::vfs::make_unique_favorites_tag_folder("Deep House", used_fav) == "#Deep House");
+      used_fav.push_back(cratebridge::vfs::make_unique_favorites_tag_folder("Trap/Bass", used_fav));
+      CHECK(used_fav.back() == "#Trap_Bass");
+      used_fav.push_back(cratebridge::vfs::make_unique_favorites_tag_folder("Trap:Bass", used_fav));
+      CHECK(used_fav.back() == "#Trap_Bass_2");
+    }
 
     const std::string src_a = tstore.resolve_or_register_source(
         TagStore::make_smb_source_key("nas-host", "Samples"), false,
@@ -1771,7 +1860,7 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(!tstore.sample_has_tag(src_a, "Kicks/Kick01.wav", "Retro"));
     CHECK(tstore.sample_has_tag(src_a, "Kicks/Kick01.wav", "Loops"));
 
-    // Web Companion tag export / import round-trip & callback.
+    // Web Companion tag CRUD, export / import (with paths_rejected), and peer sync.
     AppState w_src_state;
     w_src_state.tags = tstore;
     CredentialVault w_vault((tmp / "tvault").string(), (tmp / "tauto").string());
@@ -1789,8 +1878,64 @@ void test_vault_controls_ui_web_and_kit_builder() {
     WebApiResponse imp_resp = w_dst_srv.handle_tags_import(exp_resp.json);
     CHECK(imp_resp.status == 200 && web_tag_cb_fired);
     CHECK(w_dst_state.tags.sample_has_tag(src_a, "Kicks/Kick01.wav", "Loops"));
-    CHECK(!w_dst_srv.handle_tags_import("{not json").status || true);
     CHECK(w_dst_srv.handle_tags_import("{not json").status == 400);
+
+    // Import paths_rejected + Web tag CRUD + peer sync.
+    auto rej_imp = w_dst_srv.handle_tags_import(R"({
+      "version": 1,
+      "catalog": {},
+      "sources": {
+        "local:/tmp/d": {
+          "is_local": true,
+          "entries": { "../bad.wav": { "name": "bad.wav", "tags": {} } }
+        }
+      }
+    })");
+    CHECK(rej_imp.status == 200);
+    CHECK(rej_imp.json.find("\"paths_rejected\":1") != std::string::npos);
+
+    CHECK(w_dst_srv.handle_tags_create(R"({"name":"Ambient"})").status == 201);
+    auto list_r = w_dst_srv.handle_tags_list();
+    CHECK(list_r.status == 200 && list_r.json.find("\"Ambient\"") != std::string::npos);
+    CHECK(w_dst_srv.handle_tags_rename(R"({"old_key":"ambient","new_name":"Pads"})").status == 200);
+    CHECK(w_dst_srv.handle_tags_list().json.find("\"Pads\"") != std::string::npos);
+    CHECK(w_dst_srv.handle_tags_delete(R"({"key":"pads"})").status == 200);
+    CHECK(w_dst_srv.handle_tags_list().json.find("\"Pads\"") == std::string::npos);
+
+    // Peer sync with injected fetcher & error cases.
+    CHECK(w_dst_srv.handle_tags_sync_peer(R"({"peer":"bad host/etc"})").status == 400);
+    w_dst_srv.set_peer_fetcher([&](const std::string& host, std::uint16_t port) {
+      CHECK(host == "192.168.1.99" && port == 8765);
+      return Result<std::string>::success(R"({
+        "version": 1,
+        "catalog": { "perc": { "name": "Perc", "active": true, "updated_ms": 1000 } },
+        "sources": {}
+      })");
+    });
+    auto peer_ok = w_dst_srv.handle_tags_sync_peer(R"({"peer":"http://192.168.1.99/"})");
+    CHECK(peer_ok.status == 200);
+    CHECK(w_dst_srv.handle_tags_list().json.find("\"Perc\"") != std::string::npos);
+    w_dst_srv.set_peer_fetcher([](const std::string&, std::uint16_t) {
+      return Result<std::string>::failure(Error::make(ErrorCode::Unreachable, "timeout"));
+    });
+    CHECK(w_dst_srv.handle_tags_sync_peer(R"({"peer":"192.168.1.99"})").status == 502);
+
+    // AppUi: mount browse folder position survives switching to Tags tab and back.
+    AppState nav_state;
+    nav_state.settings_path = (tmp / "nav-settings.json").string();
+    nav_state.tags_path = (tmp / "nav-tags.json").string();
+    fs::path nav_drv = tmp / "nav_drive";
+    fs::create_directories(nav_drv / "Drums" / "Kicks");
+    AppUi nav_ui(nav_state);
+    CHECK(nav_ui.initialize(1280, 800));
+    nav_ui.open_local_drive(nav_drv.string(), "Local: Test");
+    nav_ui.navigate_to_dir("Drums/Kicks");
+    CHECK(nav_ui.current_dir_id() == "Drums/Kicks");
+    nav_ui.select_tags_view();
+    CHECK(nav_ui.current_dir_id().empty());
+    nav_ui.open_local_drive(nav_drv.string(), "Local: Test");
+    CHECK(nav_ui.current_dir_id() == "Drums/Kicks");
+    nav_ui.shutdown();
   }
 
   fs::remove_all(tmp);

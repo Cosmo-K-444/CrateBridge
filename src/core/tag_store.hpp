@@ -80,15 +80,11 @@ struct TagImportStats {
 // portable relative-path sidecars (.cratebridge-tags.json), and search matching.
 class TagStore {
  public:
-  static const std::vector<std::string>& starter_presets();
-
   static std::string normalize_tag_display(const std::string& raw);
   static std::string normalize_tag_key(const std::string& raw);
   static std::string make_local_source_key(const std::string& drive_id_or_root);
   static std::string make_smb_source_key(const std::string& host, const std::string& share);
   static std::string generate_store_id();
-
-  void ensure_presets_seeded(std::int64_t timestamp_ms = 0);
 
   // Source registration & resolution (never keyed by volatile local mount paths when store_id/UUID exists).
   std::string resolve_or_register_source(const std::string& preferred_key,
@@ -158,7 +154,6 @@ class TagStore {
 
   const std::map<std::string, TagCatalogEntry>& catalog() const { return catalog_; }
   const std::map<std::string, TagSourceRecord>& sources() const { return sources_; }
-  bool presets_seeded() const { return presets_seeded_; }
 
  private:
   std::int64_t next_timestamp_ms(std::int64_t explicit_ms);
@@ -177,7 +172,6 @@ class TagStore {
                         bool active,
                         std::int64_t updated_ms);
 
-  bool presets_seeded_ = false;
   std::int64_t max_seen_ts_ms_ = 0;
   std::map<std::string, TagCatalogEntry> catalog_;
   std::map<std::string, TagSourceRecord> sources_;

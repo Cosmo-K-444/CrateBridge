@@ -81,6 +81,8 @@ std::string normalize_favorites_mount_label(const std::string& raw_label);
 std::string make_unique_favorites_name(const std::string& raw_name,
                                        const std::vector<std::string>& existing,
                                        bool preserve_ext = false);
+std::string make_unique_favorites_tag_folder(const std::string& raw_tag,
+                                             const std::vector<std::string>& existing);
 bool is_mounts_table_path(const char* path);
 bool is_mountinfo_path(const char* path);
 std::string format_mtab_entry(const std::string& dev_node,

@@ -543,7 +543,7 @@ struct DaemonContext {
       favorite_flat_items.push_back(std::move(fi));
     }
 
-    // 3. Non-empty tag folders: Favorites/<TagName>/<Sample> (hide empty tag folders).
+    // 3. Non-empty tag folders: Favorites/#<TagName>/<Sample> (hide empty tag folders).
     const auto drives = cratebridge::LocalSource::discover_drives();
     for (const auto& tf : state.tags.list_non_empty_tag_folders()) {
       std::vector<FavoriteItem> resolved_items;
@@ -605,8 +605,8 @@ struct DaemonContext {
       }
       if (resolved_items.empty()) continue;
 
-      std::string tfolder = cratebridge::vfs::make_unique_favorites_name(
-          tf.folder_name, used_top_names, false);
+      std::string tfolder = cratebridge::vfs::make_unique_favorites_tag_folder(
+          tf.folder_name, used_top_names);
       used_top_names.push_back(tfolder);
       FavoriteGroup fg;
       fg.folder_name = tfolder;

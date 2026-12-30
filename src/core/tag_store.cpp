@@ -55,14 +55,6 @@ std::string canonical_subpath_clean(std::string s) {
 
 }  // namespace
 
-const std::vector<std::string>& TagStore::starter_presets() {
-  static const std::vector<std::string> kPresets = {
-      "Drums", "Kicks", "Snares", "Hats", "Bass",
-      "Loops", "Chords", "Vocals", "FX",
-  };
-  return kPresets;
-}
-
 std::string TagStore::normalize_tag_display(const std::string& raw) {
   std::string out;
   out.reserve(raw.size());
@@ -125,20 +117,6 @@ std::int64_t TagStore::next_timestamp_ms(std::int64_t explicit_ms) {
   if (now <= max_seen_ts_ms_) now = max_seen_ts_ms_ + 1;
   max_seen_ts_ms_ = now;
   return now;
-}
-
-void TagStore::ensure_presets_seeded(std::int64_t timestamp_ms) {
-  if (presets_seeded_) return;
-  const std::int64_t ts = (timestamp_ms > 0) ? timestamp_ms : next_timestamp_ms(0);
-  if (ts > max_seen_ts_ms_) max_seen_ts_ms_ = ts;
-  for (const auto& name : starter_presets()) {
-    const std::string key = normalize_tag_key(name);
-    if (key.empty()) continue;
-    if (catalog_.find(key) == catalog_.end()) {
-      catalog_[key] = TagCatalogEntry{name, true, ts};
-    }
-  }
-  presets_seeded_ = true;
 }
 
 std::string TagStore::resolve_or_register_source(const std::string& preferred_key,
@@ -246,7 +224,6 @@ Result<std::string> TagStore::create_tag(const std::string& raw_name, std::int64
         Error::make(ErrorCode::InvalidPath, "Tag name cannot be empty"));
   }
   const std::int64_t ts = next_timestamp_ms(timestamp_ms);
-  presets_seeded_ = true;
   auto it = catalog_.find(key);
   if (it != catalog_.end() && it->second.active) {
     return Result<std::string>::success(it->second.name);
@@ -343,7 +320,6 @@ Error TagStore::set_sample_tag(const std::string& source_key,
     return Error::make(ErrorCode::InvalidPath, "Tag name cannot be empty");
   }
   const std::int64_t ts = next_timestamp_ms(timestamp_ms);
-  presets_seeded_ = true;
 
   TagSourceRecord& src = sources_[source_key];
   src.source_key = source_key;
@@ -644,7 +620,6 @@ Result<bool> TagStore::merge_sidecar_json(const std::string& source_key,
                           it.value().value("active", true),
                           it.value().value("updated_ms", static_cast<std::int64_t>(0)));
     }
-    presets_seeded_ = true;
   }
 
   if (j.contains("entries") && j["entries"].is_object()) {
@@ -693,7 +668,6 @@ Result<bool> TagStore::merge_sidecar_json(const std::string& source_key,
 std::string TagStore::export_bundle_json() const {
   json j;
   j["version"] = 1;
-  j["presets_seeded"] = presets_seeded_;
   j["catalog"] = catalog_to_json(catalog_);
   j["sources"] = json::object();
   for (const auto& skv : sources_) {
@@ -722,9 +696,6 @@ Result<TagImportStats> TagStore::import_bundle_json(const std::string& json_str)
   }
 
   TagImportStats stats;
-  if (j.value("presets_seeded", false)) {
-    presets_seeded_ = true;
-  }
 
   if (j.contains("catalog") && j["catalog"].is_object()) {
     for (auto it = j["catalog"].begin(); it != j["catalog"].end(); ++it) {
@@ -735,7 +706,6 @@ Result<TagImportStats> TagStore::import_bundle_json(const std::string& json_str)
                           it.value().value("updated_ms", static_cast<std::int64_t>(0)));
       ++stats.tags_merged;
     }
-    presets_seeded_ = true;
   }
 
   if (j.contains("sources") && j["sources"].is_object()) {

@@ -1023,14 +1023,6 @@ bool AppUi::initialize(std::uint32_t width, std::uint32_t height) {
   lv_timer_handler();
 #endif
 
-  if (state_.tags_mutex) {
-    std::lock_guard<std::mutex> lock(*state_.tags_mutex);
-    const bool was_seeded = state_.tags.presets_seeded();
-    state_.tags.ensure_presets_seeded();
-    if (!was_seeded && !state_.tags_path.empty()) {
-      (void)state_.tags.save_to_file(state_.tags_path);
-    }
-  }
   initialized_ = true;
   if (svc_.registry) {
     select_source(SourceKind::Local);
@@ -1824,7 +1816,6 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     self->state_.settings.warp.bpm_warp_enabled = next;
     self->state_.settings.warp.engine = "signalsmith";
     self->offer_signalsmith_switch_ = false;
-    self->set_encoder_focus(EncoderFocus::Warp);
     self->on_live_warp_param_changed(false);
   }, this);
   lv_obj_align(wb, LV_ALIGN_LEFT_MID, 172, 0);
@@ -1861,13 +1852,11 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
         auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
         if (!self->state_.settings.warp.bpm_warp_enabled) return;
         self->state_.settings.warp.target_bpm = static_cast<double>(lv_arc_get_value(a));
-        self->set_encoder_focus(EncoderFocus::Bpm);
         self->on_live_warp_param_changed(false);
       },
       &bpm_label_);
   lv_obj_add_event_cb(bpm_arc, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-    self->set_encoder_focus(EncoderFocus::Bpm);
     if ((self->ui_clock_ms_ - self->last_bpm_tap_ms_) < 450u) {
       self->last_bpm_tap_ms_ = 0;
       self->open_bpm_dialog();
@@ -1876,7 +1865,6 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     }
   }, LV_EVENT_CLICKED, this);
   bpm_arc_ = bpm_arc;
-  bpm_focus_obj_ = bpm_arc;
 
   lv_obj_t* pitch_arc = make_knob(
       414, -12, 12, pitch_override_semitones_, "Pitch",
@@ -1885,12 +1873,10 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
         auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
         if (!self->state_.settings.warp.bpm_warp_enabled) return;
         self->pitch_override_semitones_ = static_cast<int>(lv_arc_get_value(a));
-        self->set_encoder_focus(EncoderFocus::Pitch);
         self->on_live_warp_param_changed(true);
       },
       &pitch_label_);
   pitch_arc_ = pitch_arc;
-  pitch_focus_obj_ = pitch_arc;
 
   lv_obj_t* vol_arc = make_knob(
       514, 0, 100, static_cast<int>(kDefaultPreviewVolume * 100.0f), "Vol",
@@ -1898,13 +1884,11 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
         auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
         auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
         self->preview_volume_ = static_cast<float>(lv_arc_get_value(a)) / 100.0f;
-        self->set_encoder_focus(EncoderFocus::Vol);
         if (self->svc_.player) self->svc_.player->set_volume(self->preview_volume_);
         self->update_transport_labels();
       },
       &vol_label_);
   vol_arc_ = vol_arc;
-  vol_focus_obj_ = vol_arc;
 
   lv_obj_t* key_sw = lv_switch_create(bot);
   style_switch_crimson(key_sw);
@@ -1926,8 +1910,6 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_width(key_lbl, 64);
   lv_obj_set_style_text_align(key_lbl, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_align(key_lbl, LV_ALIGN_LEFT_MID, 588, 22);
-
-  update_encoder_focus_styles();
 
   // Fixed-geometry right-half status / copy progress / toast area (W - 720 = 560 px, zero height growth).
   lv_obj_t* warp_bot_lbl = make_lbl(bot, warp_indicator_.c_str(), kColWarn);
@@ -2582,7 +2564,7 @@ void AppUi::update_mount_form_mode() {
 }
 
 void AppUi::save_current_browse_spot() {
-  if (viewing_favorites_ || !current_browse_source()) return;
+  if (viewing_favorites_ || viewing_tags_ || !current_browse_source()) return;
   std::string key = current_source_cache_key();
   if (key.empty()) return;
   BrowseSpot spot;
@@ -3130,7 +3112,6 @@ void AppUi::rebuild_tags_entries() {
 
   if (state_.tags_mutex) {
     std::lock_guard<std::mutex> lock(*state_.tags_mutex);
-    state_.tags.ensure_presets_seeded();
     if (tags_active_tag_key_.empty()) {
       visible_tag_folders_ = state_.tags.list_all_tags();
       unfiltered_entries_.reserve(visible_tag_folders_.size());
@@ -3286,7 +3267,6 @@ void AppUi::rebuild_tag_picker_modal_contents() {
   std::vector<std::string> active_on_sample;
   if (state_.tags_mutex) {
     std::lock_guard<std::mutex> lock(*state_.tags_mutex);
-    state_.tags.ensure_presets_seeded();
     all_tags = state_.tags.list_all_tags();
     active_on_sample = state_.tags.tags_for_sample(tag_picker_source_key_, tag_picker_rel_path_);
   }
@@ -3984,27 +3964,6 @@ void AppUi::update_top_bar() {
   update_back_button_state();
 }
 
-void AppUi::set_encoder_focus(EncoderFocus focus) {
-  encoder_focus_ = focus;
-  update_encoder_focus_styles();
-}
-
-void AppUi::update_encoder_focus_styles() {
-#if CRATEBRIDGE_HAVE_LVGL
-  auto apply_outline = [](void* ptr, bool focused) {
-    if (!ptr) return;
-    lv_obj_t* obj = static_cast<lv_obj_t*>(ptr);
-    lv_obj_set_style_outline_width(obj, focused ? 2 : 0, 0);
-    lv_obj_set_style_outline_color(obj, lv_color_hex(0xE11D48), 0);
-    lv_obj_set_style_outline_pad(obj, 2, 0);
-  };
-  apply_outline(warp_btn_, encoder_focus_ == EncoderFocus::Warp);
-  apply_outline(bpm_focus_obj_, encoder_focus_ == EncoderFocus::Bpm);
-  apply_outline(pitch_focus_obj_, encoder_focus_ == EncoderFocus::Pitch);
-  apply_outline(vol_focus_obj_, encoder_focus_ == EncoderFocus::Vol);
-#endif
-}
-
 void AppUi::update_transport_labels() {
 #if CRATEBRIDGE_HAVE_LVGL
   const bool warp_on = state_.settings.warp.bpm_warp_enabled;
@@ -4288,7 +4247,6 @@ void AppUi::init_virtual_row_pool() {
                   (self->ui_clock_ms_ - self->last_tap_tick_ms_) < 450u);
       self->last_tap_index_ = static_cast<std::uint32_t>(idx);
       self->last_tap_tick_ms_ = self->ui_clock_ms_;
-      self->set_encoder_focus(EncoderFocus::BrowseList);
 
       const Node& n = self->entries_[static_cast<std::size_t>(idx)];
       if (self->viewing_favorites_) {
@@ -4894,14 +4852,6 @@ void AppUi::select_and_autoplay_row(int idx, bool immediate_play, bool from_zero
 }
 
 void AppUi::trigger_encoder_click() {
-  if (encoder_focus_ == EncoderFocus::Bpm) {
-    open_bpm_dialog();
-    return;
-  }
-  if (encoder_focus_ != EncoderFocus::BrowseList) {
-    set_encoder_focus(EncoderFocus::BrowseList);
-    return;
-  }
   if (selected_index_ < 0 || static_cast<std::size_t>(selected_index_) >= entries_.size()) {
     return;
   }
@@ -5098,7 +5048,6 @@ void AppUi::rebuild_file_list() {
       self->last_tap_index_ = static_cast<std::uint32_t>(idx);
       self->last_tap_tick_ms_ = self->ui_clock_ms_;
       self->selected_index_ = static_cast<int>(idx);
-      self->set_encoder_focus(EncoderFocus::BrowseList);
       self->update_file_selection_visuals();
       if (dbl && idx < self->entries_.size() &&
           (self->entries_[idx].kind == NodeKind::Directory ||
@@ -5270,6 +5219,8 @@ void AppUi::connect_profile_by_id(const std::string& profile_id) {
     persist_settings();
     viewing_favorites_ = false;
     viewing_tags_ = false;
+    tags_active_tag_key_.clear();
+    tags_active_tag_name_.clear();
     active_kind_ = it->kind;
     active_profile_id_ = it->id;
     current_source_label_ = it->share.empty() ? format_profile_display(*it) : it->share;
@@ -5334,6 +5285,8 @@ void AppUi::connect_profile_by_id(const std::string& profile_id) {
       persist_settings();
       viewing_favorites_ = false;
       viewing_tags_ = false;
+      tags_active_tag_key_.clear();
+      tags_active_tag_name_.clear();
       mounted_sources_[p.id] = std::shared_ptr<RemoteSource>(raw_src);
       state_.health.mark_profile_connected(p.id);
       active_kind_ = p.kind;
@@ -5458,6 +5411,14 @@ void AppUi::duplicate_profile_by_id(const std::string& profile_id) {
                        [&](const SourceProfile& sp) { return sp.id == copy.id; }));
   copy.label = it->label + " (Copy)";
   copy.secret_vault_key.clear();
+  {
+    const std::string base_sub = copy.subpath.empty() ? "copy" : (copy.subpath + "-copy");
+    copy.subpath = base_sub;
+    std::size_t suffix = 2;
+    while (WebCompanionServer::is_duplicate_profile(state_.settings.profiles, copy)) {
+      copy.subpath = base_sub + "-" + std::to_string(suffix++);
+    }
+  }
   auto sit = session_passwords_.find(it->id);
   if (sit != session_passwords_.end()) {
     session_passwords_[copy.id] = sit->second;
@@ -5530,6 +5491,8 @@ void AppUi::select_source(SourceKind kind) {
   persist_settings();
   viewing_favorites_ = false;
   viewing_tags_ = false;
+  tags_active_tag_key_.clear();
+  tags_active_tag_name_.clear();
   active_kind_ = kind;
   set_screen(UiScreen::Browse);
   selected_index_ = -1;
@@ -5573,6 +5536,8 @@ void AppUi::open_local_drive(const std::string& mount_path, const std::string& l
   }
   viewing_favorites_ = false;
   viewing_tags_ = false;
+  tags_active_tag_key_.clear();
+  tags_active_tag_name_.clear();
   local_root_path_ = mount_path;
   current_source_label_ = label;
   std::string key = "local:" + mount_path;
@@ -6509,32 +6474,6 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
   switch (ev.action) {
     case ControlAction::ScrollList: {
       const int step = (ev.value >= 0) ? 1 : -1;
-      if (encoder_focus_ == EncoderFocus::Warp) {
-        bool next = !state_.settings.warp.bpm_warp_enabled;
-        state_.settings.warp.bpm_warp_enabled = next;
-        state_.settings.warp.engine = "signalsmith";
-        on_live_warp_param_changed(false);
-        break;
-      }
-      if (encoder_focus_ == EncoderFocus::Bpm) {
-        if (!state_.settings.warp.bpm_warp_enabled) break;
-        state_.settings.warp.target_bpm =
-            std::clamp(state_.settings.warp.target_bpm + static_cast<double>(step), 40.0, 220.0);
-        on_live_warp_param_changed(false);
-        break;
-      }
-      if (encoder_focus_ == EncoderFocus::Pitch) {
-        if (!state_.settings.warp.bpm_warp_enabled) break;
-        pitch_override_semitones_ = std::clamp(pitch_override_semitones_ + step, -12, 12);
-        on_live_warp_param_changed(true);
-        break;
-      }
-      if (encoder_focus_ == EncoderFocus::Vol) {
-        preview_volume_ = std::clamp(preview_volume_ + static_cast<float>(step) * 0.05f, 0.0f, 1.0f);
-        if (svc_.player) svc_.player->set_volume(preview_volume_);
-        update_transport_labels();
-        break;
-      }
       if (entries_.empty()) break;
       int next = std::clamp(selected_index_ + step, 0, static_cast<int>(entries_.size()) - 1);
       select_and_autoplay_row(next, false, true);

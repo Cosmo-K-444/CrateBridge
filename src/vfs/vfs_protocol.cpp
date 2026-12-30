@@ -350,6 +350,26 @@ std::string make_unique_favorites_name(const std::string& raw_name,
   return stem + "_copy" + ext;
 }
 
+std::string make_unique_favorites_tag_folder(const std::string& raw_tag,
+                                             const std::vector<std::string>& existing) {
+  std::string stripped = raw_tag;
+  while (!stripped.empty() && (stripped.front() == '#' || stripped.front() == ' ')) {
+    stripped.erase(stripped.begin());
+  }
+  std::string clean = sanitize_favorites_segment(stripped);
+  if (clean.empty()) clean = "tag";
+  std::string base = "#" + clean;
+  auto taken = [&](const std::string& candidate) {
+    return std::find(existing.begin(), existing.end(), candidate) != existing.end();
+  };
+  if (!taken(base)) return base;
+  for (std::size_t i = 2; i < 10000; ++i) {
+    std::string candidate = base + "_" + std::to_string(i);
+    if (!taken(candidate)) return candidate;
+  }
+  return base + "_copy";
+}
+
 bool is_mounts_table_path(const char* path) {
   if (!path) return false;
   return std::strcmp(path, "/proc/mounts") == 0 ||

@@ -31,14 +31,18 @@ struct WebCallbacks {
 };
 
 // Lightweight local HTTP web companion page served directly from CrateBridge
-// for configuring mounts and credentials alongside the on-device LVGL UI (D6).
+// for configuring mounts, credentials, and tags alongside the on-device LVGL UI.
 // Never leaks saved passwords or tokens in API responses or HTML.
 class WebCompanionServer {
  public:
+  using PeerTagsFetcher =
+      std::function<Result<std::string>(const std::string& host, std::uint16_t port)>;
+
   WebCompanionServer(AppState& state, CredentialVault& vault);
   ~WebCompanionServer();
 
   void set_callbacks(WebCallbacks callbacks);
+  void set_peer_fetcher(PeerTagsFetcher fetcher);
 
   Error start(const std::string& bind_host, std::uint16_t port);
   void stop();
@@ -56,6 +60,12 @@ class WebCompanionServer {
                                    const SourceProfile& candidate,
                                    const std::string& exclude_id = {});
 
+  static std::string html_escape(const std::string& raw);
+  static bool is_same_origin_headers(const std::string& host_hdr,
+                                     const std::string& origin_hdr,
+                                     const std::string& referer_hdr,
+                                     const std::string& sec_fetch_site_hdr);
+
   static std::string render_html_page(const AppState& state);
   static std::string build_safe_status_json(const AppState& state,
                                             const CredentialVault& vault);
@@ -69,13 +79,21 @@ class WebCompanionServer {
   WebApiResponse handle_disconnect_profile(const std::string& id);
   WebApiResponse handle_vault_unlock(const std::string& body);
   WebApiResponse handle_vault_lock();
+  WebApiResponse handle_tags_list();
+  WebApiResponse handle_tags_create(const std::string& body);
+  WebApiResponse handle_tags_rename(const std::string& body);
+  WebApiResponse handle_tags_delete(const std::string& body);
   WebApiResponse handle_tags_export();
   WebApiResponse handle_tags_import(const std::string& body);
+  WebApiResponse handle_tags_sync_peer(const std::string& body);
 
  private:
+  std::string copy_tags_path_locked() const;
+
   AppState& state_;
   CredentialVault& vault_;
   WebCallbacks callbacks_;
+  PeerTagsFetcher peer_fetcher_;
   mutable std::mutex state_mutex_;
   std::atomic<bool> running_{false};
   std::uint16_t port_ = 0;
