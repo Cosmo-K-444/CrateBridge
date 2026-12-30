@@ -588,7 +588,14 @@ export function BrowseTab({
             ) : (
               entries.map((entry, idx) => {
                 const isSel = selectedIds.includes(entry.id);
-                const canDragOut = !entry.is_dir;
+                const isPartOfMultiSel =
+                  selectedIds.length > 1 && selectedIds.includes(entry.id);
+                const dragIds = isPartOfMultiSel ? selectedIds.slice() : [entry.id];
+                const dragEntries = entries.filter((e) => dragIds.includes(e.id));
+                const canDragZip = dragEntries.length >= 2;
+                const canDragSingleFile =
+                  dragEntries.length === 1 && !dragEntries[0].is_dir;
+                const canDragOut = canDragSingleFile || canDragZip;
                 const canDragMove = !drive.read_only;
                 return (
                   <tr
@@ -605,9 +612,6 @@ export function BrowseTab({
                         return;
                       }
                       window.getSelection()?.removeAllRanges();
-                      const isPartOfMultiSel =
-                        selectedIds.length > 1 && selectedIds.includes(entry.id);
-                      const dragIds = isPartOfMultiSel ? selectedIds.slice() : [entry.id];
                       const mv = canDragMove ? dragIds : [];
                       if (mv.length > 0) setDragMovePaths(mv);
                       if (ev.dataTransfer) {
@@ -617,7 +621,7 @@ export function BrowseTab({
                             dragIds.length > 1 ? `${dragIds.length} items` : entry.name;
                           ev.dataTransfer.setDragImage(dragGhostRef.current, 14, 14);
                         }
-                        if (canDragOut && dragIds.length === 1) {
+                        if (canDragSingleFile) {
                           const safeName = entry.name.replace(/:/g, '_');
                           const dlUrl =
                             `${window.location.origin}/api/drives/download` +
@@ -627,11 +631,23 @@ export function BrowseTab({
                             'DownloadURL',
                             `application/octet-stream:${safeName}:${dlUrl}`,
                           );
+                        } else if (canDragZip) {
+                          const zp = new URLSearchParams({ drive: drive.id });
+                          for (const p of dragIds) zp.append('path', p);
+                          const zipUrl =
+                            `${window.location.origin}/api/drives/download-zip?${zp.toString()}`;
+                          ev.dataTransfer.setData(
+                            'DownloadURL',
+                            `application/zip:CrateBridge-selection.zip:${zipUrl}`,
+                          );
                         }
                         if (mv.length > 0) {
                           ev.dataTransfer.setData('application/x-cb-move', JSON.stringify(mv));
                         }
-                        ev.dataTransfer.setData('text/plain', entry.name);
+                        ev.dataTransfer.setData(
+                          'text/plain',
+                          dragEntries.map((e) => e.name).join('\n'),
+                        );
                       }
                     }}
                     onDragEnd={() => {

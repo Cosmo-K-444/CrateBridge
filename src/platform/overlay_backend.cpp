@@ -238,6 +238,7 @@ void OverlayBackend::set_visible(bool visible) {
     if (hdr_) {
       std::lock_guard<std::mutex> lock(fb_mutex_);
       cb_ds_mark_all_dirty(hdr_);
+      cb_ds_atomic_inc_u32(&hdr_->frame_seq);
     }
     wake_shim();
   } else {

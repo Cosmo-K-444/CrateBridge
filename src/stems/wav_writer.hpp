@@ -20,12 +20,20 @@ std::string compute_unique_stem_filename_from_set(const std::vector<std::string>
                                                   const std::string& base_name,
                                                   const std::string& stem_label);
 
-// Encodes stereo float [-1, 1] PCM into a 24-bit PCM RIFF/WAVE byte buffer.
+// Non-clobbering baked filename helpers: "<name>_baked.wav", "<name>_baked_2.wav", ...
+std::string compute_unique_baked_filename(const std::string& local_dir,
+                                          const std::string& orig_filename);
+std::string compute_unique_baked_filename_from_set(const std::vector<std::string>& existing_names,
+                                                   const std::string& orig_filename);
+
+// Encodes mono (1ch) or stereo (2ch) float [-1, 1] PCM into a 24-bit PCM RIFF/WAVE byte buffer.
 Error encode_wav_24bit_pcm(const StereoFloatBuffer& buf,
-                           std::vector<std::uint8_t>& out_bytes);
+                           std::vector<std::uint8_t>& out_bytes,
+                           std::uint16_t out_channels = 2u);
 
 // Atomically writes a 24-bit PCM WAV file (<path>.part -> fflush/fsync -> rename).
 Error write_wav_24bit_pcm_atomic(const std::string& final_path,
-                                 const StereoFloatBuffer& buf);
+                                 const StereoFloatBuffer& buf,
+                                 std::uint16_t out_channels = 2u);
 
 }  // namespace cratebridge

@@ -177,6 +177,102 @@ std::string sanitize_download_header_name(const std::string& name) {
   return out.empty() ? std::string("download.bin") : out;
 }
 
+std::uint32_t crc32_ieee(const std::uint8_t* data, std::size_t len) {
+  std::uint32_t crc = 0xFFFFFFFFu;
+  for (std::size_t i = 0; i < len; ++i) {
+    crc ^= data[i];
+    for (int b = 0; b < 8; ++b) {
+      crc = (crc & 1u) ? ((crc >> 1) ^ 0xEDB88320u) : (crc >> 1);
+    }
+  }
+  return ~crc;
+}
+
+void zip_put_le16(std::string& dst, std::uint16_t v) {
+  dst.push_back(static_cast<char>(v & 0xFFu));
+  dst.push_back(static_cast<char>((v >> 8) & 0xFFu));
+}
+
+void zip_put_le32(std::string& dst, std::uint32_t v) {
+  dst.push_back(static_cast<char>(v & 0xFFu));
+  dst.push_back(static_cast<char>((v >> 8) & 0xFFu));
+  dst.push_back(static_cast<char>((v >> 16) & 0xFFu));
+  dst.push_back(static_cast<char>((v >> 24) & 0xFFu));
+}
+
+struct ZipInputEntry {
+  std::string archive_name;
+  std::string bytes;
+};
+
+std::string build_store_zip(const std::vector<ZipInputEntry>& entries) {
+  std::string out;
+  struct CentralRec {
+    std::string name;
+    std::uint32_t crc = 0;
+    std::uint32_t size = 0;
+    std::uint32_t local_off = 0;
+  };
+  std::vector<CentralRec> cds;
+  cds.reserve(entries.size());
+
+  for (const auto& e : entries) {
+    CentralRec cr;
+    cr.name = e.archive_name;
+    cr.size = static_cast<std::uint32_t>(e.bytes.size());
+    cr.crc = crc32_ieee(reinterpret_cast<const std::uint8_t*>(e.bytes.data()), e.bytes.size());
+    cr.local_off = static_cast<std::uint32_t>(out.size());
+
+    zip_put_le32(out, 0x04034B50u);  // Local file header signature
+    zip_put_le16(out, 20u);          // Version needed
+    zip_put_le16(out, 0x0800u);      // UTF-8 filename flag
+    zip_put_le16(out, 0u);           // Compression method 0 (store)
+    zip_put_le16(out, 0u);           // Mod time
+    zip_put_le16(out, 0x5421u);      // Mod date (fixed clean date)
+    zip_put_le32(out, cr.crc);
+    zip_put_le32(out, cr.size);
+    zip_put_le32(out, cr.size);
+    zip_put_le16(out, static_cast<std::uint16_t>(cr.name.size()));
+    zip_put_le16(out, 0u);           // Extra length
+    out.append(cr.name);
+    out.append(e.bytes);
+    cds.push_back(std::move(cr));
+  }
+
+  const std::uint32_t cd_off = static_cast<std::uint32_t>(out.size());
+  for (const auto& cr : cds) {
+    zip_put_le32(out, 0x02014B50u);  // Central directory signature
+    zip_put_le16(out, 20u);          // Version made by
+    zip_put_le16(out, 20u);          // Version needed
+    zip_put_le16(out, 0x0800u);      // UTF-8 flag
+    zip_put_le16(out, 0u);           // Store
+    zip_put_le16(out, 0u);
+    zip_put_le16(out, 0x5421u);
+    zip_put_le32(out, cr.crc);
+    zip_put_le32(out, cr.size);
+    zip_put_le32(out, cr.size);
+    zip_put_le16(out, static_cast<std::uint16_t>(cr.name.size()));
+    zip_put_le16(out, 0u);
+    zip_put_le16(out, 0u);
+    zip_put_le16(out, 0u);
+    zip_put_le16(out, 0u);
+    zip_put_le32(out, 0u);
+    zip_put_le32(out, cr.local_off);
+    out.append(cr.name);
+  }
+  const std::uint32_t cd_size = static_cast<std::uint32_t>(out.size()) - cd_off;
+
+  zip_put_le32(out, 0x06054B50u);  // EOCD
+  zip_put_le16(out, 0u);
+  zip_put_le16(out, 0u);
+  zip_put_le16(out, static_cast<std::uint16_t>(cds.size()));
+  zip_put_le16(out, static_cast<std::uint16_t>(cds.size()));
+  zip_put_le32(out, cd_size);
+  zip_put_le32(out, cd_off);
+  zip_put_le16(out, 0u);
+  return out;
+}
+
 std::string fnv1a_drive_id(const LocalDriveInfo& d) {
   if (d.mount_path == "/storage" || d.volume_id == "user") {
     return "user";
@@ -1208,6 +1304,136 @@ WebBinaryResponse WebCompanionServer::handle_download_drive_file(
   return out;
 }
 
+WebBinaryResponse WebCompanionServer::handle_download_drive_zip(
+    const std::string& drive_id, const std::vector<std::string>& rel_paths) {
+  WebBinaryResponse out;
+  LocalDriveInfo drv;
+  if (!find_drive_by_id(drive_id, drv)) {
+    out.status = 404;
+    out.content_type = "application/json";
+    out.body = R"({"ok":false,"error":"drive not found"})";
+    return out;
+  }
+  if (rel_paths.empty() || rel_paths.size() > 500) {
+    out.status = 400;
+    out.content_type = "application/json";
+    out.body = R"({"ok":false,"error":"valid path selection required"})";
+    return out;
+  }
+
+  std::error_code ec;
+  fs::path canon_root = fs::weakly_canonical(drv.mount_path, ec);
+  if (ec || !fs::exists(canon_root, ec)) {
+    out.status = 404;
+    out.content_type = "application/json";
+    out.body = R"({"ok":false,"error":"drive root unavailable"})";
+    return out;
+  }
+
+  constexpr std::uint64_t kMaxZipBytes = 128ull * 1024ull * 1024ull;
+  std::uint64_t total_bytes = 0;
+  std::vector<ZipInputEntry> items;
+  std::vector<std::string> seen_names;
+
+  auto push_regular_file = [&](const fs::path& fp, const std::string& arc_name) -> int {
+    auto lst = fs::symlink_status(fp, ec);
+    if (ec || !fs::exists(lst)) return 404;
+    if (fs::is_symlink(lst)) return 403;
+    fs::path cp = fs::weakly_canonical(fp, ec);
+    if (ec || !is_within_root(canon_root.string(), cp.string())) return 403;
+    if (!fs::is_regular_file(cp, ec)) return 0;
+    std::uint64_t fsz = fs::file_size(cp, ec);
+    if (ec) return 500;
+    if (total_bytes + fsz > kMaxZipBytes) return 413;
+    std::ifstream ifs(cp, std::ios::binary);
+    if (!ifs) return 500;
+    std::string payload((std::istreambuf_iterator<char>(ifs)),
+                        std::istreambuf_iterator<char>());
+    std::string clean_name = arc_name;
+    std::replace(clean_name.begin(), clean_name.end(), '\\', '/');
+    while (!clean_name.empty() && clean_name.front() == '/') clean_name.erase(clean_name.begin());
+    if (clean_name.empty()) clean_name = "file.bin";
+    if (std::find(seen_names.begin(), seen_names.end(), clean_name) != seen_names.end()) {
+      return 0;
+    }
+    seen_names.push_back(clean_name);
+    total_bytes += payload.size();
+    items.push_back(ZipInputEntry{std::move(clean_name), std::move(payload)});
+    return 200;
+  };
+
+  for (const auto& raw_rel : rel_paths) {
+    auto norm = normalize_relative_path(raw_rel);
+    if (!norm.ok() || norm.value.empty()) {
+      out.status = 400;
+      out.content_type = "application/json";
+      out.body = R"({"ok":false,"error":"invalid path in selection"})";
+      return out;
+    }
+    if (is_protected_drive_path(norm.value)) {
+      out.status = 403;
+      out.content_type = "application/json";
+      out.body = R"({"ok":false,"error":"protected system folder"})";
+      return out;
+    }
+    fs::path candidate = canon_root / fs::path(norm.value);
+    auto lst = fs::symlink_status(candidate, ec);
+    if (ec || !fs::exists(lst)) {
+      out.status = 404;
+      out.content_type = "application/json";
+      out.body = R"({"ok":false,"error":"file not found"})";
+      return out;
+    }
+    if (fs::is_symlink(lst)) {
+      out.status = 403;
+      out.content_type = "application/json";
+      out.body = R"({"ok":false,"error":"symlink cannot be zipped"})";
+      return out;
+    }
+    if (fs::is_regular_file(candidate, ec)) {
+      int rc = push_regular_file(candidate, candidate.filename().string());
+      if (rc >= 400) {
+        out.status = rc;
+        out.content_type = "application/json";
+        out.body = R"({"ok":false,"error":"unable to package file"})";
+        return out;
+      }
+    } else if (fs::is_directory(candidate, ec)) {
+      const std::string prefix = candidate.filename().string();
+      for (auto it = fs::recursive_directory_iterator(
+               candidate, fs::directory_options::skip_permission_denied, ec);
+           !ec && it != fs::recursive_directory_iterator(); ++it) {
+        if (it->is_symlink(ec)) continue;
+        if (it->is_regular_file(ec)) {
+          fs::path rel_sub = fs::relative(it->path(), candidate, ec);
+          if (ec) continue;
+          int rc = push_regular_file(it->path(), (fs::path(prefix) / rel_sub).generic_string());
+          if (rc == 413) {
+            out.status = 413;
+            out.content_type = "application/json";
+            out.body = R"({"ok":false,"error":"zip exceeds 128 MB limit"})";
+            return out;
+          }
+        }
+      }
+    }
+  }
+
+  if (items.empty()) {
+    out.status = 400;
+    out.content_type = "application/json";
+    out.body = R"({"ok":false,"error":"no files selected"})";
+    return out;
+  }
+
+  out.status = 200;
+  out.content_type = "application/zip";
+  out.filename = "CrateBridge-selection.zip";
+  out.body = build_store_zip(items);
+  out.file_size = out.body.size();
+  return out;
+}
+
 WebApiResponse WebCompanionServer::handle_upload_drive_file(const std::string& drive_id,
                                                             const std::string& rel_dir,
                                                             const std::string& filename,
@@ -1755,6 +1981,34 @@ Error WebCompanionServer::start(const std::string& bind_host, std::uint16_t port
           });
       return;
     }
+    res.set_content(r.body, r.content_type);
+  });
+
+  impl_->server.Get("/api/drives/download-zip", [this](const httplib::Request& req,
+                                                       httplib::Response& res) {
+    std::string drv = req.has_param("drive") ? req.get_param_value("drive") : std::string{};
+    std::vector<std::string> paths;
+    for (const auto& kv : req.params) {
+      if (kv.first == "path" && !kv.second.empty()) {
+        paths.push_back(kv.second);
+      }
+    }
+    if (paths.empty() && req.has_param("paths")) {
+      auto parsed = nlohmann::json::parse(req.get_param_value("paths"), nullptr, false);
+      if (parsed.is_array()) {
+        for (const auto& item : parsed) {
+          if (item.is_string()) paths.push_back(item.get<std::string>());
+        }
+      }
+    }
+    auto r = handle_download_drive_zip(drv, paths);
+    res.status = r.status;
+    if (r.status != 200) {
+      res.set_content(r.body, "application/json");
+      return;
+    }
+    res.set_header("X-Content-Type-Options", "nosniff");
+    res.set_header("Content-Disposition", "attachment; filename=\"" + r.filename + "\"");
     res.set_content(r.body, r.content_type);
   });
 

@@ -45,6 +45,11 @@ struct BrowseSpot {
   int scroll_y = 0;
 };
 
+struct SampleTrimSpot {
+  float start_ratio = 0.0f;
+  float end_ratio = 1.0f;
+};
+
 struct AppSettings {
   bool show_hidden = false;
   bool follow_external_symlinks = false;
@@ -62,6 +67,7 @@ struct AppSettings {
   std::vector<SourceProfile> profiles;
   std::vector<FavoriteEntry> favorites;
   std::map<std::string, BrowseSpot> browse_spots;
+  std::map<std::string, SampleTrimSpot> sample_trims;
 
   Error save_to_file(const std::string& path) const;
   static Result<AppSettings> load_from_file(const std::string& path);

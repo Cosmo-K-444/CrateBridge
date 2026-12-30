@@ -353,6 +353,8 @@ int main(int argc, char** argv) {
         if (overlay_audio) overlay_audio->set_overlay_visible(overlay_visible);
         if (!overlay_visible) {
           ui.release_idle_preview_memory();
+        } else {
+          ui.on_overlay_reentered();
         }
       }
     }

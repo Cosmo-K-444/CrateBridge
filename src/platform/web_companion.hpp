@@ -103,6 +103,8 @@ class WebCompanionServer {
   WebApiResponse handle_browse_drive(const std::string& drive_id, const std::string& rel_path);
   WebBinaryResponse handle_download_drive_file(const std::string& drive_id,
                                                const std::string& rel_path);
+  WebBinaryResponse handle_download_drive_zip(const std::string& drive_id,
+                                              const std::vector<std::string>& rel_paths);
   WebApiResponse handle_upload_drive_file(const std::string& drive_id,
                                           const std::string& rel_dir,
                                           const std::string& filename,

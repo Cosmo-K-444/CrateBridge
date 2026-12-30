@@ -2274,19 +2274,31 @@ void test_vault_controls_ui_web_and_kit_builder() {
         // Delete safety guards + valid deletion on __screenshots__.
         CHECK(sh_srv.handle_delete_drive_items(R"({"drive":"__screenshots__","sources":["../escape"]})").status == 400);
         CHECK(sh_srv.handle_delete_drive_items(R"({"drive":"__screenshots__","sources":["SubNonEmpty"]})").status == 409);
+
+        // Multi-file ZIP download endpoint for multi-select drag-out.
+        auto zip_res = sh_srv.handle_download_drive_zip(
+            "__screenshots__", {"shot-20261231-010203.png", "SubNonEmpty/keep.png"});
+        CHECK(zip_res.status == 200);
+        CHECK(zip_res.content_type == "application/zip");
+        CHECK(zip_res.body.size() > 30 && zip_res.body[0] == 'P' && zip_res.body[1] == 'K');
+        CHECK(zip_res.body.find("shot-20261231-010203.png") != std::string::npos);
+        CHECK(zip_res.body.find("keep.png") != std::string::npos);
+        CHECK(sh_srv.handle_download_drive_zip("__screenshots__", {"../escape"}).status == 400);
+
         auto del_ok = sh_srv.handle_delete_drive_items(
             R"({"drive":"__screenshots__","sources":["shot-20261231-010203.png"]})");
         CHECK(del_ok.status == 200);
         CHECK(!fs::exists(fs::path(sh_state.settings.screenshot_dir) / "shot-20261231-010203.png"));
       }
 
-      // HTML verification: Drives appear above Mounts, move/delete APIs wired, zero inline onclick=", zero inline <audio>.
+      // HTML verification: Drives appear above Mounts, move/delete/zip APIs wired, zero inline onclick=", zero inline <audio>.
       std::string html = WebCompanionServer::render_html_page(w_dst_state);
       auto p_drv = html.find("id:\"driveNavList\"");
       auto p_mnt = html.find("\"data-tab\":\"mounts\"");
       CHECK(p_drv != std::string::npos && p_mnt != std::string::npos && p_drv < p_mnt);
       CHECK(html.find("/api/drives/move") != std::string::npos);
       CHECK(html.find("/api/drives/delete") != std::string::npos);
+      CHECK(html.find("/api/drives/download-zip") != std::string::npos);
       CHECK(html.find("\"data-tab\":\"screenshots\"") != std::string::npos);
       CHECK(html.find("browseBreadcrumbs") != std::string::npos);
       CHECK(html.find("browseDropzone") != std::string::npos);
@@ -2826,12 +2838,117 @@ void test_vault_controls_ui_web_and_kit_builder() {
       // Scroll on Stems must not start playback or hijack selection into Browse.
       st_ui.handle_control_event(MappedEvent{ControlAction::ScrollList, 1, false});
       CHECK(!st_ui.is_playback_or_loading());
+      // Bank 1 / Bank 2 also toggles in Browse, resets to Bank 1 outside Browse/Stems.
       st_ui.set_screen(UiScreen::Browse);
       CHECK(st_ui.qlink_bank() == QLinkBank::Bank1);
-      // ToggleQLinkBank outside Stems is ignored.
+      st_ui.handle_control_event(MappedEvent{ControlAction::ToggleQLinkBank, 1, false});
+      CHECK(st_ui.qlink_bank() == QLinkBank::Bank2);
+      st_ui.set_screen(UiScreen::MountsVault);
+      CHECK(st_ui.qlink_bank() == QLinkBank::Bank1);
       st_ui.handle_control_event(MappedEvent{ControlAction::ToggleQLinkBank, 1, false});
       CHECK(st_ui.qlink_bank() == QLinkBank::Bank1);
       st_ui.shutdown();
+
+      // 8) Baked WAV filename auto-suffix + mono/stereo 24-bit encoding + sample_trims persistence.
+      fs::path bake_dir = tmp / "bake_out";
+      fs::create_directories(bake_dir);
+      CHECK(compute_unique_baked_filename(bake_dir.string(), "Kick01.wav") == "Kick01_baked.wav");
+      {
+        std::ofstream bf((bake_dir / "Kick01_baked.wav").string(), std::ios::binary);
+        bf << "x";
+      }
+      CHECK(compute_unique_baked_filename(bake_dir.string(), "Kick01.wav") == "Kick01_baked_2.wav");
+      CHECK(compute_unique_baked_filename_from_set(
+                {"Bass.wav", "Bass_baked.wav", "Bass_baked_2.wav"}, "Bass.wav") == "Bass_baked_3.wav");
+
+      StereoFloatBuffer mono_src;
+      mono_src.sample_rate = 48000;
+      mono_src.left.assign(480, 0.25f);
+      mono_src.right.assign(480, 0.25f);
+      std::vector<std::uint8_t> mono_wav;
+      CHECK(encode_wav_24bit_pcm(mono_src, mono_wav, 1u).ok());
+      CHECK(mono_wav.size() == 44u + 480u * 3u);
+      CHECK(mono_wav[22] == 1u && mono_wav[23] == 0u);  // 1 channel preserved
+
+      AppSettings trim_s;
+      trim_s.sample_trims["local:/drv|A.wav"] = SampleTrimSpot{0.12f, 0.84f};
+      trim_s.sample_trims["local:/drv|Default.wav"] = SampleTrimSpot{0.0f, 1.0f};
+      std::string trim_sp = (tmp / "trim-settings.json").string();
+      CHECK(trim_s.save_to_file(trim_sp).ok());
+      auto loaded_trim = AppSettings::load_from_file(trim_sp);
+      CHECK(loaded_trim.ok() && loaded_trim.value.sample_trims.size() == 1);
+      CHECK(std::fabs(loaded_trim.value.sample_trims["local:/drv|A.wav"].start_ratio - 0.12f) < 0.001f);
+      CHECK(std::fabs(loaded_trim.value.sample_trims["local:/drv|A.wav"].end_ratio - 0.84f) < 0.001f);
+
+      // 9) Browser Save enable/disable, per-sample [S, E] restore, and overlay re-entry refresh.
+      fs::path br_drv = tmp / "br_save_drv";
+      fs::create_directories(br_drv);
+      StereoFloatBuffer br_audio;
+      br_audio.sample_rate = 44100;
+      br_audio.left.assign(4410, 0.3f);
+      br_audio.right.assign(4410, 0.3f);
+      CHECK(write_wav_24bit_pcm_atomic((br_drv / "A_Loop.wav").string(), br_audio, 2u).ok());
+      CHECK(write_wav_24bit_pcm_atomic((br_drv / "B_Loop.wav").string(), br_audio, 2u).ok());
+
+      AppState br_state;
+      br_state.settings_path = (tmp / "br-settings.json").string();
+      br_state.tags_path = (tmp / "br-tags.json").string();
+      PreviewCache br_cache(256 * 1024);
+      auto br_out = create_audio_output();
+      PreviewPlayer br_player(br_cache, *br_out);
+      AppServices br_svc;
+      br_svc.player = &br_player;
+      AppUi br_ui(br_state, br_svc);
+      br_ui.set_overlay_mode(true);
+      CHECK(br_ui.initialize(1280, 800));
+      br_ui.open_local_drive(br_drv.string(), "Local: Test");
+      for (int i = 0; i < 20; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        br_ui.tick(10);
+      }
+      br_ui.handle_control_event(MappedEvent{ControlAction::ScrollList, 1, false});  // A_Loop.wav
+      CHECK(!br_ui.is_browser_save_enabled());
+      br_ui.set_browse_trim_markers(0.20f, 0.80f);
+      CHECK(br_ui.is_browser_save_enabled());
+      br_ui.handle_control_event(MappedEvent{ControlAction::ScrollList, 1, false});  // B_Loop.wav
+      CHECK(std::fabs(br_ui.browse_trim_markers().first - 0.0f) < 0.001f);
+      CHECK(std::fabs(br_ui.browse_trim_markers().second - 1.0f) < 0.001f);
+      CHECK(!br_ui.is_browser_save_enabled());
+      br_ui.handle_control_event(MappedEvent{ControlAction::ScrollList, -1, false});  // Back to A_Loop.wav
+      CHECK(std::fabs(br_ui.browse_trim_markers().first - 0.20f) < 0.005f);
+      CHECK(std::fabs(br_ui.browse_trim_markers().second - 0.80f) < 0.005f);
+      CHECK(br_ui.is_browser_save_enabled());
+
+      fs::path baked_dest = tmp / "baked_dest";
+      fs::create_directories(baked_dest);
+      br_ui.save_baked_sample_to_dest(true, baked_dest.string(), "Local: Dest");
+      for (int i = 0; i < 40; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        br_ui.tick(16);
+        if (fs::exists(baked_dest / "A_Loop_baked.wav")) break;
+      }
+      CHECK(fs::exists(baked_dest / "A_Loop_baked.wav"));
+      // Trims/settings stay intact after Save so user can tweak & save another variation.
+      CHECK(std::fabs(br_ui.browse_trim_markers().first - 0.20f) < 0.005f);
+
+      // Overlay re-entry recovery refreshes when browser entries are empty.
+      br_ui.open_stems_screen();
+      br_ui.set_screen(UiScreen::Browse);
+      br_ui.select_source(SourceKind::Local);
+      br_ui.on_overlay_reentered();
+      for (int i = 0; i < 20; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        br_ui.tick(10);
+      }
+      CHECK(br_ui.active_screen() == UiScreen::Browse);
+      CHECK(br_ui.current_source_label().find("Local") != std::string::npos);
+
+      // Stems Seek scrubs source and Stop halts playback.
+      br_ui.set_screen(UiScreen::Stems);
+      br_ui.handle_control_event(MappedEvent{ControlAction::AdjustSeekOffset, 10, false});
+      br_ui.handle_control_event(MappedEvent{ControlAction::StopAudition, 1, false});
+      CHECK(!br_ui.is_playback_or_loading());
+      br_ui.shutdown();
     }
   }
 

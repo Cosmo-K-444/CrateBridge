@@ -87,6 +87,18 @@ Error AppSettings::save_to_file(const std::string& path) const {
     };
   }
 
+  j["sample_trims"] = json::object();
+  std::size_t trim_written = 0;
+  for (const auto& kv : sample_trims) {
+    if (kv.first.empty()) continue;
+    if (kv.second.start_ratio <= 0.0005f && kv.second.end_ratio >= 0.9995f) continue;
+    j["sample_trims"][kv.first] = {
+        {"s", std::clamp(kv.second.start_ratio, 0.0f, 1.0f)},
+        {"e", std::clamp(kv.second.end_ratio, 0.0f, 1.0f)},
+    };
+    if (++trim_written >= 512) break;
+  }
+
   return atomic_write_text_file(path, j.dump(2) + '\n');
 }
 
@@ -175,6 +187,20 @@ Result<AppSettings> AppSettings::load_from_file(const std::string& path) {
       bs.selected_index = it.value().value("selected_index", -1);
       bs.scroll_y = it.value().value("scroll_y", 0);
       s.browse_spots[it.key()] = std::move(bs);
+    }
+  }
+  if (j.contains("sample_trims") && j["sample_trims"].is_object()) {
+    for (auto it = j["sample_trims"].begin(); it != j["sample_trims"].end(); ++it) {
+      if (it.key().empty() || !it.value().is_object()) continue;
+      float sr = std::clamp(it.value().value("s", 0.0f), 0.0f, 1.0f);
+      float er = std::clamp(it.value().value("e", 1.0f), 0.0f, 1.0f);
+      if (er <= sr + 0.004f) continue;
+      if (sr <= 0.0005f && er >= 0.9995f) continue;
+      SampleTrimSpot st;
+      st.start_ratio = sr;
+      st.end_ratio = er;
+      s.sample_trims[it.key()] = st;
+      if (s.sample_trims.size() >= 512) break;
     }
   }
   return Result<AppSettings>::success(std::move(s));

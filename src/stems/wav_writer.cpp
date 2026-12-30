@@ -140,14 +140,25 @@ std::string compute_unique_stem_filename_from_set(const std::vector<std::string>
   return prefix + "_export.wav";
 }
 
+std::string compute_unique_baked_filename(const std::string& local_dir,
+                                          const std::string& orig_filename) {
+  return compute_unique_stem_filename(local_dir, orig_filename, "baked");
+}
+
+std::string compute_unique_baked_filename_from_set(const std::vector<std::string>& existing_names,
+                                                   const std::string& orig_filename) {
+  return compute_unique_stem_filename_from_set(existing_names, orig_filename, "baked");
+}
+
 Error encode_wav_24bit_pcm(const StereoFloatBuffer& buf,
-                           std::vector<std::uint8_t>& out_bytes) {
+                           std::vector<std::uint8_t>& out_bytes,
+                           std::uint16_t out_channels) {
   out_bytes.clear();
   if (buf.empty() || buf.sample_rate == 0) {
     return Error::make(ErrorCode::InvalidPath, "Cannot encode empty audio buffer to WAV");
   }
   const std::size_t frames = buf.frames();
-  const std::uint16_t channels = 2u;
+  const std::uint16_t channels = (out_channels == 1u) ? 1u : 2u;
   const std::uint16_t bits = 24u;
   const std::uint16_t block_align = static_cast<std::uint16_t>(channels * (bits / 8u));
   const std::uint64_t data_bytes_u64 =
@@ -175,17 +186,25 @@ Error encode_wav_24bit_pcm(const StereoFloatBuffer& buf,
   put_le32(h + 40, data_bytes);
 
   std::uint8_t* pcm = h + 44;
-  for (std::size_t i = 0; i < frames; ++i) {
-    pack_s24(pcm + i * 6u, buf.left[i]);
-    pack_s24(pcm + i * 6u + 3u, buf.right[i]);
+  if (channels == 1u) {
+    for (std::size_t i = 0; i < frames; ++i) {
+      float mono = 0.5f * (buf.left[i] + buf.right[i]);
+      pack_s24(pcm + i * 3u, mono);
+    }
+  } else {
+    for (std::size_t i = 0; i < frames; ++i) {
+      pack_s24(pcm + i * 6u, buf.left[i]);
+      pack_s24(pcm + i * 6u + 3u, buf.right[i]);
+    }
   }
   return Error::success();
 }
 
 Error write_wav_24bit_pcm_atomic(const std::string& final_path,
-                                 const StereoFloatBuffer& buf) {
+                                 const StereoFloatBuffer& buf,
+                                 std::uint16_t out_channels) {
   std::vector<std::uint8_t> bytes;
-  Error enc = encode_wav_24bit_pcm(buf, bytes);
+  Error enc = encode_wav_24bit_pcm(buf, bytes, out_channels);
   if (!enc.ok()) return enc;
 
   fs::path target(final_path);

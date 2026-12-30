@@ -87,6 +87,7 @@ class AppUi {
   void tick(std::uint32_t elapsed_ms);
   void tick_hidden();
   void release_idle_preview_memory();
+  void on_overlay_reentered();
 
   void set_screen(UiScreen screen);
   UiScreen active_screen() const { return active_screen_; }
@@ -159,6 +160,10 @@ class AppUi {
   std::pair<float, float> stems_zoom_window() const {
     return {stems_view_start_, stems_view_end_};
   }
+  std::pair<float, float> browse_trim_markers() const {
+    return {browse_start_ratio_, browse_end_ratio_};
+  }
+  void set_browse_trim_markers(float s, float e);
   void set_stems_markers_for_test(float s, float e);
   const std::vector<StagedStem>& stems_staged_outputs() const { return stems_outputs_; }
   void open_local_drive(const std::string& mount_path, const std::string& label);
@@ -173,6 +178,11 @@ class AppUi {
   void trigger_stop_action();
   void trigger_copy_selected();
   void open_copy_destination_picker();
+  void open_save_baked_destination_picker();
+  void save_baked_sample_to_dest(bool is_local, const std::string& dest_id,
+                                 const std::string& dest_label,
+                                 const std::string& dest_subpath = {});
+  bool is_browser_save_enabled() const;
   void start_copy_to_destination(bool is_local, const std::string& dest_id,
                                  const std::string& dest_label, bool confirmed_overwrite,
                                  const std::string& dest_subpath = {});
@@ -335,6 +345,7 @@ class AppUi {
     CopyFile = 0,
     StemsSaveSingle = 1,
     StemsSaveAll = 2,
+    BrowseSaveBaked = 3,
   };
   enum class StemsGuardAction {
     None = 0,
@@ -395,6 +406,12 @@ class AppUi {
   void execute_stems_guard_continue();
   bool confirm_unsaved_stems_before(StemsGuardAction act, std::function<void()> pending_fn);
   void stop_stems_threads();
+  void start_stems_rebake_worker();
+  std::string make_sample_trim_key(const std::string& source_key, const std::string& node_id) const;
+  std::string sample_trim_key_for_entry(int entry_index) const;
+  void load_trim_for_selected_entry();
+  void save_trim_for_selected_entry(bool immediate_persist = false);
+  bool compute_browser_sample_save_dirty() const;
 
   AppState& state_;
   AppServices svc_;
@@ -541,6 +558,7 @@ class AppUi {
   int last_ui_playing_ = -1;
   int last_ui_loop_ = -1;
   int last_ui_key_warp_ = -1;
+  int last_ui_save_enabled_ = -1;
   std::string last_ui_detected_key_ = "__UNINIT__";
   int last_ql_seek_ds_ = -999;
   int last_ql_bpm_ = -999;
@@ -551,6 +569,27 @@ class AppUi {
   int last_ql_start_ds_ = -999;
   int last_ql_end_ds_ = -999;
   int last_ql_zoom_x10_ = -999;
+
+  // Browser waveform S/E trim & zoom state (persisted per sample).
+  float browse_start_ratio_ = 0.0f;
+  float browse_end_ratio_ = 1.0f;
+  float browse_view_start_ = 0.0f;
+  float browse_view_end_ = 1.0f;
+  StemsZoomAnchor browse_zoom_anchor_ = StemsZoomAnchor::Playhead;
+  int browse_wave_drag_mode_ = 0;  // 0=none, 1=S, 2=E, 3=seek
+  bool trim_save_pending_ = false;
+  std::uint32_t trim_save_due_ms_ = 0;
+  std::vector<WaveformPeak> stems_vis_peaks_;
+  std::string stems_vis_peaks_node_id_;
+  float stems_vis_peaks_vs_ = -1.0f;
+  float stems_vis_peaks_ve_ = -1.0f;
+  int stems_vis_peaks_bars_ = 0;
+  bool stems_controls_dirty_ = false;
+  bool stems_wave_dirty_ = false;
+  bool stems_list_dirty_ = false;
+  bool stems_rebake_pending_ = false;
+  std::uint32_t stems_rebake_due_ms_ = 0;
+  std::atomic<bool> stems_worker_running_{false};
 
   // Stems screen & separation state.
   CopyDestPurpose copy_dest_purpose_ = CopyDestPurpose::CopyFile;
@@ -678,6 +717,8 @@ class AppUi {
   void* tags_new_btn_ = nullptr;
   void* search_ta_ = nullptr;
   void* search_clear_btn_ = nullptr;
+  void* copy_btn_ = nullptr;
+  void* save_btn_ = nullptr;
   void* status_label_ = nullptr;
   void* copy_queue_label_ = nullptr;
   void* copy_progress_bar_ = nullptr;
