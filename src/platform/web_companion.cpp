@@ -2,14 +2,24 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <nlohmann/json.hpp>
+
+#include "core/file_atomic.hpp"
+#include "core/path_safety.hpp"
 
 #if defined(__linux__) || defined(__unix__)
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <unistd.h>
+#else
+#include <process.h>
 #endif
 
 #if CRATEBRIDGE_HAVE_HTTPLIB
@@ -18,7 +28,15 @@
 
 namespace cratebridge {
 
+namespace fs = std::filesystem;
+
 namespace {
+
+constexpr std::size_t kMaxWebUploadBytes = 64ull * 1024ull * 1024ull;
+
+// Embedded 500x42 RGBA PNG rendered from src/ui/wingman_display_44.c ("CRATEBRIDGE" in #E11D48).
+inline constexpr const char* kLogoPngBase64 =
+    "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";
 
 std::string trim_copy(const std::string& s) {
   std::size_t a = 0;
@@ -85,6 +103,86 @@ bool is_valid_peer_host(const std::string& host) {
   return true;
 }
 
+bool is_reserved_windows_name(const std::string& name) {
+  std::string base = name;
+  auto dot = base.find('.');
+  if (dot != std::string::npos) base.resize(dot);
+  base = to_lower_copy(base);
+  if (base == "con" || base == "prn" || base == "aux" || base == "nul") return true;
+  if (base.size() == 4 &&
+      (base.compare(0, 3, "com") == 0 || base.compare(0, 3, "lpt") == 0) &&
+      base[3] >= '1' && base[3] <= '9') {
+    return true;
+  }
+  return false;
+}
+
+Result<std::string> validate_upload_filename(const std::string& raw) {
+  std::string s = trim_copy(raw);
+  if (s.empty() || s.front() == '.' || s.size() > 240) {
+    return Result<std::string>::failure(
+        Error::make(ErrorCode::InvalidPath, "Invalid upload filename"));
+  }
+  for (unsigned char ch : s) {
+    if (ch < 0x20 || ch == 0x7F || ch == ':' || ch == '*' || ch == '?' ||
+        ch == '"' || ch == '<' || ch == '>' || ch == '|') {
+      return Result<std::string>::failure(
+          Error::make(ErrorCode::InvalidPath, "Filename contains invalid character"));
+    }
+  }
+  auto base = validate_single_filename(s);
+  if (!base.ok()) return base;
+  if (is_reserved_windows_name(base.value)) {
+    return Result<std::string>::failure(
+        Error::make(ErrorCode::InvalidPath, "Reserved filename is not allowed"));
+  }
+  return base;
+}
+
+std::string sanitize_download_header_name(const std::string& name) {
+  std::string out;
+  out.reserve(name.size());
+  for (unsigned char ch : name) {
+    if (ch < 0x20 || ch >= 0x7F || ch == '"' || ch == '\\' || ch == ';' || ch == '/') {
+      out.push_back('_');
+    } else {
+      out.push_back(static_cast<char>(ch));
+    }
+  }
+  return out.empty() ? std::string("download.bin") : out;
+}
+
+std::string fnv1a_drive_id(const LocalDriveInfo& d) {
+  if (d.mount_path == "/storage" || d.volume_id == "user") {
+    return "user";
+  }
+  std::uint64_t h = 14695981039346656037ULL;
+  for (unsigned char ch : d.mount_path) {
+    h ^= static_cast<std::uint64_t>(ch);
+    h *= 1099511628211ULL;
+  }
+  char buf[24];
+  std::snprintf(buf, sizeof(buf), "drv_%012llx",
+                static_cast<unsigned long long>(h & 0xFFFFFFFFFFFFULL));
+  return std::string(buf);
+}
+
+std::string make_unique_drive_id(const LocalDriveInfo& d, std::vector<std::string>& seen) {
+  std::string base = fnv1a_drive_id(d);
+  std::string candidate = base;
+  std::size_t suffix = 2;
+  while (std::find(seen.begin(), seen.end(), candidate) != seen.end()) {
+    candidate = base + "_" + std::to_string(suffix++);
+  }
+  seen.push_back(candidate);
+  return candidate;
+}
+
+std::uint64_t monotonic_stamp() {
+  return static_cast<std::uint64_t>(
+      std::chrono::steady_clock::now().time_since_epoch().count());
+}
+
 #if defined(__linux__) || defined(__unix__)
 bool is_rfc1918(const std::string& ip) {
   if (ip.rfind("192.168.", 0) == 0) return true;
@@ -142,9 +240,45 @@ void WebCompanionServer::set_peer_fetcher(PeerTagsFetcher fetcher) {
   peer_fetcher_ = std::move(fetcher);
 }
 
+void WebCompanionServer::set_drive_discoverer(DrivesDiscoverer discoverer) {
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  drive_discoverer_ = std::move(discoverer);
+}
+
 std::string WebCompanionServer::copy_tags_path_locked() const {
   std::lock_guard<std::mutex> lock(state_mutex_);
   return state_.tags_path;
+}
+
+std::vector<WebCompanionServer::DriveEntry> WebCompanionServer::current_drives() const {
+  DrivesDiscoverer disc;
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    disc = drive_discoverer_;
+  }
+  std::vector<LocalDriveInfo> raw = disc ? disc() : LocalSource::discover_drives();
+  std::vector<DriveEntry> out;
+  std::vector<std::string> seen;
+  for (const auto& d : raw) {
+    if (!d.present) continue;
+    DriveEntry e;
+    e.id = make_unique_drive_id(d, seen);
+    e.info = d;
+    out.push_back(std::move(e));
+  }
+  return out;
+}
+
+bool WebCompanionServer::find_drive_by_id(const std::string& drive_id,
+                                          LocalDriveInfo& out_drive) const {
+  if (drive_id.empty()) return false;
+  for (const auto& d : current_drives()) {
+    if (d.id == drive_id) {
+      out_drive = d.info;
+      return true;
+    }
+  }
+  return false;
 }
 
 std::string WebCompanionServer::html_escape(const std::string& raw) {
@@ -295,27 +429,35 @@ std::string WebCompanionServer::render_html_page(const AppState& state) {
 <title>CrateBridge</title>
 <style>
   :root{
-    --bg:#000000;--panel:#0c0c0d;--bar:#131316;--card:#181818;--card-hi:#1d1d20;
+    --bg:#000000;--panel:#0c0c0d;--bar:#131316;--side:#101012;--card:#181818;--card-hi:#1d1d20;
     --btn-hi:#1e1e21;--pressed:#262629;--border:#2a2e35;--text:#f8fafc;
     --muted:#94a3b8;--accent:#e11d48;--accent-hi:#f02753;--sel-bg:#240912;
     --danger:#991b1b;--danger-hi:#a91f1f;--warn:#f59e0b;
   }
   *{box-sizing:border-box}
   body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);margin:0;line-height:1.4}
-  .topbar{background:linear-gradient(180deg,var(--bar),var(--panel));border-bottom:1px solid var(--border);padding:0 16px}
-  .topbar-in{max-width:1040px;margin:0 auto;min-height:64px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:8px 0}
-  .brand{display:flex;align-items:center;gap:10px}
-  .brand-svg{height:30px;width:auto;display:block}
-  .ver-pill{background:var(--card);border:1px solid var(--border);color:var(--muted);border-radius:3px;font-size:0.75rem;padding:2px 7px;font-weight:600}
-  .tabs{display:flex;gap:8px;flex-wrap:wrap}
-  .tab{background:linear-gradient(180deg,var(--btn-hi),var(--card));color:var(--text);border:1px solid var(--border);border-radius:5px;padding:8px 16px;font-size:0.9rem;font-weight:600;cursor:pointer}
-  .tab.active{background:linear-gradient(90deg,var(--sel-bg),#17080e);border:2px solid var(--accent);color:var(--accent)}
-  .wrap{max-width:1040px;margin:0 auto;padding:14px 16px 24px}
+  .topbar{background:linear-gradient(180deg,var(--bar),var(--panel));border-bottom:1px solid var(--border);height:64px;padding:0 16px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+  .brand{display:flex;align-items:center;gap:12px;min-width:0}
+  .brand-logo{height:34px;width:auto;max-width:100%;display:block}
+  .ver-pill{background:var(--card);border:1px solid var(--border);color:var(--muted);border-radius:3px;font-size:0.75rem;padding:2px 7px;font-weight:600;white-space:nowrap}
+  .app-shell{display:grid;grid-template-columns:224px 1fr;min-height:calc(100vh - 64px)}
+  .sidebar{background:linear-gradient(180deg,var(--side),var(--panel));border-right:1px solid var(--border);padding:12px;display:flex;flex-direction:column;gap:8px}
+  .side-div{height:1px;background:var(--border);margin:4px 0}
+  .side-btn{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;background:linear-gradient(180deg,var(--btn-hi),var(--card));color:var(--text);border:1px solid var(--border);border-radius:5px;padding:11px 12px;font-size:0.94rem;font-weight:600;cursor:pointer;text-align:left}
+  .side-btn.active{background:linear-gradient(90deg,var(--sel-bg),#17080e);border:2px solid var(--accent);color:var(--accent)}
+  .side-drv-lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .main-pane{padding:14px 16px 24px;min-width:0}
   .panel-hidden{display:none}
   .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
   .two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
   .three{display:grid;grid-template-columns:2fr 1fr;gap:8px}
-  @media(max-width:780px){.grid,.two,.three{grid-template-columns:1fr}}
+  @media(max-width:780px){
+    .app-shell{grid-template-columns:1fr;min-height:auto}
+    .sidebar{border-right:none;border-bottom:1px solid var(--border);flex-direction:row;flex-wrap:wrap;gap:6px;padding:10px 12px}
+    .side-div{display:none}
+    .side-btn{width:auto;flex:1 1 auto;padding:8px 12px;font-size:0.86rem}
+    .grid,.two,.three{grid-template-columns:1fr}
+  }
   .card{background:var(--panel);border:1px solid var(--border);border-radius:5px;padding:16px;margin-bottom:12px}
   h2{margin:0 0 12px;font-size:0.95rem;letter-spacing:0.05em;text-transform:uppercase;color:var(--text)}
   label{display:block;color:var(--muted);font-size:0.8rem;margin:8px 0 3px}
@@ -346,155 +488,196 @@ std::string WebCompanionServer::render_html_page(const AppState& state) {
   .hist div:last-child{border-bottom:none}
   .tag-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:var(--card);border:1px solid var(--border);border-radius:5px;padding:8px 12px;margin-bottom:6px}
   .tag-name{font-weight:600;color:var(--text)}
+  .browse-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+  .crumb{font-family:ui-monospace,Consolas,monospace;font-size:0.88rem;color:var(--text);background:var(--card);border:1px solid var(--border);border-radius:3px;padding:7px 10px;flex:1;min-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .entry-row{display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--card);border:1px solid var(--border);border-radius:5px;padding:9px 12px;margin-bottom:6px}
+  .entry-main{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
+  .entry-tag{font-size:0.72rem;font-weight:700;padding:2px 6px;border-radius:3px;background:var(--panel);border:1px solid var(--border);color:var(--muted)}
+  .entry-tag.dir{color:var(--accent);border-color:var(--accent)}
+  .entry-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+  .entry-size{color:var(--muted);font-size:0.82rem;white-space:nowrap}
 </style>
 </head>
 <body>
 <header class="topbar">
-  <div class="topbar-in">
-    <div class="brand">
-      <svg class="brand-svg" viewBox="0 0 340 44" role="img" aria-label="CRATEBRIDGE" xmlns="http://www.w3.org/2000/svg">
-        <text x="0" y="34" fill="#e11d48" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="34" font-weight="900" letter-spacing="3">CRATEBRIDGE</text>
-      </svg>
-      <span id="hdrVer" class="ver-pill">v)HTML";
+  <div class="brand">
+    <img class="brand-logo" alt="CRATEBRIDGE" width="500" height="42" src="data:image/png;base64,)HTML";
+  html += kLogoPngBase64;
+  html += R"HTML(">
+    <span id="hdrVer" class="ver-pill">v)HTML";
   html += html_escape(state.health.version);
   html += R"HTML(</span>
-    </div>
-    <nav class="tabs" id="navTabs">
-      <button type="button" class="tab active" data-tab="mounts">Mounts</button>
-      <button type="button" class="tab" data-tab="tags">Tags</button>
-      <button type="button" class="tab" data-tab="system">System</button>
-    </nav>
   </div>
 </header>
 
-<main class="wrap">
-  <section id="tabMounts">
-    <div class="grid">
-      <div class="card">
-        <h2 id="formTitle">Add Mount Profile</h2>
-        <input id="editId" type="hidden" value="">
-        <label for="kind">Protocol</label>
-        <select id="kind">
-          <option value="smb">SMB2/3</option>
-        </select>
-        <label for="labelInput">Label</label>
-        <input id="labelInput" type="text" placeholder="StudioNAS">
-        <label class="chk"><input id="guest" type="checkbox"> Guest</label>
-        <div class="three">
-          <div>
-            <label for="host">Host / IP</label>
-            <input id="host" type="text" placeholder="NAS IP / hostname">
-          </div>
-          <div>
-            <label for="portInput">Port</label>
-            <input id="portInput" type="number" min="0" max="65535" placeholder="445">
-          </div>
-        </div>
-        <div class="two">
-          <div>
-            <label for="share">Share / Volume</label>
-            <input id="share" type="text" placeholder="Samples">
-          </div>
-          <div>
-            <label for="subpath">Folder / Subpath</label>
-            <input id="subpath" type="text" placeholder="optional">
-          </div>
-        </div>
-        <label for="username">Username</label>
-        <input id="username" type="text" placeholder="username">
-        <label for="password">Password</label>
-        <div class="row" style="margin-top:0;flex-wrap:nowrap">
-          <input id="password" type="password" placeholder="blank keeps saved" style="flex:1">
-          <button type="button" id="passwordEye" data-pw="password">Show</button>
-        </div>
-        <div class="row">
-          <button type="button" id="saveProfileBtn" class="primary">Save Profile</button>
-          <button type="button" id="cancelEditBtn" style="display:none">Cancel Edit</button>
-        </div>
-        <div id="formMsg" class="msg"></div>
-      </div>
+<div class="app-shell">
+  <aside class="sidebar" id="sidebarNav">
+    <button type="button" class="side-btn active" data-tab="mounts">Mounts</button>
+    <button type="button" class="side-btn" data-tab="tags">Tags</button>
+    <button type="button" class="side-btn" data-tab="system">System</button>
+    <div class="side-div"></div>
+    <div id="driveNavList"></div>
+  </aside>
 
-      <div>
+  <main class="main-pane">
+    <section id="tabMounts">
+      <div class="grid">
         <div class="card">
-          <h2>Saved Mounts</h2>
-          <div id="mountList" class="item-meta">Loading...</div>
-          <div id="listMsg" class="msg"></div>
-        </div>
-        <div class="card">
-          <h2>Connection History</h2>
-          <div id="connHistory" class="hist"></div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section id="tabTags" class="panel-hidden">
-    <div class="grid">
-      <div class="card">
-        <h2>Tags</h2>
-        <div class="row" style="margin-top:0">
-          <input id="newTagInput" type="text" placeholder="New tag name" style="flex:1;min-width:160px">
-          <button type="button" id="createTagBtn" class="primary">+ New</button>
-        </div>
-        <div id="tagsList" style="margin-top:12px"></div>
-        <div id="tagsCrudMsg" class="msg"></div>
-      </div>
-
-      <div>
-        <div class="card">
-          <h2>Tags JSON</h2>
-          <div class="row" style="margin-top:0">
-            <button type="button" id="exportTagsBtn" class="primary">Export JSON</button>
+          <h2 id="formTitle">Add Mount Profile</h2>
+          <input id="editId" type="hidden" value="">
+          <label for="kind">Protocol</label>
+          <select id="kind">
+            <option value="smb">SMB2/3</option>
+          </select>
+          <label for="labelInput">Label</label>
+          <input id="labelInput" type="text" placeholder="StudioNAS">
+          <label class="chk"><input id="guest" type="checkbox"> Guest</label>
+          <div class="three">
+            <div>
+              <label for="host">Host / IP</label>
+              <input id="host" type="text" placeholder="NAS IP / hostname">
+            </div>
+            <div>
+              <label for="portInput">Port</label>
+              <input id="portInput" type="number" min="0" max="65535" placeholder="445">
+            </div>
+          </div>
+          <div class="two">
+            <div>
+              <label for="share">Share / Volume</label>
+              <input id="share" type="text" placeholder="Samples">
+            </div>
+            <div>
+              <label for="subpath">Folder / Subpath</label>
+              <input id="subpath" type="text" placeholder="optional">
+            </div>
+          </div>
+          <label for="username">Username</label>
+          <input id="username" type="text" placeholder="username">
+          <label for="password">Password</label>
+          <div class="row" style="margin-top:0;flex-wrap:nowrap">
+            <input id="password" type="password" placeholder="blank keeps saved" style="flex:1">
+            <button type="button" id="passwordEye" data-pw="password">Show</button>
           </div>
           <div class="row">
-            <input id="tagsFile" type="file" accept=".json,application/json" style="flex:1;min-width:180px">
-            <button type="button" id="importTagsBtn">Import &amp; Merge</button>
+            <button type="button" id="saveProfileBtn" class="primary">Save Profile</button>
+            <button type="button" id="cancelEditBtn" style="display:none">Cancel Edit</button>
           </div>
-          <div id="tagsMsg" class="msg"></div>
+          <div id="formMsg" class="msg"></div>
+        </div>
+
+        <div>
+          <div class="card">
+            <h2>Saved Mounts</h2>
+            <div id="mountList" class="item-meta">Loading...</div>
+            <div id="listMsg" class="msg"></div>
+          </div>
+          <div class="card">
+            <h2>Connection History</h2>
+            <div id="connHistory" class="hist"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tabTags" class="panel-hidden">
+      <div class="grid">
+        <div class="card">
+          <h2>Tags</h2>
+          <div class="row" style="margin-top:0">
+            <input id="newTagInput" type="text" placeholder="New tag name" style="flex:1;min-width:160px">
+            <button type="button" id="createTagBtn" class="primary">+ New</button>
+          </div>
+          <div id="tagsList" style="margin-top:12px"></div>
+          <div id="tagsCrudMsg" class="msg"></div>
+        </div>
+
+        <div>
+          <div class="card">
+            <h2>Tags JSON</h2>
+            <div class="row" style="margin-top:0">
+              <button type="button" id="exportTagsBtn" class="primary">Export JSON</button>
+            </div>
+            <div class="row">
+              <input id="tagsFile" type="file" accept=".json,application/json" style="flex:1;min-width:180px">
+              <button type="button" id="importTagsBtn">Import &amp; Merge</button>
+            </div>
+            <div id="tagsMsg" class="msg"></div>
+          </div>
+
+          <div class="card">
+            <h2>Sync from MPC</h2>
+            <div class="row" style="margin-top:0">
+              <input id="peerIpInput" type="text" placeholder="Peer MPC IP / hostname" style="flex:1;min-width:160px">
+              <button type="button" id="syncPeerBtn" class="primary">Sync</button>
+            </div>
+            <div id="peerMsg" class="msg"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tabSystem" class="panel-hidden">
+      <div class="grid">
+        <div class="card">
+          <h2>Encrypted Credential Vault</h2>
+          <div id="vaultState" class="item-meta">Loading...</div>
+          <div class="row">
+            <input id="vaultPin" type="password" placeholder="PIN / passphrase" style="flex:1;min-width:180px">
+            <button type="button" id="vaultPinEye" data-pw="vaultPin">Show</button>
+            <button type="button" id="unlockVaultBtn" class="primary">Unlock</button>
+            <button type="button" id="lockVaultBtn">Lock</button>
+          </div>
+          <div id="vaultMsg" class="msg"></div>
         </div>
 
         <div class="card">
-          <h2>Sync from MPC</h2>
-          <div class="row" style="margin-top:0">
-            <input id="peerIpInput" type="text" placeholder="Peer MPC IP / hostname" style="flex:1;min-width:160px">
-            <button type="button" id="syncPeerBtn" class="primary">Sync</button>
+          <h2>Device Status</h2>
+          <div class="kv">
+            <div class="k">Version</div><div id="sysVersion">-</div>
+            <div class="k">Mode</div><div id="sysMode">-</div>
+            <div class="k">LAN IP</div><div id="sysLanIp">-</div>
+            <div class="k">Don't Ask Again</div><div id="sysDontAsk">-</div>
           </div>
-          <div id="peerMsg" class="msg"></div>
         </div>
       </div>
-    </div>
-  </section>
+    </section>
 
-  <section id="tabSystem" class="panel-hidden">
-    <div class="grid">
+    <section id="tabBrowse" class="panel-hidden">
       <div class="card">
-        <h2>Encrypted Credential Vault</h2>
-        <div id="vaultState" class="item-meta">Loading...</div>
-        <div class="row">
-          <input id="vaultPin" type="password" placeholder="PIN / passphrase" style="flex:1;min-width:180px">
-          <button type="button" id="vaultPinEye" data-pw="vaultPin">Show</button>
-          <button type="button" id="unlockVaultBtn" class="primary">Unlock</button>
-          <button type="button" id="lockVaultBtn">Lock</button>
+        <div class="browse-bar">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <h2 id="browseDriveTitle" style="margin:0">Drive</h2>
+            <span id="browseRoBadge" class="badge badge-muted"></span>
+            <span id="browseSpaceBadge" class="badge badge-muted"></span>
+          </div>
+          <div class="row" style="margin-top:0">
+            <button type="button" id="browseUpBtn">Up</button>
+            <button type="button" id="browseRefreshBtn">Refresh</button>
+          </div>
         </div>
-        <div id="vaultMsg" class="msg"></div>
-      </div>
-
-      <div class="card">
-        <h2>Device Status</h2>
-        <div class="kv">
-          <div class="k">Version</div><div id="sysVersion">-</div>
-          <div class="k">Mode</div><div id="sysMode">-</div>
-          <div class="k">LAN IP</div><div id="sysLanIp">-</div>
-          <div class="k">Don't Ask Again</div><div id="sysDontAsk">-</div>
+        <div class="browse-bar">
+          <div id="browseCrumb" class="crumb">/</div>
         </div>
+        <div id="browseUploadBar" class="row" style="margin-top:0;margin-bottom:10px">
+          <input id="browseUploadFile" type="file" style="flex:1;min-width:180px">
+          <button type="button" id="browseUploadBtn" class="primary">Upload</button>
+        </div>
+        <div id="browseMsg" class="msg"></div>
+        <div id="browseList"></div>
       </div>
-    </div>
-  </section>
-</main>
+    </section>
+  </main>
+</div>
 
 <script>
 let currentProfiles = [];
 let currentTags = [];
+let currentDrives = [];
+let browseEntries = [];
+let activeTab = 'mounts';
+let activeDriveId = '';
+let activeDrivePath = '';
 let pendingDeleteMountId = '';
 let pendingDeleteTagKey = '';
 let pendingRenameTagKey = '';
@@ -510,14 +693,30 @@ function setMsg(id, txt, cls){
   el.textContent = txt || '';
   el.className = cls ? ('msg ' + cls) : 'msg';
 }
+function fmtBytes(n){
+  const v = Number(n || 0);
+  if(v >= 1024*1024*1024) return (v / (1024*1024*1024)).toFixed(1) + ' GB';
+  if(v >= 1024*1024) return (v / (1024*1024)).toFixed(1) + ' MB';
+  if(v >= 1024) return Math.round(v / 1024) + ' KB';
+  return v + ' B';
+}
+function updateSidebarActive(){
+  document.querySelectorAll('#sidebarNav button[data-tab]').forEach(function(btn){
+    const isAct = (activeTab !== 'browse' && btn.getAttribute('data-tab') === activeTab);
+    btn.className = isAct ? 'side-btn active' : 'side-btn';
+  });
+  document.querySelectorAll('#driveNavList button[data-drive]').forEach(function(btn){
+    const isAct = (activeTab === 'browse' && btn.getAttribute('data-drive') === activeDriveId);
+    btn.className = isAct ? 'side-btn active' : 'side-btn';
+  });
+}
 function switchTab(name){
-  const map = {mounts:'tabMounts', tags:'tabTags', system:'tabSystem'};
+  activeTab = name;
+  const map = {mounts:'tabMounts', tags:'tabTags', system:'tabSystem', browse:'tabBrowse'};
   Object.keys(map).forEach(function(k){
     document.getElementById(map[k]).className = (k === name) ? '' : 'panel-hidden';
   });
-  document.querySelectorAll('#navTabs .tab').forEach(function(btn){
-    btn.className = (btn.getAttribute('data-tab') === name) ? 'tab active' : 'tab';
-  });
+  updateSidebarActive();
 }
 function syncGuest(){
   const g = document.getElementById('guest').checked;
@@ -639,6 +838,69 @@ function renderTags(){
       + '</div></div>';
   }).join('');
 }
+function renderDriveSidebar(){
+  const box = document.getElementById('driveNavList');
+  if(!box) return;
+  box.innerHTML = currentDrives.map(function(d){
+    const ro = d.read_only ? '<span class="badge badge-muted">RO</span>' : '';
+    return '<button type="button" class="side-btn" style="margin-bottom:6px" data-drive="' + esc(d.id) + '">'
+      + '<span class="side-drv-lbl">' + esc(d.label) + '</span>' + ro + '</button>';
+  }).join('');
+  updateSidebarActive();
+}
+function renderBrowse(){
+  const drv = currentDrives.find(function(x){ return x.id === activeDriveId; });
+  document.getElementById('browseDriveTitle').textContent = drv ? drv.label : 'Drive';
+  const roBadge = document.getElementById('browseRoBadge');
+  roBadge.textContent = (drv && drv.read_only) ? 'Read-Only' : 'Writable';
+  const spBadge = document.getElementById('browseSpaceBadge');
+  if(drv && drv.has_space_info){
+    spBadge.textContent = fmtBytes(drv.free_bytes) + ' / ' + fmtBytes(drv.total_bytes);
+    spBadge.style.display = 'inline-block';
+  } else {
+    spBadge.style.display = 'none';
+  }
+  const upBar = document.getElementById('browseUploadBar');
+  const readOnly = (!drv || !!drv.read_only);
+  upBar.style.display = readOnly ? 'none' : 'flex';
+  document.getElementById('browseUploadBtn').disabled = readOnly;
+  document.getElementById('browseCrumb').textContent = activeDrivePath ? ('/' + activeDrivePath) : '/';
+  document.getElementById('browseUpBtn').disabled = !activeDrivePath;
+
+  const listBox = document.getElementById('browseList');
+  if(browseEntries.length === 0){
+    listBox.innerHTML = '<div class="item-meta">Empty folder.</div>';
+    return;
+  }
+  listBox.innerHTML = browseEntries.map(function(e, idx){
+    const tagCls = e.is_dir ? 'entry-tag dir' : 'entry-tag';
+    const tagTxt = e.is_dir ? 'DIR' : 'FILE';
+    const actBtn = e.is_dir
+      ? '<button type="button" data-baction="open" data-idx="' + idx + '">Open</button>'
+      : '<button type="button" data-baction="download" data-idx="' + idx + '">Download</button>';
+    const sz = e.is_dir ? '' : ('<span class="entry-size">' + fmtBytes(e.size) + '</span>');
+    return '<div class="entry-row">'
+      + '<div class="entry-main"><span class="' + tagCls + '">' + tagTxt + '</span>'
+      + '<span class="entry-name">' + esc(e.name) + '</span></div>'
+      + sz + actBtn + '</div>';
+  }).join('');
+}
+async function openDriveFolder(driveId, relPath){
+  activeDriveId = driveId;
+  activeDrivePath = relPath || '';
+  switchTab('browse');
+  setMsg('browseMsg', '', '');
+  const r = await api('/api/drives/list?drive=' + encodeURIComponent(driveId) + '&path=' + encodeURIComponent(activeDrivePath));
+  if(!r.ok){
+    browseEntries = [];
+    renderBrowse();
+    setMsg('browseMsg', r.data.error || 'Browse failed', 'err');
+    return;
+  }
+  activeDrivePath = r.data.rel_path || '';
+  browseEntries = r.data.entries || [];
+  renderBrowse();
+}
 async function refreshStatus(){
   const r = await api('/api/status');
   if(!r.ok) return;
@@ -663,8 +925,21 @@ async function refreshTags(){
   currentTags = r.data.tags || [];
   renderTags();
 }
+async function refreshDrives(){
+  const r = await api('/api/drives');
+  if(!r.ok) return;
+  currentDrives = r.data.drives || [];
+  renderDriveSidebar();
+  if(activeTab === 'browse'){
+    if(!currentDrives.some(function(d){ return d.id === activeDriveId; })){
+      switchTab('mounts');
+    } else {
+      renderBrowse();
+    }
+  }
+}
 async function refresh(){
-  await Promise.all([refreshStatus(), refreshTags()]);
+  await Promise.all([refreshStatus(), refreshTags(), refreshDrives()]);
 }
 async function saveProfile(){
   const editId = document.getElementById('editId').value;
@@ -702,15 +977,69 @@ async function saveProfile(){
   refreshStatus();
 }
 
-document.getElementById('navTabs').addEventListener('click', function(ev){
-  const btn = ev.target.closest('button[data-tab]');
-  if(btn) switchTab(btn.getAttribute('data-tab'));
+document.getElementById('sidebarNav').addEventListener('click', function(ev){
+  const tbtn = ev.target.closest('button[data-tab]');
+  if(tbtn){
+    switchTab(tbtn.getAttribute('data-tab'));
+    return;
+  }
+  const dbtn = ev.target.closest('button[data-drive]');
+  if(dbtn){
+    openDriveFolder(dbtn.getAttribute('data-drive'), '');
+  }
 });
 document.getElementById('guest').addEventListener('change', syncGuest);
 document.getElementById('passwordEye').addEventListener('click', function(){ togglePw('password', 'passwordEye'); });
 document.getElementById('vaultPinEye').addEventListener('click', function(){ togglePw('vaultPin', 'vaultPinEye'); });
 document.getElementById('saveProfileBtn').addEventListener('click', saveProfile);
 document.getElementById('cancelEditBtn').addEventListener('click', resetForm);
+
+document.getElementById('browseUpBtn').addEventListener('click', function(){
+  if(!activeDriveId || !activeDrivePath) return;
+  const idx = activeDrivePath.lastIndexOf('/');
+  const parent = (idx >= 0) ? activeDrivePath.slice(0, idx) : '';
+  openDriveFolder(activeDriveId, parent);
+});
+document.getElementById('browseRefreshBtn').addEventListener('click', function(){
+  if(activeDriveId) openDriveFolder(activeDriveId, activeDrivePath);
+});
+document.getElementById('browseList').addEventListener('click', function(ev){
+  const btn = ev.target.closest('button[data-baction]');
+  if(!btn) return;
+  const idx = Number(btn.getAttribute('data-idx'));
+  const entry = browseEntries[idx];
+  if(!entry) return;
+  const act = btn.getAttribute('data-baction');
+  if(act === 'open' && entry.is_dir){
+    openDriveFolder(activeDriveId, entry.id);
+    return;
+  }
+  if(act === 'download' && !entry.is_dir){
+    window.location.href = '/api/drives/download?drive=' + encodeURIComponent(activeDriveId)
+      + '&path=' + encodeURIComponent(entry.id);
+  }
+});
+document.getElementById('browseUploadBtn').addEventListener('click', async function(){
+  const inp = document.getElementById('browseUploadFile');
+  if(!inp || !inp.files || inp.files.length === 0){
+    setMsg('browseMsg', 'Choose a file to upload.', 'err');
+    return;
+  }
+  const f = inp.files[0];
+  setMsg('browseMsg', 'Uploading...', '');
+  const form = new FormData();
+  form.append('file', f, f.name);
+  const res = await fetch('/api/drives/upload?drive=' + encodeURIComponent(activeDriveId)
+    + '&path=' + encodeURIComponent(activeDrivePath), {method:'POST', body:form});
+  const data = await res.json().catch(function(){ return {ok:false, error:'upload failed'}; });
+  if(!res.ok){
+    setMsg('browseMsg', data.error || 'Upload failed', 'err');
+    return;
+  }
+  inp.value = '';
+  setMsg('browseMsg', 'Uploaded: ' + (data.name || f.name), '');
+  openDriveFolder(activeDriveId, activeDrivePath);
+});
 
 document.getElementById('mountList').addEventListener('click', async function(ev){
   const btn = ev.target.closest('button[data-action]');
@@ -1413,6 +1742,280 @@ WebApiResponse WebCompanionServer::handle_tags_sync_peer(const std::string& body
   return imp;
 }
 
+WebApiResponse WebCompanionServer::handle_list_drives() {
+  nlohmann::json arr = nlohmann::json::array();
+  for (const auto& d : current_drives()) {
+    arr.push_back({
+        {"id", d.id},
+        {"label", d.info.label},
+        {"read_only", d.info.read_only},
+        {"has_space_info", d.info.has_space_info},
+        {"free_bytes", d.info.free_bytes},
+        {"total_bytes", d.info.total_bytes},
+    });
+  }
+  return {200, nlohmann::json{{"ok", true}, {"drives", std::move(arr)}}.dump()};
+}
+
+WebApiResponse WebCompanionServer::handle_browse_drive(const std::string& drive_id,
+                                                         const std::string& rel_path) {
+  LocalDriveInfo drv;
+  if (!find_drive_by_id(drive_id, drv)) {
+    return {404, R"({"ok":false,"error":"drive not found"})"};
+  }
+  auto norm = normalize_relative_path(rel_path);
+  if (!norm.ok()) {
+    return {400, nlohmann::json{{"ok", false}, {"error", norm.error.message}}.dump()};
+  }
+
+  LocalSource src(drv.mount_path, drv.label);
+  SourceProfile prof;
+  prof.kind = SourceKind::Local;
+  prof.share = drv.mount_path;
+  prof.label = drv.label;
+  Error ce = src.connect(prof, {});
+  if (!ce.ok()) {
+    return {404, nlohmann::json{{"ok", false}, {"error", ce.message}}.dump()};
+  }
+
+  Node target{norm.value, norm.value, "", NodeKind::Directory};
+  auto lr = src.list(target, ListOptions{false, 0, 500});
+  if (!lr.ok()) {
+    int st = (lr.error.code == ErrorCode::InvalidPath)
+                 ? 400
+                 : (lr.error.code == ErrorCode::PermissionDenied ? 403 : 404);
+    return {st, nlohmann::json{{"ok", false}, {"error", lr.error.message}}.dump()};
+  }
+
+  nlohmann::json entries = nlohmann::json::array();
+  for (const auto& n : lr.value.entries) {
+    if (n.kind == NodeKind::Symlink || n.symlink_escapes_root || n.symlink_broken) {
+      continue;
+    }
+    if (n.kind != NodeKind::Directory && n.kind != NodeKind::File) continue;
+    entries.push_back({
+        {"id", n.id},
+        {"name", n.name},
+        {"is_dir", n.kind == NodeKind::Directory},
+        {"size", n.size},
+        {"modified_unix", n.modified_unix},
+    });
+  }
+  return {200, nlohmann::json{
+                   {"ok", true},
+                   {"drive_id", drive_id},
+                   {"label", drv.label},
+                   {"read_only", drv.read_only},
+                   {"rel_path", norm.value},
+                   {"has_more", lr.value.has_more},
+                   {"entries", std::move(entries)},
+               }
+                   .dump()};
+}
+
+WebBinaryResponse WebCompanionServer::handle_download_drive_file(
+    const std::string& drive_id, const std::string& rel_path) {
+  WebBinaryResponse out;
+  LocalDriveInfo drv;
+  if (!find_drive_by_id(drive_id, drv)) {
+    out.status = 404;
+    out.content_type = "application/json";
+    out.body = R"({"ok":false,"error":"drive not found"})";
+    return out;
+  }
+  auto norm = normalize_relative_path(rel_path);
+  if (!norm.ok() || norm.value.empty()) {
+    out.status = 400;
+    out.content_type = "application/json";
+    out.body = R"({"ok":false,"error":"valid file path required"})";
+    return out;
+  }
+
+  LocalSource src(drv.mount_path, drv.label);
+  SourceProfile prof;
+  prof.kind = SourceKind::Local;
+  prof.share = drv.mount_path;
+  prof.label = drv.label;
+  Error ce = src.connect(prof, {});
+  if (!ce.ok()) {
+    out.status = 404;
+    out.content_type = "application/json";
+    out.body = nlohmann::json{{"ok", false}, {"error", ce.message}}.dump();
+    return out;
+  }
+
+  std::error_code ec;
+  fs::path raw_candidate = fs::path(drv.mount_path) / fs::path(norm.value);
+  auto lstat = fs::symlink_status(raw_candidate, ec);
+  if (ec || !fs::exists(lstat)) {
+    out.status = 404;
+    out.content_type = "application/json";
+    out.body = R"({"ok":false,"error":"file not found"})";
+    return out;
+  }
+  if (fs::is_symlink(lstat)) {
+    fs::path canon_root = fs::weakly_canonical(drv.mount_path, ec);
+    fs::path canon_target = fs::weakly_canonical(raw_candidate, ec);
+    if (ec || !is_within_root(canon_root.string(), canon_target.string())) {
+      out.status = 403;
+      out.content_type = "application/json";
+      out.body = R"({"ok":false,"error":"symlink escapes drive root"})";
+      return out;
+    }
+  }
+
+  fs::path canon_root = fs::weakly_canonical(drv.mount_path, ec);
+  if (ec) {
+    out.status = 404;
+    out.content_type = "application/json";
+    out.body = R"({"ok":false,"error":"drive root unavailable"})";
+    return out;
+  }
+  fs::path target_path = fs::weakly_canonical(raw_candidate, ec);
+  if (ec || !is_within_root(canon_root.string(), target_path.string())) {
+    out.status = 403;
+    out.content_type = "application/json";
+    out.body = R"({"ok":false,"error":"path escapes drive root"})";
+    return out;
+  }
+  if (!fs::exists(target_path, ec)) {
+    out.status = 404;
+    out.content_type = "application/json";
+    out.body = R"({"ok":false,"error":"file not found"})";
+    return out;
+  }
+  if (fs::is_directory(target_path, ec)) {
+    out.status = 400;
+    out.content_type = "application/json";
+    out.body = R"({"ok":false,"error":"cannot download a directory"})";
+    return out;
+  }
+  if (!fs::is_regular_file(target_path, ec)) {
+    out.status = 400;
+    out.content_type = "application/json";
+    out.body = R"({"ok":false,"error":"not a regular file"})";
+    return out;
+  }
+
+  std::uint64_t fsz = fs::file_size(target_path, ec);
+  if (ec) {
+    out.status = 500;
+    out.content_type = "application/json";
+    out.body = R"({"ok":false,"error":"cannot stat file"})";
+    return out;
+  }
+
+  out.status = 200;
+  out.content_type = "application/octet-stream";
+  out.filename = sanitize_download_header_name(target_path.filename().string());
+  out.disk_path = target_path.string();
+  out.file_size = fsz;
+  if (fsz <= 4ull * 1024ull * 1024ull) {
+    std::ifstream ifs(target_path, std::ios::binary);
+    if (ifs) {
+      out.body.assign((std::istreambuf_iterator<char>(ifs)),
+                      std::istreambuf_iterator<char>());
+    }
+  }
+  return out;
+}
+
+WebApiResponse WebCompanionServer::handle_upload_drive_file(const std::string& drive_id,
+                                                            const std::string& rel_dir,
+                                                            const std::string& filename,
+                                                            const std::string& data) {
+  LocalDriveInfo drv;
+  if (!find_drive_by_id(drive_id, drv)) {
+    return {404, R"({"ok":false,"error":"drive not found"})"};
+  }
+  if (drv.read_only) {
+    return {403, R"({"ok":false,"error":"drive is read-only"})"};
+  }
+  if (data.size() > kMaxWebUploadBytes) {
+    return {413, R"({"ok":false,"error":"upload exceeds 64 MB limit"})"};
+  }
+  auto norm_dir = normalize_relative_path(rel_dir);
+  if (!norm_dir.ok()) {
+    return {400, nlohmann::json{{"ok", false}, {"error", norm_dir.error.message}}.dump()};
+  }
+  auto valid_name = validate_upload_filename(filename);
+  if (!valid_name.ok()) {
+    return {400, nlohmann::json{{"ok", false}, {"error", valid_name.error.message}}.dump()};
+  }
+
+  LocalSource src(drv.mount_path, drv.label);
+  SourceProfile prof;
+  prof.kind = SourceKind::Local;
+  prof.share = drv.mount_path;
+  prof.label = drv.label;
+  Error ce = src.connect(prof, {});
+  if (!ce.ok()) {
+    return {404, nlohmann::json{{"ok", false}, {"error", ce.message}}.dump()};
+  }
+
+  std::error_code ec;
+  fs::path canon_root = fs::weakly_canonical(drv.mount_path, ec);
+  if (ec) {
+    return {500, R"({"ok":false,"error":"cannot verify drive root"})"};
+  }
+  fs::path raw_dir = norm_dir.value.empty() ? canon_root
+                                            : (canon_root / fs::path(norm_dir.value));
+  fs::path dir_path = fs::weakly_canonical(raw_dir, ec);
+  if (ec || !is_within_root(canon_root.string(), dir_path.string())) {
+    return {403, R"({"ok":false,"error":"directory escapes drive root"})"};
+  }
+  if (!fs::exists(dir_path, ec) || !fs::is_directory(dir_path, ec)) {
+    return {404, R"({"ok":false,"error":"target directory not found"})"};
+  }
+  fs::path dest_path = dir_path / fs::path(valid_name.value);
+  fs::path canon_dest = fs::weakly_canonical(dest_path, ec);
+  if (ec || !is_within_root(canon_root.string(), canon_dest.string())) {
+    return {403, R"({"ok":false,"error":"destination escapes drive root"})"};
+  }
+
+  auto existing = fs::symlink_status(dest_path, ec);
+  if (!ec && fs::exists(existing)) {
+    return {409, R"({"ok":false,"error":"file already exists"})"};
+  }
+
+#ifdef _WIN32
+  const unsigned long pid = static_cast<unsigned long>(::_getpid());
+#else
+  const unsigned long pid = static_cast<unsigned long>(::getpid());
+#endif
+  fs::path tmp_path = dir_path / (".cb_up_" + std::to_string(pid) + "_" +
+                                  std::to_string(monotonic_stamp()) + ".tmp");
+  {
+    std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
+    if (!ofs) {
+      return {500, R"({"ok":false,"error":"failed to create temp file"})"};
+    }
+    if (!data.empty()) {
+      ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
+    }
+    ofs.flush();
+    if (!ofs.good()) {
+      ofs.close();
+      fs::remove(tmp_path, ec);
+      return {500, R"({"ok":false,"error":"failed writing upload bytes"})"};
+    }
+  }
+  fs::rename(tmp_path, dest_path, ec);
+  if (ec) {
+    fs::remove(tmp_path, ec);
+    return {500, nlohmann::json{{"ok", false}, {"error", ec.message()}}.dump()};
+  }
+
+  std::string full_rel = norm_dir.value.empty()
+                             ? valid_name.value
+                             : (norm_dir.value + "/" + valid_name.value);
+  return {201, nlohmann::json{{"ok", true},
+                              {"name", valid_name.value},
+                              {"path", full_rel},
+                              {"size", data.size()}}
+                   .dump()};
+}
+
 Error WebCompanionServer::start(const std::string& bind_host, std::uint16_t port) {
 #if !CRATEBRIDGE_HAVE_HTTPLIB
   (void)bind_host;
@@ -1420,6 +2023,8 @@ Error WebCompanionServer::start(const std::string& bind_host, std::uint16_t port
   return Error::make(ErrorCode::Unsupported, "Built without cpp-httplib");
 #else
   if (running_.load()) return Error::success();
+
+  impl_->server.set_payload_max_length(kMaxWebUploadBytes + 65536ull);
 
   auto check_origin = [](const httplib::Request& req, httplib::Response& res) -> bool {
     if (is_same_origin_headers(req.get_header_value("Host"),
@@ -1557,6 +2162,78 @@ Error WebCompanionServer::start(const std::string& bind_host, std::uint16_t port
                                                                  httplib::Response& res) {
     if (!check_origin(req, res)) return;
     auto r = handle_tags_sync_peer(req.body);
+    res.status = r.status;
+    res.set_content(r.json, "application/json");
+  });
+
+  impl_->server.Get("/api/drives", [this](const httplib::Request&, httplib::Response& res) {
+    auto r = handle_list_drives();
+    res.status = r.status;
+    res.set_content(r.json, "application/json");
+  });
+
+  impl_->server.Get("/api/drives/list", [this](const httplib::Request& req,
+                                               httplib::Response& res) {
+    std::string drv = req.has_param("drive") ? req.get_param_value("drive") : std::string{};
+    std::string path = req.has_param("path") ? req.get_param_value("path") : std::string{};
+    auto r = handle_browse_drive(drv, path);
+    res.status = r.status;
+    res.set_content(r.json, "application/json");
+  });
+
+  impl_->server.Get("/api/drives/download", [this](const httplib::Request& req,
+                                                   httplib::Response& res) {
+    std::string drv = req.has_param("drive") ? req.get_param_value("drive") : std::string{};
+    std::string path = req.has_param("path") ? req.get_param_value("path") : std::string{};
+    auto r = handle_download_drive_file(drv, path);
+    res.status = r.status;
+    if (r.status != 200) {
+      res.set_content(r.body, "application/json");
+      return;
+    }
+    res.set_header("X-Content-Type-Options", "nosniff");
+    res.set_header("Content-Disposition", "attachment; filename=\"" + r.filename + "\"");
+    if (!r.disk_path.empty()) {
+      auto ifs = std::make_shared<std::ifstream>(r.disk_path, std::ios::binary);
+      if (!*ifs) {
+        res.status = 404;
+        res.set_content(R"({"ok":false,"error":"file not readable"})", "application/json");
+        return;
+      }
+      res.set_content_provider(
+          static_cast<std::size_t>(r.file_size), r.content_type,
+          [ifs](std::size_t offset, std::size_t length, httplib::DataSink& sink) {
+            std::vector<char> buf(std::min<std::size_t>(length, 65536));
+            ifs->seekg(static_cast<std::streamoff>(offset));
+            ifs->read(buf.data(), static_cast<std::streamsize>(buf.size()));
+            auto got = ifs->gcount();
+            if (got <= 0) return false;
+            sink.write(buf.data(), static_cast<std::size_t>(got));
+            return true;
+          });
+      return;
+    }
+    res.set_content(r.body, r.content_type);
+  });
+
+  impl_->server.Post("/api/drives/upload", [this, check_origin](const httplib::Request& req,
+                                                                httplib::Response& res) {
+    if (!check_origin(req, res)) return;
+    std::string drv = req.has_param("drive") ? req.get_param_value("drive") : std::string{};
+    std::string path = req.has_param("path") ? req.get_param_value("path") : std::string{};
+    std::string fname;
+    std::string payload;
+    if (req.form.has_file("file")) {
+      const auto f = req.form.get_file("file");
+      fname = f.filename;
+      payload = f.content;
+    } else {
+      fname = req.has_header("X-Filename")
+                  ? req.get_header_value("X-Filename")
+                  : (req.has_param("filename") ? req.get_param_value("filename") : std::string{});
+      payload = req.body;
+    }
+    auto r = handle_upload_drive_file(drv, path, fname, payload);
     res.status = r.status;
     res.set_content(r.json, "application/json");
   });

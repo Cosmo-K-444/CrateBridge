@@ -346,6 +346,41 @@ void draw_vector_star(lv_layer_t* layer, const lv_area_t& area,
   }
 }
 
+void draw_vector_camera(lv_layer_t* layer, const lv_area_t& area, std::uint32_t color) {
+  if (!layer) return;
+  const std::int32_t cx = (area.x1 + area.x2) / 2;
+  const std::int32_t cy = (area.y1 + area.y2) / 2;
+  lv_draw_fill_dsc_t fd;
+  lv_draw_fill_dsc_init(&fd);
+  fd.opa = LV_OPA_COVER;
+  fd.color = lv_color_hex(color);
+
+  // Camera body (24x16)
+  fd.radius = 3;
+  lv_area_t body{cx - 12, cy - 6, cx + 12, cy + 9};
+  lv_draw_fill(layer, &fd, &body);
+
+  // Top viewfinder bump (10x4)
+  fd.radius = 2;
+  lv_area_t prism{cx - 5, cy - 9, cx + 5, cy - 5};
+  lv_draw_fill(layer, &fd, &prism);
+
+  // Shutter button (4x2)
+  fd.radius = 1;
+  lv_area_t shutter{cx + 6, cy - 8, cx + 10, cy - 6};
+  lv_draw_fill(layer, &fd, &shutter);
+
+  // Lens cutout ring (dark) + inner glass dot
+  fd.radius = LV_RADIUS_CIRCLE;
+  fd.color = lv_color_hex(kColCard);
+  lv_area_t ring{cx - 5, cy - 4, cx + 5, cy + 6};
+  lv_draw_fill(layer, &fd, &ring);
+
+  fd.color = lv_color_hex(color);
+  lv_area_t glass{cx - 2, cy - 1, cx + 2, cy + 3};
+  lv_draw_fill(layer, &fd, &glass);
+}
+
 lv_obj_t* make_side_icon_btn(lv_obj_t* parent, const char* symbol, const char* text,
                              int w, int h, std::uint32_t icon_color,
                              lv_event_cb_t cb, void* user_data) {
@@ -1081,13 +1116,25 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   boot_auto_sw_ = ba_sw;
 
   lv_obj_t* shot_btn = make_btn(
-      top, "Shot", 84, 44, kColBtn,
+      top, "", 84, 44, kColBtn,
       [](lv_event_t* e) {
         auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
         if (self) self->trigger_screenshot();
       },
       this);
   lv_obj_align(shot_btn, LV_ALIGN_RIGHT_MID, -156, 0);
+  if (lv_obj_t* shot_lbl = lv_obj_get_child(shot_btn, 0)) {
+    lv_obj_set_size(shot_lbl, 28, 22);
+    lv_obj_center(shot_lbl);
+    lv_obj_add_event_cb(shot_lbl, [](lv_event_t* e) {
+      lv_obj_t* o = static_cast<lv_obj_t*>(lv_event_get_target(e));
+      lv_layer_t* layer = lv_event_get_layer(e);
+      if (!o || !layer) return;
+      lv_area_t a;
+      lv_obj_get_coords(o, &a);
+      draw_vector_camera(layer, a, kColText);
+    }, LV_EVENT_DRAW_MAIN, nullptr);
+  }
 
   lv_obj_t* exit_btn = make_btn(
       top, "Exit", 132, 44, kColDanger,
@@ -1782,43 +1829,37 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_style_pad_all(bot, 12, 0);
   lv_obj_set_scrollable(bot, false);
 
-  lv_obj_t* play_b = make_btn(bot, "Play", 96, 52, kColAccent, [](lv_event_t* e) {
+  lv_obj_t* play_b = make_btn(bot, "Play", 88, 52, kColAccent, [](lv_event_t* e) {
     static_cast<AppUi*>(lv_event_get_user_data(e))->trigger_preview_play_stop();
   }, this);
   lv_obj_align(play_b, LV_ALIGN_LEFT_MID, 0, 0);
   play_btn_label_ = lv_obj_get_child(play_b, 0);
 
-  lv_obj_t* loop_sw = lv_switch_create(bot);
-  style_switch_crimson(loop_sw);
-  lv_obj_set_size(loop_sw, 52, 28);
-  if (state_.settings.preview_loop) lv_obj_add_state(loop_sw, LV_STATE_CHECKED);
-  else lv_obj_remove_state(loop_sw, LV_STATE_CHECKED);
-  lv_obj_align(loop_sw, LV_ALIGN_LEFT_MID, 106, -6);
-  lv_obj_add_event_cb(loop_sw, [](lv_event_t* e) {
+  lv_obj_t* loop_b = make_btn(bot, state_.settings.preview_loop ? "Loop: ON" : "Loop: OFF",
+                              92, 52, kColBtn, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-    bool on = lv_obj_has_state(static_cast<lv_obj_t*>(lv_event_get_target(e)), LV_STATE_CHECKED);
+    bool on = !self->state_.settings.preview_loop;
     self->state_.settings.preview_loop = on;
     if (self->svc_.player) self->svc_.player->set_loop(on);
+    self->update_transport_labels();
     self->persist_settings();
-  }, LV_EVENT_VALUE_CHANGED, this);
-  loop_sw_ = loop_sw;
+  }, this);
+  lv_obj_set_style_pad_hor(loop_b, 6, 0);
+  lv_obj_align(loop_b, LV_ALIGN_LEFT_MID, 96, 0);
+  loop_btn_ = loop_b;
+  loop_btn_label_ = lv_obj_get_child(loop_b, 0);
 
-  lv_obj_t* loop_lbl = make_lbl(bot, "Loop", kColMuted);
-  lv_obj_set_style_text_font(loop_lbl, &lv_font_montserrat_14, 0);
-  lv_obj_set_width(loop_lbl, 64);
-  lv_obj_set_style_text_align(loop_lbl, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_align(loop_lbl, LV_ALIGN_LEFT_MID, 100, 22);
-
-  lv_obj_t* wb = make_btn(bot, "Warp: OFF", 126, 52, kColBtn, [](lv_event_t* e) {
+  lv_obj_t* wb = make_btn(bot, "Warp: OFF", 120, 52, kColBtn, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-    // Decoupled from pitch_warp_enabled: Warp toggles time-stretch + unlocks knobs; Key switch owns pitch key-match.
+    // Decoupled from pitch_warp_enabled: Warp toggles time-stretch + unlocks knobs; Key to C owns pitch key-match.
     bool next = !self->state_.settings.warp.bpm_warp_enabled;
     self->state_.settings.warp.bpm_warp_enabled = next;
     self->state_.settings.warp.engine = "signalsmith";
     self->offer_signalsmith_switch_ = false;
     self->on_live_warp_param_changed(false);
   }, this);
-  lv_obj_align(wb, LV_ALIGN_LEFT_MID, 172, 0);
+  lv_obj_set_style_pad_hor(wb, 6, 0);
+  lv_obj_align(wb, LV_ALIGN_LEFT_MID, 196, 0);
   warp_btn_ = wb;
   warp_btn_label_ = lv_obj_get_child(wb, 0);
 
@@ -1846,7 +1887,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   };
 
   lv_obj_t* bpm_arc = make_knob(
-      314, 40, 220, static_cast<int>(state_.settings.warp.target_bpm + 0.5), "BPM",
+      328, 40, 220, static_cast<int>(state_.settings.warp.target_bpm + 0.5), "BPM",
       [](lv_event_t* e) {
         auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
         auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
@@ -1867,7 +1908,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   bpm_arc_ = bpm_arc;
 
   lv_obj_t* pitch_arc = make_knob(
-      414, -12, 12, pitch_override_semitones_, "Pitch",
+      402, -12, 12, pitch_override_semitones_, "Pitch",
       [](lv_event_t* e) {
         auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
         auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
@@ -1879,7 +1920,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   pitch_arc_ = pitch_arc;
 
   lv_obj_t* vol_arc = make_knob(
-      514, 0, 100, static_cast<int>(kDefaultPreviewVolume * 100.0f), "Vol",
+      476, 0, 100, static_cast<int>(kDefaultPreviewVolume * 100.0f), "Vol",
       [](lv_event_t* e) {
         auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
         auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
@@ -1890,37 +1931,32 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
       &vol_label_);
   vol_arc_ = vol_arc;
 
-  lv_obj_t* key_sw = lv_switch_create(bot);
-  style_switch_crimson(key_sw);
-  lv_obj_set_size(key_sw, 52, 28);
-  lv_obj_align(key_sw, LV_ALIGN_LEFT_MID, 594, -6);
-  lv_obj_add_event_cb(key_sw, [](lv_event_t* e) {
+  lv_obj_t* key_b = make_btn(bot, "Key to C: OFF", 128, 52, kColBtn, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-    if (!self || self->syncing_key_sw_) return;
     if (!self->state_.settings.warp.bpm_warp_enabled) return;
-    bool on = lv_obj_has_state(static_cast<lv_obj_t*>(lv_event_get_target(e)), LV_STATE_CHECKED);
-    self->state_.settings.warp.pitch_warp_enabled = on;
+    self->state_.settings.warp.pitch_warp_enabled =
+        !self->state_.settings.warp.pitch_warp_enabled;
     self->on_live_warp_param_changed(false);
     self->persist_settings();
-  }, LV_EVENT_VALUE_CHANGED, this);
-  key_sw_ = key_sw;
+  }, this);
+  lv_obj_set_style_pad_hor(key_b, 6, 0);
+  lv_obj_align(key_b, LV_ALIGN_LEFT_MID, 548, 0);
+  key_btn_ = key_b;
+  key_btn_label_ = lv_obj_get_child(key_b, 0);
+  if (key_btn_label_) {
+    lv_obj_set_style_text_font(static_cast<lv_obj_t*>(key_btn_label_), &lv_font_montserrat_14, 0);
+  }
 
-  lv_obj_t* key_lbl = make_lbl(bot, "Key", kColMuted);
-  lv_obj_set_style_text_font(key_lbl, &lv_font_montserrat_14, 0);
-  lv_obj_set_width(key_lbl, 64);
-  lv_obj_set_style_text_align(key_lbl, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_align(key_lbl, LV_ALIGN_LEFT_MID, 588, 22);
-
-  // Fixed-geometry right-half status / copy progress / toast area (W - 720 = 560 px, zero height growth).
+  // Fixed-geometry right-half status / copy progress / toast area (x=712..1252, clear 36 px gap).
   lv_obj_t* warp_bot_lbl = make_lbl(bot, warp_indicator_.c_str(), kColWarn);
-  lv_obj_set_size(warp_bot_lbl, 548, 20);
+  lv_obj_set_size(warp_bot_lbl, 540, 20);
   lv_label_set_long_mode(warp_bot_lbl, LV_LABEL_LONG_MODE_DOTS);
   lv_obj_set_style_text_align(warp_bot_lbl, LV_TEXT_ALIGN_LEFT, 0);
   lv_obj_align(warp_bot_lbl, LV_ALIGN_RIGHT_MID, -4, -22);
   warp_label_ = warp_bot_lbl;
 
   lv_obj_t* st_lbl = make_lbl(bot, status_text_.c_str(), kColText);
-  lv_obj_set_size(st_lbl, 456, 20);
+  lv_obj_set_size(st_lbl, 448, 20);
   lv_label_set_long_mode(st_lbl, LV_LABEL_LONG_MODE_DOTS);
   lv_obj_set_style_text_font(st_lbl, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_align(st_lbl, LV_TEXT_ALIGN_LEFT, 0);
@@ -1935,7 +1971,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   copy_queue_label_ = cq_lbl;
 
   lv_obj_t* cpb = lv_bar_create(bot);
-  lv_obj_set_size(cpb, 548, 6);
+  lv_obj_set_size(cpb, 540, 6);
   lv_bar_set_range(cpb, 0, 100);
   lv_bar_set_value(cpb, 0, LV_ANIM_OFF);
   lv_obj_set_style_bg_color(cpb, lv_color_hex(kColBorder), LV_PART_MAIN);
@@ -4041,26 +4077,33 @@ void AppUi::update_transport_labels() {
   const int loop_i = state_.settings.preview_loop ? 1 : 0;
   if (loop_i != last_ui_loop_) {
     last_ui_loop_ = loop_i;
-    if (loop_sw_) {
-      lv_obj_t* sw = static_cast<lv_obj_t*>(loop_sw_);
-      if (state_.settings.preview_loop) lv_obj_add_state(sw, LV_STATE_CHECKED);
-      else lv_obj_remove_state(sw, LV_STATE_CHECKED);
+    if (loop_btn_label_) {
+      lv_label_set_text(static_cast<lv_obj_t*>(loop_btn_label_),
+                        state_.settings.preview_loop ? "Loop: ON" : "Loop: OFF");
+    }
+    if (loop_btn_) {
+      lv_obj_t* b = static_cast<lv_obj_t*>(loop_btn_);
+      const bool loop_on = state_.settings.preview_loop;
+      lv_obj_set_style_bg_color(b, lv_color_hex(loop_on ? kColAccent : kColBtn), 0);
+      lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_NONE, 0);
+      lv_obj_set_style_border_color(b, lv_color_hex(loop_on ? 0xFB486E : kColBorder), 0);
     }
   }
   const int key_state_code = (warp_on ? 2 : 0) + ((warp_on && state_.settings.warp.pitch_warp_enabled) ? 1 : 0);
   if (key_state_code != last_ui_key_warp_) {
     last_ui_key_warp_ = key_state_code;
-    if (key_sw_) {
-      lv_obj_t* sw = static_cast<lv_obj_t*>(key_sw_);
-      syncing_key_sw_ = true;
-      lv_obj_set_disabled(sw, !warp_on);
-      lv_obj_set_style_opa(sw, warp_on ? LV_OPA_COVER : LV_OPA_40, 0);
-      if (warp_on && state_.settings.warp.pitch_warp_enabled) {
-        lv_obj_add_state(sw, LV_STATE_CHECKED);
-      } else {
-        lv_obj_remove_state(sw, LV_STATE_CHECKED);
-      }
-      syncing_key_sw_ = false;
+    const bool key_on = warp_on && state_.settings.warp.pitch_warp_enabled;
+    if (key_btn_label_) {
+      lv_label_set_text(static_cast<lv_obj_t*>(key_btn_label_),
+                        key_on ? "Key to C: ON" : "Key to C: OFF");
+    }
+    if (key_btn_) {
+      lv_obj_t* b = static_cast<lv_obj_t*>(key_btn_);
+      lv_obj_set_disabled(b, !warp_on);
+      lv_obj_set_style_opa(b, warp_on ? LV_OPA_COVER : LV_OPA_40, 0);
+      lv_obj_set_style_bg_color(b, lv_color_hex(key_on ? kColAccent : kColBtn), 0);
+      lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_NONE, 0);
+      lv_obj_set_style_border_color(b, lv_color_hex(key_on ? 0xFB486E : kColBorder), 0);
     }
   }
   const bool active = preview_loading_ || playback_starting_ ||
@@ -6345,8 +6388,10 @@ void AppUi::shutdown() {
   diag_midi_label_ = nullptr;
   diag_conn_history_label_ = nullptr;
   play_btn_label_ = nullptr;
-  loop_sw_ = nullptr;
-  key_sw_ = nullptr;
+  loop_btn_ = nullptr;
+  loop_btn_label_ = nullptr;
+  key_btn_ = nullptr;
+  key_btn_label_ = nullptr;
   warp_btn_ = nullptr;
   warp_btn_label_ = nullptr;
   bpm_label_ = nullptr;

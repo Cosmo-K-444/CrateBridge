@@ -7,9 +7,11 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "core/app_state.hpp"
 #include "core/error.hpp"
+#include "local/local_source.hpp"
 #include "platform/vault.hpp"
 
 namespace cratebridge {
@@ -17,6 +19,15 @@ namespace cratebridge {
 struct WebApiResponse {
   int status = 200;
   std::string json;
+};
+
+struct WebBinaryResponse {
+  int status = 200;
+  std::string content_type = "application/octet-stream";
+  std::string filename;
+  std::string disk_path;
+  std::uint64_t file_size = 0;
+  std::string body;
 };
 
 // Callbacks executed from HTTP handler threads.
@@ -31,18 +42,20 @@ struct WebCallbacks {
 };
 
 // Lightweight local HTTP web companion page served directly from CrateBridge
-// for configuring mounts, credentials, and tags alongside the on-device LVGL UI.
+// for configuring mounts, credentials, tags, and local drive browsing alongside the UI.
 // Never leaks saved passwords or tokens in API responses or HTML.
 class WebCompanionServer {
  public:
   using PeerTagsFetcher =
       std::function<Result<std::string>(const std::string& host, std::uint16_t port)>;
+  using DrivesDiscoverer = std::function<std::vector<LocalDriveInfo>()>;
 
   WebCompanionServer(AppState& state, CredentialVault& vault);
   ~WebCompanionServer();
 
   void set_callbacks(WebCallbacks callbacks);
   void set_peer_fetcher(PeerTagsFetcher fetcher);
+  void set_drive_discoverer(DrivesDiscoverer discoverer);
 
   Error start(const std::string& bind_host, std::uint16_t port);
   void stop();
@@ -70,7 +83,7 @@ class WebCompanionServer {
   static std::string build_safe_status_json(const AppState& state,
                                             const CredentialVault& vault);
 
-  // Thread-safe JSON route handlers (also directly unit-testable without sockets).
+  // Thread-safe JSON / drive handlers (directly unit-testable without sockets).
   WebApiResponse handle_create_profile(const std::string& body);
   WebApiResponse handle_update_profile(const std::string& id, const std::string& body);
   WebApiResponse handle_delete_profile(const std::string& id);
@@ -86,14 +99,30 @@ class WebCompanionServer {
   WebApiResponse handle_tags_export();
   WebApiResponse handle_tags_import(const std::string& body);
   WebApiResponse handle_tags_sync_peer(const std::string& body);
+  WebApiResponse handle_list_drives();
+  WebApiResponse handle_browse_drive(const std::string& drive_id, const std::string& rel_path);
+  WebBinaryResponse handle_download_drive_file(const std::string& drive_id,
+                                               const std::string& rel_path);
+  WebApiResponse handle_upload_drive_file(const std::string& drive_id,
+                                          const std::string& rel_dir,
+                                          const std::string& filename,
+                                          const std::string& data);
 
  private:
+  struct DriveEntry {
+    std::string id;
+    LocalDriveInfo info;
+  };
+
   std::string copy_tags_path_locked() const;
+  std::vector<DriveEntry> current_drives() const;
+  bool find_drive_by_id(const std::string& drive_id, LocalDriveInfo& out_drive) const;
 
   AppState& state_;
   CredentialVault& vault_;
   WebCallbacks callbacks_;
   PeerTagsFetcher peer_fetcher_;
+  DrivesDiscoverer drive_discoverer_;
   mutable std::mutex state_mutex_;
   std::atomic<bool> running_{false};
   std::uint16_t port_ = 0;

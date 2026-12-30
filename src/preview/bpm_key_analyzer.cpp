@@ -70,13 +70,171 @@ bool parse_bpm_from_filename(const std::string& name, double& out_bpm) {
 }
 
 bool parse_key_from_filename(const std::string& name, std::string& out_key) {
-  static const std::regex re_key(R"([_\-\s]([A-G][#b]?m?)(?:[_\-\s.]|$))");
+  static const std::regex re_key(
+      R"((?:^|[_\-\s(\[])([A-G][#b]?(?:maj|major|min|minor|m)?|[a-g](?:[#b](?:maj|major|min|minor|m)?|maj|major|min|minor|m))(?:(?=[_\-\s.)\]])|$))");
   std::smatch m;
-  if (std::regex_search(name, m, re_key)) {
-    out_key = m[1].str();
-    return true;
+  if (!std::regex_search(name, m, re_key)) return false;
+  std::string raw = m[1].str();
+  if (raw.empty()) return false;
+  std::string norm;
+  norm.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(raw[0]))));
+  std::size_t pos = 1;
+  if (pos < raw.size() && (raw[pos] == '#' || raw[pos] == 'b')) {
+    norm.push_back(raw[pos]);
+    ++pos;
   }
-  return false;
+  std::string suf = raw.substr(pos);
+  std::transform(suf.begin(), suf.end(), suf.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (suf == "m" || suf == "min" || suf == "minor") {
+    norm.push_back('m');
+  }
+  out_key = std::move(norm);
+  return true;
+}
+
+// Lightweight harmonic chromagram key estimator for tonal audio without key tags.
+// Gates strictly on duration >= 0.35 s, tonal chroma concentration, and Krumhansl
+// template correlation so percussive/atonal one-shots remain low-confidence skipped.
+void detect_key_chroma(const StereoFloatBuffer& audio, std::string& out_key, float& out_conf) {
+  out_key.clear();
+  out_conf = 0.0f;
+  if (audio.empty() || audio.sample_rate == 0) return;
+  const double duration = static_cast<double>(audio.frames()) / static_cast<double>(audio.sample_rate);
+  if (duration < 0.35) return;
+
+  const std::size_t stride = std::max<std::size_t>(1, audio.sample_rate / 11025);
+  const double eff_sr = static_cast<double>(audio.sample_rate) / static_cast<double>(stride);
+  if (eff_sr < 4000.0) return;
+
+  const std::size_t max_in = std::min<std::size_t>(audio.frames(), audio.sample_rate * 3u);
+  std::vector<float> mono;
+  mono.reserve(max_in / stride + 1);
+  for (std::size_t i = 0; i < max_in; i += stride) {
+    mono.push_back(0.5f * (audio.left[i] + audio.right[i]));
+  }
+  if (mono.size() < 2048) return;
+
+  constexpr int kMinMidi = 36;  // C2 (~65.4 Hz)
+  constexpr int kMaxMidi = 71;  // B4 (~987.8 Hz)
+  constexpr int kNumBins = kMaxMidi - kMinMidi + 1;
+  double omega_cos[kNumBins]{};
+  double coeff[kNumBins]{};
+  for (int b = 0; b < kNumBins; ++b) {
+    const double freq = 440.0 * std::pow(2.0, (static_cast<double>(kMinMidi + b) - 69.0) / 12.0);
+    const double w = (2.0 * 3.14159265358979323846 * freq) / eff_sr;
+    omega_cos[b] = std::cos(w);
+    coeff[b] = 2.0 * omega_cos[b];
+  }
+
+  const std::size_t win = std::min<std::size_t>(4096, mono.size());
+  const std::size_t hop = win / 2;
+  std::vector<double> hann(win, 0.0);
+  for (std::size_t n = 0; n < win; ++n) {
+    hann[n] = 0.5 * (1.0 - std::cos((2.0 * 3.14159265358979323846 * static_cast<double>(n)) /
+                                    static_cast<double>(win - 1)));
+  }
+
+  double chroma[12]{};
+  double total_energy = 0.0;
+  int voiced_frames = 0;
+  for (std::size_t start = 0; start + win <= mono.size(); start += hop) {
+    double sum_sq = 0.0;
+    for (std::size_t n = 0; n < win; ++n) {
+      double s = static_cast<double>(mono[start + n]);
+      sum_sq += s * s;
+    }
+    const double rms = std::sqrt(sum_sq / static_cast<double>(win));
+    if (rms < 0.005) continue;
+    ++voiced_frames;
+
+    for (int b = 0; b < kNumBins; ++b) {
+      const double c = coeff[b];
+      double q0 = 0.0;
+      double q1 = 0.0;
+      double q2 = 0.0;
+      for (std::size_t n = 0; n < win; ++n) {
+        q0 = c * q1 - q2 + static_cast<double>(mono[start + n]) * hann[n];
+        q2 = q1;
+        q1 = q0;
+      }
+      double pwr = q1 * q1 + q2 * q2 - q1 * q2 * c;
+      if (pwr < 0.0) pwr = 0.0;
+      const double mag = std::sqrt(pwr);
+      chroma[(kMinMidi + b) % 12] += mag;
+      total_energy += mag;
+    }
+  }
+  if (voiced_frames == 0 || total_energy <= 1e-6) return;
+
+  double max_c = 0.0;
+  for (double v : chroma) {
+    if (v > max_c) max_c = v;
+  }
+  const double mean_c = total_energy / 12.0;
+  const double peak_ratio = (mean_c > 0.0) ? (max_c / mean_c) : 0.0;
+  if (peak_ratio < 1.85) return;  // Flat/noisy spectrum (atonal drum or noise).
+
+  static const double kMajProf[12] = {6.35, 2.23, 3.48, 2.33, 4.38, 4.09,
+                                      2.52, 5.19, 2.39, 3.66, 2.29, 2.88};
+  static const double kMinProf[12] = {6.33, 2.68, 3.52, 5.38, 2.60, 3.53,
+                                      2.54, 4.75, 3.98, 2.69, 3.34, 3.17};
+  static const char* const kKeyNames[12] = {
+      "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+
+  auto pearson = [&](const double prof[12], int shift) -> double {
+    double mx = 0.0;
+    double my = 0.0;
+    for (int i = 0; i < 12; ++i) {
+      mx += chroma[(i + shift) % 12];
+      my += prof[i];
+    }
+    mx /= 12.0;
+    my /= 12.0;
+    double num = 0.0;
+    double dx2 = 0.0;
+    double dy2 = 0.0;
+    for (int i = 0; i < 12; ++i) {
+      double dx = chroma[(i + shift) % 12] - mx;
+      double dy = prof[i] - my;
+      num += dx * dy;
+      dx2 += dx * dx;
+      dy2 += dy * dy;
+    }
+    double den = std::sqrt(dx2 * dy2);
+    return (den > 1e-12) ? (num / den) : 0.0;
+  };
+
+  int best_pc = 0;
+  bool best_minor = false;
+  double best_r = -1.0;
+  double second_r = -1.0;
+  for (int pc = 0; pc < 12; ++pc) {
+    double r_maj = pearson(kMajProf, pc);
+    double r_min = pearson(kMinProf, pc);
+    for (int m = 0; m < 2; ++m) {
+      double r = (m == 0) ? r_maj : r_min;
+      if (r > best_r) {
+        if ((pc != best_pc || (m == 1) != best_minor) && best_r > second_r) {
+          second_r = best_r;
+        }
+        best_r = r;
+        best_pc = pc;
+        best_minor = (m == 1);
+      } else if (pc != best_pc && r > second_r) {
+        second_r = r;
+      }
+    }
+  }
+
+  if (best_r < 0.50) return;
+  const double margin = std::max(0.0, best_r - std::max(0.0, second_r));
+  float conf = static_cast<float>(std::clamp(0.42 + 0.38 * (best_r - 0.45) + 0.35 * margin +
+                                             0.04 * (peak_ratio - 1.85),
+                                             0.0, 0.85));
+  if (conf < 0.50f) return;
+  out_key = std::string(kKeyNames[best_pc]) + (best_minor ? "m" : "");
+  out_conf = conf;
 }
 
 // Simple energy-envelope autocorrelation BPM estimator. Reports low confidence
@@ -161,7 +319,7 @@ SampleMusicalInfo BpmKeyAnalyzer::analyze(const std::string& filename,
     if (info.bpm > 0.0) info.bpm_source = ValueSource::Detection;
   }
 
-  // Key priority: Manual > Metadata > Filename.
+  // Key priority: Manual > Metadata > Filename > Audio Chroma Detection.
   if (!manual_key.empty()) {
     info.key = manual_key;
     info.key_confidence = 1.0f;
@@ -174,6 +332,9 @@ SampleMusicalInfo BpmKeyAnalyzer::analyze(const std::string& filename,
     info.key = fn_key;
     info.key_confidence = 0.75f;
     info.key_source = ValueSource::Filename;
+  } else {
+    detect_key_chroma(audio, info.key, info.key_confidence);
+    if (!info.key.empty()) info.key_source = ValueSource::Detection;
   }
 
   return info;

@@ -171,6 +171,11 @@ class AppUi {
   bool is_initialized() const { return initialized_; }
   float preview_volume() const { return preview_volume_; }
   bool grid_view_enabled() const { return grid_view_; }
+  bool loop_button_checked() const { return state_.settings.preview_loop; }
+  bool key_button_enabled() const { return state_.settings.warp.bpm_warp_enabled; }
+  bool key_button_checked() const {
+    return state_.settings.warp.bpm_warp_enabled && state_.settings.warp.pitch_warp_enabled;
+  }
   int pitch_override_semitones() const { return pitch_override_semitones_; }
   float seek_ratio() const { return seek_ratio_; }
   std::string current_source_label() const { return current_source_label_; }
@@ -323,7 +328,6 @@ class AppUi {
   bool pending_fav_autoplay_ = false;
   std::string pending_fav_dir_override_;
   bool has_pending_fav_dir_ = false;
-  bool syncing_key_sw_ = false;
   bool copy_step_folders_ = false;
   bool copy_dest_is_local_ = true;
   bool copy_dest_read_only_ = false;
@@ -532,8 +536,10 @@ class AppUi {
   void* diag_midi_label_ = nullptr;
   void* diag_conn_history_label_ = nullptr;
   void* play_btn_label_ = nullptr;
-  void* loop_sw_ = nullptr;
-  void* key_sw_ = nullptr;
+  void* loop_btn_ = nullptr;
+  void* loop_btn_label_ = nullptr;
+  void* key_btn_ = nullptr;
+  void* key_btn_label_ = nullptr;
   void* warp_btn_ = nullptr;
   void* warp_btn_label_ = nullptr;
   void* bpm_label_ = nullptr;

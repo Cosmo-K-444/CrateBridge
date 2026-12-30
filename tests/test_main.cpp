@@ -312,6 +312,93 @@ void test_warp_and_setting_sources() {
 
   // Signalsmith Stretch is the sole active Warp engine (Rubber Band R3 removed).
   CHECK(to_string(warp_engine_from_string("rubberband_r3")) == "signalsmith");
+
+  // Key detection Layer 1: embedded metadata (WAV smpl MIDI unity note + ID3v2 TKEY).
+  {
+    auto append_wav_chunk = [](std::vector<std::uint8_t>& bytes, const char id[4],
+                               const std::vector<std::uint8_t>& body) {
+      bytes.insert(bytes.end(), id, id + 4);
+      std::uint32_t sz = static_cast<std::uint32_t>(body.size());
+      bytes.push_back(static_cast<std::uint8_t>(sz & 0xFF));
+      bytes.push_back(static_cast<std::uint8_t>((sz >> 8) & 0xFF));
+      bytes.push_back(static_cast<std::uint8_t>((sz >> 16) & 0xFF));
+      bytes.push_back(static_cast<std::uint8_t>((sz >> 24) & 0xFF));
+      bytes.insert(bytes.end(), body.begin(), body.end());
+      if (body.size() & 1u) bytes.push_back(0);
+      std::uint32_t riff_sz = static_cast<std::uint32_t>(bytes.size() - 8);
+      bytes[4] = static_cast<std::uint8_t>(riff_sz & 0xFF);
+      bytes[5] = static_cast<std::uint8_t>((riff_sz >> 8) & 0xFF);
+      bytes[6] = static_cast<std::uint8_t>((riff_sz >> 16) & 0xFF);
+      bytes[7] = static_cast<std::uint8_t>((riff_sz >> 24) & 0xFF);
+    };
+
+    std::vector<std::uint8_t> smpl_wav = wav_bytes;
+    std::vector<std::uint8_t> smpl_body(36, 0);
+    smpl_body[12] = 69;  // MIDI 69 = A4
+    append_wav_chunk(smpl_wav, "smpl", smpl_body);
+    AudioMetadata smeta{};
+    CHECK(AudioDecoder::decode(smpl_wav, &smeta).ok());
+    CHECK(smeta.has_key_tag && smeta.key_tag == "A");
+
+    std::vector<std::uint8_t> id3_wav = wav_bytes;
+    // ID3v2.3 header (10) + TKEY frame (10 + 1 enc + 3 "F#m") = 24 bytes total, tag size = 14
+    std::vector<std::uint8_t> id3_body = {
+        'I', 'D', '3', 3, 0, 0, 0, 0, 0, 14,
+        'T', 'K', 'E', 'Y', 0, 0, 0, 4, 0, 0, 3, 'F', '#', 'm',
+    };
+    append_wav_chunk(id3_wav, "id3 ", id3_body);
+    AudioMetadata tmeta{};
+    CHECK(AudioDecoder::decode(id3_wav, &tmeta).ok());
+    CHECK(tmeta.has_key_tag && tmeta.key_tag == "F#m");
+    auto id3_info = BpmKeyAnalyzer::analyze("Untagged.wav", tmeta, wav.value);
+    CHECK(id3_info.key == "F#m" && id3_info.key_source == ValueSource::Metadata);
+  }
+
+  // Key detection Layer 2: filename parser (start-of-name, Amin/Cmaj, no false Amp match).
+  {
+    AudioMetadata empty_meta{};
+    CHECK(BpmKeyAnalyzer::analyze("Am_Synth_Loop.wav", empty_meta, wav.value).key == "Am");
+    CHECK(BpmKeyAnalyzer::analyze("Amin_Pad.wav", empty_meta, wav.value).key == "Am");
+    CHECK(BpmKeyAnalyzer::analyze("Synth_Cmaj_120.wav", empty_meta, wav.value).key == "C");
+    CHECK(BpmKeyAnalyzer::analyze("F#min-Bass.wav", empty_meta, wav.value).key == "F#m");
+    CHECK(BpmKeyAnalyzer::analyze("Amp_Loop.wav", empty_meta, wav.value).key.empty());
+  }
+
+  // Key detection Layer 3: chromagram fallback transposes tonal audio to C and skips noise.
+  {
+    StereoFloatBuffer e_maj;
+    e_maj.sample_rate = 44100;
+    const std::size_t n = 44100;  // 1.0 s E major triad (E4 + G#4 + B4)
+    e_maj.left.resize(n);
+    e_maj.right.resize(n);
+    for (std::size_t i = 0; i < n; ++i) {
+      double t = static_cast<double>(i) / 44100.0;
+      float s = static_cast<float>(
+          0.35 * std::sin(2.0 * 3.141592653589793 * 329.63 * t) +
+          0.25 * std::sin(2.0 * 3.141592653589793 * 415.30 * t) +
+          0.25 * std::sin(2.0 * 3.141592653589793 * 493.88 * t));
+      e_maj.left[i] = s;
+      e_maj.right[i] = s;
+    }
+    auto det = BpmKeyAnalyzer::analyze("Untagged_Synth.wav", AudioMetadata{}, e_maj);
+    CHECK(det.key == "E" && det.key_source == ValueSource::Detection && det.key_confidence >= 0.45f);
+    LiveWarpParams kp = compute_live_warp_params(det, true, true, 120.0, "C", 0.0);
+    CHECK(kp.do_pitch && std::fabs(kp.semitone_shift - (-4.0)) < 0.001);
+
+    StereoFloatBuffer noise;
+    noise.sample_rate = 44100;
+    noise.left.resize(44100);
+    noise.right.resize(44100);
+    std::uint32_t rng = 0x12345678u;
+    for (std::size_t i = 0; i < noise.left.size(); ++i) {
+      rng = rng * 1664525u + 1013904223u;
+      float v = (static_cast<float>((rng >> 16) & 0xFFFFu) / 32768.0f) - 1.0f;
+      noise.left[i] = v * 0.4f;
+      noise.right[i] = v * 0.4f;
+    }
+    auto noise_det = BpmKeyAnalyzer::analyze("Perc_Hit.wav", AudioMetadata{}, noise);
+    CHECK(noise_det.key.empty());
+  }
 #if CRATEBRIDGE_HAVE_SIGNALSMITH
   WarpRequest mp_req;
   mp_req.bpm_warp_enabled = true;
@@ -504,6 +591,13 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(ui.preview_volume() == vol_before);
     CHECK(ui.pitch_override_semitones() == pitch_before);
   }
+  state.settings.warp.bpm_warp_enabled = false;
+  CHECK(!ui.key_button_enabled() && !ui.key_button_checked());
+  state.settings.warp.bpm_warp_enabled = true;
+  state.settings.warp.pitch_warp_enabled = true;
+  ui.tick(16);
+  CHECK(ui.key_button_enabled() && ui.key_button_checked());
+  state.settings.warp.pitch_warp_enabled = false;
   state.settings.warp.bpm_warp_enabled = false;
   ui.set_qlink_overlay_visible(false);
   // Transient status auto-clears after ~3s; error persists until cleared by next success.
@@ -794,6 +888,10 @@ void test_vault_controls_ui_web_and_kit_builder() {
   CHECK(html.find("tabMounts") != std::string::npos);
   CHECK(html.find("tabTags") != std::string::npos);
   CHECK(html.find("tabSystem") != std::string::npos);
+  CHECK(html.find("tabBrowse") != std::string::npos);
+  CHECK(html.find("sidebarNav") != std::string::npos);
+  CHECK(html.find("driveNavList") != std::string::npos);
+  CHECK(html.find("data:image/png;base64,") != std::string::npos);
   CHECK(html.find("labelInput") != std::string::npos);
   CHECK(html.find("portInput") != std::string::npos);
   CHECK(html.find("connHistory") != std::string::npos);
@@ -1919,6 +2017,95 @@ void test_vault_controls_ui_web_and_kit_builder() {
       return Result<std::string>::failure(Error::make(ErrorCode::Unreachable, "timeout"));
     });
     CHECK(w_dst_srv.handle_tags_sync_peer(R"({"peer":"192.168.1.99"})").status == 502);
+
+    // Web Companion drives: list, browse, download, upload, traversal/read-only guards.
+    {
+      fs::path drv_rw = tmp / "drv_rw";
+      fs::path drv_ro = tmp / "drv_ro";
+      fs::create_directories(drv_rw / "Kicks");
+      fs::create_directories(drv_ro);
+      {
+        std::ofstream f((drv_rw / "Kicks" / "Kick01.wav").string(), std::ios::binary);
+        f << "RIFFTEST";
+      }
+      w_dst_srv.set_drive_discoverer([&]() {
+        LocalDriveInfo u;
+        u.label = "User";
+        u.mount_path = drv_rw.string();
+        u.volume_id = "user";
+        u.present = true;
+        u.read_only = false;
+        u.has_space_info = true;
+        u.free_bytes = 1024ull * 1024ull;
+        u.total_bytes = 2048ull * 1024ull;
+
+        LocalDriveInfo ro;
+        ro.label = "BackupSD";
+        ro.mount_path = drv_ro.string();
+        ro.volume_id = "backupsd";
+        ro.present = true;
+        ro.read_only = true;
+        return std::vector<LocalDriveInfo>{u, ro};
+      });
+
+      auto dlist = w_dst_srv.handle_list_drives();
+      CHECK(dlist.status == 200);
+      CHECK(dlist.json.find("\"id\":\"user\"") != std::string::npos);
+      CHECK(dlist.json.find("\"BackupSD\"") != std::string::npos);
+      CHECK(dlist.json.find(drv_rw.string()) == std::string::npos);  // Never leak raw mount path
+
+      // Find opaque BackupSD id
+      std::string ro_id;
+      {
+        auto bpos = dlist.json.find("\"BackupSD\"");
+        CHECK(bpos != std::string::npos);
+        auto ipos = dlist.json.rfind("\"id\":\"", bpos);
+        CHECK(ipos != std::string::npos);
+        auto s = ipos + 6;
+        auto e = dlist.json.find('"', s);
+        ro_id = dlist.json.substr(s, e - s);
+        CHECK(!ro_id.empty());
+      }
+
+      auto br_root = w_dst_srv.handle_browse_drive("user", "");
+      CHECK(br_root.status == 200 && br_root.json.find("\"Kicks\"") != std::string::npos);
+      auto br_sub = w_dst_srv.handle_browse_drive("user", "Kicks");
+      CHECK(br_sub.status == 200 && br_sub.json.find("\"Kick01.wav\"") != std::string::npos);
+      CHECK(w_dst_srv.handle_browse_drive("user", "../outside").status == 400);
+      CHECK(w_dst_srv.handle_browse_drive("nonexistent", "").status == 404);
+
+      auto dl_ok = w_dst_srv.handle_download_drive_file("user", "Kicks/Kick01.wav");
+      CHECK(dl_ok.status == 200 && dl_ok.body == "RIFFTEST" && dl_ok.filename == "Kick01.wav");
+      CHECK(w_dst_srv.handle_download_drive_file("user", "Kicks").status == 400);
+      CHECK(w_dst_srv.handle_download_drive_file("user", "../secret.txt").status == 400);
+      CHECK(w_dst_srv.handle_download_drive_file("missing", "a.wav").status == 404);
+      {
+        fs::path outside_secret = tmp / "outside_secret.wav";
+        {
+          std::ofstream sf(outside_secret.string(), std::ios::binary);
+          sf << "SECRET";
+        }
+        std::error_code sym_ec;
+        fs::create_symlink(outside_secret, drv_rw / "escape.wav", sym_ec);
+        if (!sym_ec) {
+          auto br_sym = w_dst_srv.handle_browse_drive("user", "");
+          CHECK(br_sym.json.find("escape.wav") == std::string::npos);
+          CHECK(w_dst_srv.handle_download_drive_file("user", "escape.wav").status == 403);
+        }
+      }
+
+      auto up_ok = w_dst_srv.handle_upload_drive_file("user", "Kicks", "Snare01.wav", "SNARE_BYTES");
+      CHECK(up_ok.status == 201);
+      CHECK(fs::exists(drv_rw / "Kicks" / "Snare01.wav"));
+      CHECK(w_dst_srv.handle_upload_drive_file("user", "Kicks", "Snare01.wav", "DUP").status == 409);
+      CHECK(w_dst_srv.handle_upload_drive_file(ro_id, "", "Test.wav", "DATA").status == 403);
+      CHECK(w_dst_srv.handle_upload_drive_file("user", "Kicks", "../evil.wav", "X").status == 400);
+      CHECK(w_dst_srv.handle_upload_drive_file("user", "Kicks", "bad/name.wav", "X").status == 400);
+      CHECK(w_dst_srv.handle_upload_drive_file("user", "Kicks", "CON.wav", "X").status == 400);
+      CHECK(w_dst_srv.handle_upload_drive_file("user", "Kicks", ".hidden", "X").status == 400);
+      CHECK(w_dst_srv.handle_upload_drive_file("user", "../esc", "ok.wav", "X").status == 400);
+      CHECK(w_dst_srv.handle_upload_drive_file("missing", "", "ok.wav", "X").status == 404);
+    }
 
     // AppUi: mount browse folder position survives switching to Tags tab and back.
     AppState nav_state;
