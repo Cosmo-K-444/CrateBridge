@@ -31,6 +31,8 @@ Error AppSettings::save_to_file(const std::string& path) const {
   j["preview_loop"] = preview_loop;
   j["preview_volume"] = std::clamp(preview_volume, 0.0f, 1.0f);
   j["stems_algorithm"] = stems_algorithm.empty() ? std::string("fast_dsp") : stems_algorithm;
+  j["stems_quality"] = (stems_quality == "hq") ? "hq" : "fast";
+  j["stems_onnx_threads"] = std::clamp(stems_onnx_threads, 1, 4);
   if (!stems_export_dir.empty()) {
     j["stems_export_dir"] = stems_export_dir;
   }
@@ -128,6 +130,8 @@ Result<AppSettings> AppSettings::load_from_file(const std::string& path) {
   s.preview_volume = std::clamp(j.value("preview_volume", 0.28f), 0.0f, 1.0f);
   s.stems_algorithm = j.value("stems_algorithm", std::string("fast_dsp"));
   if (s.stems_algorithm.empty()) s.stems_algorithm = "fast_dsp";
+  s.stems_quality = (j.value("stems_quality", std::string("fast")) == "hq") ? "hq" : "fast";
+  s.stems_onnx_threads = std::clamp(j.value("stems_onnx_threads", 2), 1, 4);
   s.stems_export_dir = j.value("stems_export_dir", std::string{});
   s.screenshot_dir = j.value("screenshot_dir", std::string{});
 

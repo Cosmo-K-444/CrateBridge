@@ -69,7 +69,8 @@ class StemPipeline {
       const std::string& model_path,
       const StemBakeSettings& bake_settings,
       const std::string& temp_root,
-      StemProgressCallback progress = nullptr);
+      StemProgressCallback progress = nullptr,
+      const OnnxStemOptions& onnx_options = {});
 
   // Re-bakes already-separated staged stems from raw disk cache on parameter changes
   // without re-running DSP/ONNX separation.

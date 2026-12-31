@@ -3224,6 +3224,33 @@ void test_vault_controls_ui_web_and_kit_builder() {
         CHECK(!AppUi::evaluate_double_tap("Drums/Kicks", dt_last, dt_ms, 1900u, 500u));
         CHECK(!AppUi::evaluate_double_tap("Drums/Snares", dt_last, dt_ms, 2000u, 500u));
 
+        // Drive hotplug signature helper detects added/removed external drives.
+        {
+          LocalDriveInfo d_user{"User", "/storage", "user", true, false, false, 0, 0, true};
+          LocalDriveInfo d_usb{"USB1", "/media/USB1", "USB1", true, false, false, 0, 0, true};
+          auto sig1 = AppUi::compute_drive_signature({d_user});
+          auto sig2 = AppUi::compute_drive_signature({d_user, d_usb});
+          CHECK(sig1.size() == 1u && sig2.size() == 2u && sig1 != sig2);
+        }
+
+        // Source <-> stem normalized playhead coordinate mapping across [S, E] trim range.
+        CHECK(std::abs(AppUi::source_ratio_to_stem_ratio(0.5f, 0.25f, 0.75f) - 0.5f) < 1e-4f);
+        CHECK(std::abs(AppUi::stem_ratio_to_source_ratio(0.5f, 0.25f, 0.75f) - 0.5f) < 1e-4f);
+        CHECK(std::abs(AppUi::stem_ratio_to_source_ratio(0.0f, 0.25f, 0.75f) - 0.25f) < 1e-4f);
+        CHECK(std::abs(AppUi::stem_ratio_to_source_ratio(1.0f, 0.25f, 0.75f) - 0.75f) < 1e-4f);
+
+        // AppSettings stems_quality & stems_onnx_threads round-trip & clamping.
+        {
+          AppSettings qset;
+          qset.stems_quality = "hq";
+          qset.stems_onnx_threads = 3;
+          auto qpath = (tmp / "stems_q_settings.json").string();
+          CHECK(qset.save_to_file(qpath).ok());
+          auto qloaded = AppSettings::load_from_file(qpath);
+          CHECK(qloaded.ok() && qloaded.value.stems_quality == "hq" &&
+                qloaded.value.stems_onnx_threads == 3);
+        }
+
         // Stem output rows compute 256 peak bins for hi-res normalized drawing.
         {
           StereoFloatBuffer sp_in;

@@ -30,4 +30,9 @@ struct StemBakeSettings {
   SampleMusicalInfo source_info{};
 };
 
+struct OnnxStemOptions {
+  std::string quality = "fast";  // "fast" | "hq"
+  int threads = 2;               // 1..4
+};
+
 }  // namespace cratebridge

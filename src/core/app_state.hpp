@@ -62,6 +62,8 @@ struct AppSettings {
   float preview_volume = 0.28f;
   std::string screenshot_dir;
   std::string stems_algorithm = "fast_dsp";
+  std::string stems_quality = "fast";  // "fast" (25% overlap) | "hq" (50% overlap, 2 shifts)
+  int stems_onnx_threads = 2;          // 1..4 ORT intra-op threads
   std::string stems_export_dir;
   WarpSettings warp;
   std::vector<SourceProfile> profiles;

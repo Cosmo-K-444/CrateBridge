@@ -144,6 +144,9 @@ class AppUi {
   static std::string format_time_ms(double sec);
   static std::string format_time_msd(double sec);
   static int hit_test_trim_marker(int tap_x, int sx, int ex, int radius = 24);
+  static std::vector<std::string> compute_drive_signature(const std::vector<LocalDriveInfo>& drives);
+  static float source_ratio_to_stem_ratio(float src_ratio, float s_ratio, float e_ratio);
+  static float stem_ratio_to_source_ratio(float stem_ratio, float s_ratio, float e_ratio);
 
   // Pure Stems Bank 2 marker / zoom math (unit-testable without LVGL).
   static void apply_stems_start_delta(float& s_ratio, float e_ratio,
@@ -289,6 +292,9 @@ class AppUi {
   void update_virtual_rows();
   void invalidate_waveform_for_node(const std::string& node_id);
   void invalidate_waveform_strip_only(const std::string& node_id);
+  void invalidate_stems_waveforms();
+  double selected_sample_duration_sec() const;
+  void apply_stem_waveform_seek(std::size_t idx, float stem_ratio);
   void select_and_autoplay_row(int idx, bool immediate_play, bool from_zero = true);
   void handle_waveform_seek_ratio(int entry_index, float ratio);
   void open_bpm_dialog();
@@ -424,9 +430,21 @@ class AppUi {
   void rebuild_stems_models_modal();
   void start_stems_model_download(const std::string& model_id);
   void cancel_stems_model_download();
+  enum class StemsPickMode {
+    RootList = 0,
+    Favorites = 1,
+    TagsFolders = 2,
+    TagSamples = 3,
+    LocalFolder = 4,
+    SmbFolder = 5,
+  };
   void show_stems_picker_modal();
   void hide_stems_picker_modal();
   void rebuild_stems_picker_contents();
+  void open_stems_picker_folder(bool is_local, const std::string& root_id,
+                                const std::string& label, const std::string& start_dir,
+                                StemsPickMode return_mode = StemsPickMode::RootList,
+                                const std::string& entry_dir = {});
   void open_stems_picker_resolved(bool is_local, const std::string& local_root,
                                   const std::string& profile_id, const std::string& label,
                                   const Node& chosen);
@@ -537,6 +555,14 @@ class AppUi {
   int wf_press_y_ = 0;
   bool wf_drag_decided_ = false;
   bool wf_is_horiz_seek_ = false;
+  int stems_row_wf_idx_ = -1;
+  int stems_row_press_x_ = 0;
+  int stems_row_press_y_ = 0;
+  bool stems_row_drag_decided_ = false;
+  bool stems_row_is_seek_ = false;
+  std::vector<std::string> last_drive_signature_;
+  std::uint32_t next_drive_poll_ms_ = 2000u;
+  bool drive_poll_inflight_ = false;
   int last_playhead_px_ = -1;
   int last_playhead_sec_ = -1;
   std::string editing_profile_id_;
@@ -691,15 +717,9 @@ class AppUi {
   bool stems_confirm_is_long_warn_ = false;
   std::function<void()> stems_pending_nav_;
 
-  enum class StemsPickMode {
-    RootList = 0,
-    Favorites = 1,
-    TagsFolders = 2,
-    TagSamples = 3,
-    LocalFolder = 4,
-    SmbFolder = 5,
-  };
   StemsPickMode stems_pick_mode_ = StemsPickMode::RootList;
+  StemsPickMode stems_pick_return_mode_ = StemsPickMode::RootList;
+  std::string stems_pick_entry_dir_;
   bool stems_pick_folders_ = false;
   bool stems_pick_is_local_ = true;
   std::string stems_pick_root_id_;
@@ -888,6 +908,8 @@ class AppUi {
   void* stems_bank_btn_label_ = nullptr;
   void* stems_algo_dd_ = nullptr;
   void* stems_models_btn_ = nullptr;
+  void* stems_quality_btn_ = nullptr;
+  void* stems_quality_btn_label_ = nullptr;
   void* stems_prog_bar_ = nullptr;
   void* stems_prog_lbl_ = nullptr;
   void* stems_cancel_btn_ = nullptr;

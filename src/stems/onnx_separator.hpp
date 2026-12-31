@@ -73,6 +73,7 @@ void apply_wiener_masks(const StftComplexGrid& mix,
 Result<SeparationOutput> separate_onnx_chunked(const StereoFloatBuffer& input,
                                                const StemModelSpec& spec,
                                                const std::string& model_path,
-                                               StemProgressCallback progress = nullptr);
+                                               StemProgressCallback progress = nullptr,
+                                               const OnnxStemOptions& options = {});
 
 }  // namespace cratebridge

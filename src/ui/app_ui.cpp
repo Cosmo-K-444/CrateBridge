@@ -2173,10 +2173,18 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     }
 
     // Playhead
-    if (self->stems_has_sample_ && self->stems_source_solo_ && self->svc_.player &&
-        self->svc_.player->metadata().duration_sec > 0.0) {
-      float pr = static_cast<float>(self->svc_.player->position_ratio());
-      if (!self->svc_.player->is_playing()) pr = self->seek_ratio_;
+    if (self->stems_has_sample_ && self->stems_source_meta_.duration_sec > 0.0) {
+      float pr = self->seek_ratio_;
+      if (self->svc_.player && self->svc_.player->is_playing()) {
+        if (self->stems_source_solo_ &&
+            self->svc_.player->loaded_node_id() == "__stems_src__") {
+          pr = static_cast<float>(self->svc_.player->position_ratio());
+        } else if (!self->stems_source_solo_ && !self->stems_playing_stem_id_.empty()) {
+          pr = AppUi::stem_ratio_to_source_ratio(
+              static_cast<float>(self->svc_.player->position_ratio()),
+              self->stems_start_ratio_, self->stems_end_ratio_);
+        }
+      }
       int px = ratio_to_x(pr);
       if (px >= x0 && px <= x1) {
         fd.color = lv_color_hex(kColText);
@@ -2275,12 +2283,19 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
           self->seek_ratio_ = std::clamp(r, self->stems_start_ratio_, self->stems_end_ratio_);
           self->last_stopped_ratio_ = static_cast<double>(self->seek_ratio_);
           self->stems_zoom_anchor_ = StemsZoomAnchor::Playhead;
-          if (self->stems_source_solo_ && self->svc_.player &&
-              self->stems_source_meta_.duration_sec > 0.0) {
-            self->svc_.player->seek(static_cast<double>(self->seek_ratio_) *
-                                    self->stems_source_meta_.duration_sec);
+          if (self->svc_.player && self->svc_.player->metadata().duration_sec > 0.0) {
+            if (self->stems_source_solo_ &&
+                self->svc_.player->loaded_node_id() == "__stems_src__") {
+              self->svc_.player->seek(static_cast<double>(self->seek_ratio_) *
+                                      self->svc_.player->metadata().duration_sec);
+            } else if (!self->stems_source_solo_ && !self->stems_playing_stem_id_.empty()) {
+              float sr = AppUi::source_ratio_to_stem_ratio(
+                  self->seek_ratio_, self->stems_start_ratio_, self->stems_end_ratio_);
+              self->svc_.player->seek(static_cast<double>(sr) *
+                                      self->svc_.player->metadata().duration_sec);
+            }
           }
-          lv_obj_invalidate(wobj);
+          self->invalidate_stems_waveforms();
         }
         self->stems_wave_drag_mode_ = 0;
         self->stems_pan_decided_ = false;
@@ -2310,13 +2325,20 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
       self->seek_ratio_ = std::clamp(r, self->stems_start_ratio_, self->stems_end_ratio_);
       self->last_stopped_ratio_ = static_cast<double>(self->seek_ratio_);
       self->stems_zoom_anchor_ = StemsZoomAnchor::Playhead;
-      if (self->stems_source_solo_ && self->svc_.player &&
-          self->stems_source_meta_.duration_sec > 0.0) {
-        self->svc_.player->seek(static_cast<double>(self->seek_ratio_) *
-                                self->stems_source_meta_.duration_sec);
+      if (self->svc_.player && self->svc_.player->metadata().duration_sec > 0.0) {
+        if (self->stems_source_solo_ &&
+            self->svc_.player->loaded_node_id() == "__stems_src__") {
+          self->svc_.player->seek(static_cast<double>(self->seek_ratio_) *
+                                  self->svc_.player->metadata().duration_sec);
+        } else if (!self->stems_source_solo_ && !self->stems_playing_stem_id_.empty()) {
+          float sr = AppUi::source_ratio_to_stem_ratio(
+              self->seek_ratio_, self->stems_start_ratio_, self->stems_end_ratio_);
+          self->svc_.player->seek(static_cast<double>(sr) *
+                                  self->svc_.player->metadata().duration_sec);
+        }
       }
     }
-    lv_obj_invalidate(wobj);
+    self->invalidate_stems_waveforms();
     if (code == LV_EVENT_RELEASED) {
       self->stems_wave_drag_mode_ = 0;
       self->stems_pan_decided_ = false;
@@ -2328,7 +2350,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   stems_wave_panel_ = swf;
 
   // Stems Controls Row
-  lv_obj_t* bk_b = make_btn(ps, "Bank 1", 92, 38, kColBtn, [](lv_event_t* e) {
+  lv_obj_t* bk_b = make_btn(ps, "Bank 1", 86, 38, kColBtn, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     self->set_qlink_bank(self->qlink_bank_ == QLinkBank::Bank1 ? QLinkBank::Bank2 : QLinkBank::Bank1);
   }, this);
@@ -2337,13 +2359,13 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   stems_bank_btn_label_ = lv_obj_get_child(bk_b, 0);
 
   lv_obj_t* algo_dd = lv_dropdown_create(ps);
-  lv_obj_set_size(algo_dd, 254, 38);
+  lv_obj_set_size(algo_dd, 230, 38);
   lv_obj_set_style_bg_color(algo_dd, lv_color_hex(kColCard), 0);
   lv_obj_set_style_text_color(algo_dd, lv_color_hex(kColText), 0);
   lv_obj_set_style_border_width(algo_dd, 1, 0);
   lv_obj_set_style_border_color(algo_dd, lv_color_hex(kColBorder), 0);
   lv_obj_set_style_radius(algo_dd, 5, 0);
-  lv_obj_align(algo_dd, LV_ALIGN_TOP_LEFT, 100, 170);
+  lv_obj_align(algo_dd, LV_ALIGN_TOP_LEFT, 94, 170);
   lv_obj_add_event_cb(algo_dd, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     auto* dd = static_cast<lv_obj_t*>(lv_event_get_target(e));
@@ -2358,14 +2380,27 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   }, LV_EVENT_VALUE_CHANGED, this);
   stems_algo_dd_ = algo_dd;
 
-  lv_obj_t* mod_b = make_btn(ps, "Models", 92, 38, kColCard, [](lv_event_t* e) {
+  lv_obj_t* mod_b = make_btn(ps, "Models", 84, 38, kColCard, [](lv_event_t* e) {
     static_cast<AppUi*>(lv_event_get_user_data(e))->show_stems_models_modal();
   }, this);
-  lv_obj_align(mod_b, LV_ALIGN_TOP_LEFT, 362, 170);
+  lv_obj_align(mod_b, LV_ALIGN_TOP_LEFT, 332, 170);
   stems_models_btn_ = mod_b;
 
+  lv_obj_t* ql_b = make_btn(ps, "Quality: Fast", 116, 38, kColBtn, [](lv_event_t* e) {
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    if (!self) return;
+    self->state_.settings.stems_quality =
+        (self->state_.settings.stems_quality == "hq") ? "fast" : "hq";
+    self->persist_settings_async();
+    if (!self->stems_outputs_.empty()) self->stems_need_reseparate_ = true;
+    self->update_stems_controls_ui();
+  }, this);
+  lv_obj_align(ql_b, LV_ALIGN_TOP_LEFT, 424, 170);
+  stems_quality_btn_ = ql_b;
+  stems_quality_btn_label_ = lv_obj_get_child(ql_b, 0);
+
   lv_obj_t* sp_bar = lv_bar_create(ps);
-  lv_obj_set_size(sp_bar, 216, 8);
+  lv_obj_set_size(sp_bar, 220, 8);
   lv_bar_set_range(sp_bar, 0, 100);
   lv_bar_set_value(sp_bar, 0, LV_ANIM_OFF);
   lv_obj_set_style_bg_color(sp_bar, lv_color_hex(kColBorder), LV_PART_MAIN);
@@ -2374,15 +2409,15 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_style_bg_color(sp_bar, lv_color_hex(kColAccent), LV_PART_INDICATOR);
   lv_obj_set_style_bg_opa(sp_bar, LV_OPA_COVER, LV_PART_INDICATOR);
   lv_obj_set_style_radius(sp_bar, 4, LV_PART_INDICATOR);
-  lv_obj_align(sp_bar, LV_ALIGN_TOP_LEFT, 464, 176);
+  lv_obj_align(sp_bar, LV_ALIGN_TOP_LEFT, 548, 176);
   lv_obj_set_hidden(sp_bar, true);
   stems_prog_bar_ = sp_bar;
 
   lv_obj_t* sp_lbl = make_lbl(ps, "", kColMuted);
-  lv_obj_set_size(sp_lbl, 216, 20);
+  lv_obj_set_size(sp_lbl, 220, 20);
   lv_label_set_long_mode(sp_lbl, LV_LABEL_LONG_MODE_DOTS);
   lv_obj_set_style_text_font(sp_lbl, &lv_font_montserrat_14, 0);
-  lv_obj_align(sp_lbl, LV_ALIGN_TOP_LEFT, 464, 188);
+  lv_obj_align(sp_lbl, LV_ALIGN_TOP_LEFT, 548, 188);
   stems_prog_lbl_ = sp_lbl;
 
   lv_obj_t* can_b = make_btn(ps, "Cancel", 84, 38, kColDanger, [](lv_event_t* e) {
@@ -3049,25 +3084,44 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     if (self->stems_pick_mode_ == StemsPickMode::Favorites ||
         self->stems_pick_mode_ == StemsPickMode::TagsFolders) {
       self->stems_pick_mode_ = StemsPickMode::RootList;
+      self->stems_pick_return_mode_ = StemsPickMode::RootList;
+      self->stems_pick_entry_dir_.clear();
       self->stems_pick_folders_ = false;
       self->stems_pick_gen_++;
       self->rebuild_stems_picker_contents();
     } else if (self->stems_pick_mode_ == StemsPickMode::TagSamples) {
       self->stems_pick_mode_ = StemsPickMode::TagsFolders;
+      self->stems_pick_return_mode_ = StemsPickMode::RootList;
+      self->stems_pick_entry_dir_.clear();
       self->stems_pick_tag_key_.clear();
       self->stems_pick_tag_name_.clear();
       self->stems_pick_gen_++;
       self->rebuild_stems_picker_contents();
+    } else if (self->stems_pick_return_mode_ != StemsPickMode::RootList &&
+               self->stems_pick_cur_dir_ == self->stems_pick_entry_dir_) {
+      self->stems_pick_mode_ = self->stems_pick_return_mode_;
+      self->stems_pick_return_mode_ = StemsPickMode::RootList;
+      self->stems_pick_entry_dir_.clear();
+      self->stems_pick_cur_dir_.clear();
+      self->stems_pick_entries_.clear();
+      self->stems_pick_gen_++;
+      self->rebuild_stems_picker_contents();
     } else if (self->stems_pick_cur_dir_.empty()) {
-      self->stems_pick_mode_ = StemsPickMode::RootList;
-      self->stems_pick_folders_ = false;
+      self->stems_pick_mode_ = (self->stems_pick_return_mode_ != StemsPickMode::RootList)
+                                   ? self->stems_pick_return_mode_
+                                   : StemsPickMode::RootList;
+      self->stems_pick_return_mode_ = StemsPickMode::RootList;
+      self->stems_pick_entry_dir_.clear();
+      self->stems_pick_folders_ = (self->stems_pick_mode_ != StemsPickMode::RootList);
       self->stems_pick_gen_++;
       self->rebuild_stems_picker_contents();
     } else {
       auto slash = self->stems_pick_cur_dir_.find_last_of('/');
-      self->stems_pick_cur_dir_ =
+      std::string parent =
           (slash == std::string::npos) ? std::string{} : self->stems_pick_cur_dir_.substr(0, slash);
-      self->rebuild_stems_picker_contents();
+      self->open_stems_picker_folder(self->stems_pick_is_local_, self->stems_pick_root_id_,
+                                     self->stems_pick_label_, parent,
+                                     self->stems_pick_return_mode_, self->stems_pick_entry_dir_);
     }
   }, this);
   lv_obj_align(pk_back, LV_ALIGN_TOP_RIGHT, -112, 0);
@@ -5058,6 +5112,7 @@ void AppUi::rebuild_sidebar_drives() {
 
   using DriveBtnPair = std::pair<std::string, std::string>;
   auto drives = LocalSource::discover_drives();
+  last_drive_signature_ = compute_drive_signature(drives);
   for (const auto& d : drives) {
     if (!d.present) continue;
     const bool active = (active_screen_ == UiScreen::Browse && !viewing_favorites_ &&
@@ -5423,7 +5478,7 @@ void AppUi::update_qlink_overlay() {
           ? stems_source_meta_.duration_sec
           : ((svc_.player && svc_.player->metadata().duration_sec > 0.0)
                  ? svc_.player->metadata().duration_sec
-                 : 0.0);
+                 : selected_sample_duration_sec());
   float live_seek = seek_ratio_;
   if (!pending_seek_apply_ && ui_clock_ms_ >= last_seek_settle_until_ms_ &&
       svc_.player && svc_.player->is_playing() && dur_sec > 0.0 &&
@@ -5961,9 +6016,12 @@ void AppUi::init_virtual_row_pool() {
         }
       }
 
-      // Live playhead on loaded/playing row.
-      if (is_loaded && self->svc_.player && self->svc_.player->metadata().duration_sec > 0.0) {
-        double ratio = self->svc_.player->is_playing()
+      // Playhead on loaded/playing row OR stopped selected waveform.
+      const bool show_playhead =
+          (is_loaded && self->svc_.player && self->svc_.player->metadata().duration_sec > 0.0) ||
+          (is_sel && peaks_ptr && !peaks_ptr->empty());
+      if (show_playhead) {
+        double ratio = (is_loaded && self->svc_.player && self->svc_.player->is_playing())
                            ? self->svc_.player->position_ratio()
                            : static_cast<double>(self->seek_ratio_);
         int px = ratio_to_x(static_cast<float>(ratio));
@@ -6323,7 +6381,9 @@ void AppUi::invalidate_waveform_for_node(const std::string& node_id) {
           pos_sec = std::clamp(pos_sec, 0.0, dur_sec);
           meta = format_time_ms(pos_sec) + " / " + format_time_ms(dur_sec) + " | " + meta;
         } else if (slot.bound_index == selected_index_ && cached_dur_sec > 0.0) {
-          meta = "0:00 / " + format_time_ms(cached_dur_sec) + " | " + meta;
+          double pos_sec = std::clamp(static_cast<double>(seek_ratio_) * cached_dur_sec,
+                                      0.0, cached_dur_sec);
+          meta = format_time_ms(pos_sec) + " / " + format_time_ms(cached_dur_sec) + " | " + meta;
         }
         lv_label_set_text(static_cast<lv_obj_t*>(slot.meta), meta.c_str());
       }
@@ -6476,8 +6536,55 @@ void AppUi::handle_waveform_seek_ratio(int entry_index, float ratio) {
   if (svc_.player && svc_.player->loaded_node_id() == n.id &&
       svc_.player->metadata().duration_sec > 0.0) {
     svc_.player->seek(static_cast<double>(seek_ratio_) * svc_.player->metadata().duration_sec);
-    invalidate_waveform_for_node(n.id);
   }
+  invalidate_waveform_for_node(n.id);
+}
+
+void AppUi::invalidate_stems_waveforms() {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (stems_wave_panel_) lv_obj_invalidate(static_cast<lv_obj_t*>(stems_wave_panel_));
+  for (void* p : stems_wf_widgets_) {
+    if (p) lv_obj_invalidate(static_cast<lv_obj_t*>(p));
+  }
+#endif
+}
+
+double AppUi::selected_sample_duration_sec() const {
+  if (active_screen_ != UiScreen::Browse ||
+      selected_index_ < 0 || static_cast<std::size_t>(selected_index_) >= entries_.size()) {
+    return 0.0;
+  }
+  const Node& n = entries_[static_cast<std::size_t>(selected_index_)];
+  if (svc_.player && svc_.player->loaded_node_id() == n.id &&
+      svc_.player->metadata().duration_sec > 0.0) {
+    return svc_.player->metadata().duration_sec;
+  }
+  const std::string ck = make_peak_cache_key(current_source_cache_key(), n);
+  std::lock_guard<std::mutex> lock(peak_mutex_);
+  auto it = peak_cache_.find(ck);
+  if (it != peak_cache_.end() && it->second.loaded && it->second.meta.duration_sec > 0.0) {
+    return it->second.meta.duration_sec;
+  }
+  return 0.0;
+}
+
+void AppUi::apply_stem_waveform_seek(std::size_t idx, float stem_ratio) {
+  const float sr = std::clamp(stem_ratio, 0.0f, 1.0f);
+  seek_ratio_ = stem_ratio_to_source_ratio(sr, stems_start_ratio_, stems_end_ratio_);
+  last_stopped_ratio_ = static_cast<double>(seek_ratio_);
+  stems_zoom_anchor_ = StemsZoomAnchor::Playhead;
+  ensure_ratio_visible_in_view(stems_view_start_, stems_view_end_, seek_ratio_, true);
+  if (svc_.player && svc_.player->metadata().duration_sec > 0.0) {
+    if (!stems_source_solo_ && idx < stems_outputs_.size() &&
+        stems_playing_stem_id_ == stems_outputs_[idx].id) {
+      svc_.player->seek(static_cast<double>(sr) * svc_.player->metadata().duration_sec);
+    } else if (stems_source_solo_ && svc_.player->loaded_node_id() == "__stems_src__" &&
+               svc_.player->is_playing()) {
+      svc_.player->seek(static_cast<double>(seek_ratio_) * svc_.player->metadata().duration_sec);
+    }
+  }
+  invalidate_stems_waveforms();
+  if (qlink_overlay_visible_) qlink_overlay_dirty_ = true;
 }
 
 void AppUi::rebuild_breadcrumb_bar() {
@@ -8485,9 +8592,7 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
     }
     if (stems_wave_dirty_) {
       stems_wave_dirty_ = false;
-#if CRATEBRIDGE_HAVE_LVGL
-      if (stems_wave_panel_) lv_obj_invalidate(static_cast<lv_obj_t*>(stems_wave_panel_));
-#endif
+      invalidate_stems_waveforms();
     }
     if (waveform_seek_dirty_) {
       waveform_seek_dirty_ = false;
@@ -8496,9 +8601,7 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
           selected_index_ >= 0 && static_cast<std::size_t>(selected_index_) < entries_.size()) {
         target_nid = entries_[static_cast<std::size_t>(selected_index_)].id;
       }
-      const double dur = (svc_.player && svc_.player->loaded_node_id() == target_nid)
-                             ? svc_.player->metadata().duration_sec
-                             : 0.0;
+      const double dur = selected_sample_duration_sec();
       const int psec = (dur > 0.0)
                            ? static_cast<int>(std::max(0.0, static_cast<double>(seek_ratio_) * dur) + 1e-6)
                            : -1;
@@ -8597,20 +8700,22 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
   if (active_screen_ == UiScreen::Stems && svc_.player && svc_.player->is_playing() &&
       (ui_clock_ms_ - last_stems_playhead_ms_) >= 33u) {
     last_stems_playhead_ms_ = ui_clock_ms_;
-    if (stems_source_solo_ && stems_wave_panel_) {
+    if (stems_source_solo_) {
       if ((stems_view_end_ - stems_view_start_) < 0.999f) {
         ensure_ratio_visible_in_view(stems_view_start_, stems_view_end_,
                                      static_cast<float>(svc_.player->position_ratio()));
       }
-      lv_obj_invalidate(static_cast<lv_obj_t*>(stems_wave_panel_));
+      invalidate_stems_waveforms();
     } else if (!stems_playing_stem_id_.empty()) {
-      for (std::size_t idx = 0;
-           idx < stems_outputs_.size() && idx < stems_wf_widgets_.size(); ++idx) {
-        if (stems_outputs_[idx].id == stems_playing_stem_id_ && stems_wf_widgets_[idx]) {
-          lv_obj_invalidate(static_cast<lv_obj_t*>(stems_wf_widgets_[idx]));
-          break;
-        }
+      if (!pending_seek_apply_ && ui_clock_ms_ >= last_seek_settle_until_ms_) {
+        seek_ratio_ = stem_ratio_to_source_ratio(
+            static_cast<float>(svc_.player->position_ratio()),
+            stems_start_ratio_, stems_end_ratio_);
       }
+      if ((stems_view_end_ - stems_view_start_) < 0.999f) {
+        ensure_ratio_visible_in_view(stems_view_start_, stems_view_end_, seek_ratio_);
+      }
+      invalidate_stems_waveforms();
     }
   }
   if (!updated_qlink_this_tick && !transport_ui_dirty_ && !qlink_overlay_dirty_ &&
@@ -8620,6 +8725,49 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
     has_flushed_qlink_ui_ = true;
     last_qlink_ui_flush_ms_ = ui_clock_ms_;
     update_qlink_overlay();
+  }
+
+  // Poll dynamic local drives (~2 s) off-thread to detect USB/SD hotplug cleanly.
+  if (!drive_poll_inflight_ && ui_clock_ms_ >= next_drive_poll_ms_) {
+    next_drive_poll_ms_ = ui_clock_ms_ + 2000u;
+    drive_poll_inflight_ = true;
+    enqueue_worker_task([this]() {
+      auto drives = LocalSource::discover_drives();
+      auto sig = AppUi::compute_drive_signature(drives);
+      post_ui_update([this, drives = std::move(drives), sig = std::move(sig)]() {
+        drive_poll_inflight_ = false;
+        if (sig != last_drive_signature_) {
+          last_drive_signature_ = sig;
+          rebuild_sidebar_drives();
+#if CRATEBRIDGE_HAVE_LVGL
+          if (modal_copy_dest_ &&
+              !lv_obj_is_hidden(static_cast<lv_obj_t*>(modal_copy_dest_)) &&
+              !copy_step_folders_) {
+            rebuild_copy_dest_modal_contents();
+          }
+          if (modal_stems_picker_ &&
+              !lv_obj_is_hidden(static_cast<lv_obj_t*>(modal_stems_picker_)) &&
+              stems_pick_mode_ == StemsPickMode::RootList) {
+            rebuild_stems_picker_contents();
+          }
+#endif
+          if (active_screen_ == UiScreen::Browse && !viewing_favorites_ && !viewing_tags_ &&
+              active_kind_ == SourceKind::Local && !local_root_path_.empty()) {
+            bool still_present = false;
+            for (const auto& d : drives) {
+              if (d.present && d.mount_path == local_root_path_) {
+                still_present = true;
+                break;
+              }
+            }
+            if (!still_present) {
+              open_local_drive("/storage", "Local: User");
+              show_transient_status("Drive removed, switched to User", 3000u);
+            }
+          }
+        }
+      });
+    });
   }
 
   if (active_screen_ == UiScreen::Diagnostics &&
@@ -8772,6 +8920,8 @@ void AppUi::shutdown() {
   stems_bank_btn_label_ = nullptr;
   stems_algo_dd_ = nullptr;
   stems_models_btn_ = nullptr;
+  stems_quality_btn_ = nullptr;
+  stems_quality_btn_label_ = nullptr;
   stems_prog_bar_ = nullptr;
   stems_prog_lbl_ = nullptr;
   stems_cancel_btn_ = nullptr;
@@ -8914,6 +9064,27 @@ bool AppUi::evaluate_double_tap(const std::string& item_id,
   last_id = item_id;
   last_ms = now_ms;
   return false;
+}
+
+std::vector<std::string> AppUi::compute_drive_signature(const std::vector<LocalDriveInfo>& drives) {
+  std::vector<std::string> sig;
+  for (const auto& d : drives) {
+    if (!d.present) continue;
+    sig.push_back(d.mount_path + "|" + d.label + "|" + (d.read_only ? "1" : "0"));
+  }
+  std::sort(sig.begin(), sig.end());
+  return sig;
+}
+
+float AppUi::source_ratio_to_stem_ratio(float src_ratio, float s_ratio, float e_ratio) {
+  const float span = std::max(1e-5f, e_ratio - s_ratio);
+  return std::clamp((src_ratio - s_ratio) / span, 0.0f, 1.0f);
+}
+
+float AppUi::stem_ratio_to_source_ratio(float stem_ratio, float s_ratio, float e_ratio) {
+  const float sr = std::clamp(stem_ratio, 0.0f, 1.0f);
+  const float span = std::max(0.0f, e_ratio - s_ratio);
+  return std::clamp(s_ratio + sr * span, s_ratio, e_ratio);
 }
 
 void AppUi::apply_qlink_pitch_delta(int& accum, int& pitch_semi, int delta) {
@@ -9375,6 +9546,17 @@ void AppUi::update_stems_controls_ui() {
       lv_label_set_text(static_cast<lv_obj_t*>(stems_bank_btn_label_), b2 ? "Bank 2" : "Bank 1");
     }
   }
+  if (stems_quality_btn_) {
+    const bool hq = (state_.settings.stems_quality == "hq");
+    lv_obj_t* qb = static_cast<lv_obj_t*>(stems_quality_btn_);
+    lv_obj_set_style_bg_color(qb, lv_color_hex(hq ? kColAccent : kColBtn), 0);
+    lv_obj_set_style_bg_grad_dir(qb, LV_GRAD_DIR_NONE, 0);
+    lv_obj_set_style_border_color(qb, lv_color_hex(hq ? 0xFB486E : kColBorder), 0);
+    if (stems_quality_btn_label_) {
+      lv_label_set_text(static_cast<lv_obj_t*>(stems_quality_btn_label_),
+                        hq ? "Quality: HQ" : "Quality: Fast");
+    }
+  }
   if (stems_prog_bar_) {
     const bool busy = stems_decoding_ || stems_separating_ || stems_baking_;
     lv_obj_set_hidden(static_cast<lv_obj_t*>(stems_prog_bar_), !busy);
@@ -9527,11 +9709,14 @@ void AppUi::start_stems_separation(bool bypass_long_guard) {
   bake_cfg.warp = state_.settings.warp;
   bake_cfg.manual_pitch_semitones = static_cast<double>(pitch_override_semitones_);
   bake_cfg.source_info = stems_source_info_;
+  OnnxStemOptions onnx_opts;
+  onnx_opts.quality = (state_.settings.stems_quality == "hq") ? "hq" : "fast";
+  onnx_opts.threads = std::clamp(state_.settings.stems_onnx_threads, 1, 4);
   std::string tmp_root = StemPipeline::choose_temp_root();
   std::string expected_node_id = stems_node_.id;
 
   stem_worker_thread_ = std::thread([this, src_copy = std::move(src_copy), s_r, e_r,
-                                     spec_copy, mpath_copy, bake_cfg, tmp_root,
+                                     spec_copy, mpath_copy, bake_cfg, onnx_opts, tmp_root,
                                      expected_node_id]() {
     auto last_prog_push = std::chrono::steady_clock::now();
     auto prog_cb = [&](float p, const std::string& stg) -> bool {
@@ -9550,7 +9735,7 @@ void AppUi::start_stems_separation(bool bypass_long_guard) {
     };
 
     auto res = StemPipeline::run_separation(src_copy, s_r, e_r, spec_copy, mpath_copy,
-                                            bake_cfg, tmp_root, prog_cb);
+                                            bake_cfg, tmp_root, prog_cb, onnx_opts);
     post_ui_update([this, expected_node_id, res = std::move(res)]() mutable {
       stems_separating_ = false;
       if (stems_node_.id != expected_node_id) {
@@ -9676,6 +9861,8 @@ void AppUi::rebuild_stems_output_list() {
     lv_obj_set_style_radius(wf, 3, 0);
     lv_obj_set_style_pad_all(wf, 0, 0);
     lv_obj_set_scrollable(wf, false);
+    lv_obj_set_gesture_bubble(wf, true);
+    lv_obj_set_scroll_chain_ver(wf, true);
     lv_obj_set_user_data(wf, reinterpret_cast<void*>(static_cast<std::uintptr_t>(i)));
     lv_obj_add_event_cb(wf, [](lv_event_t* e) {
       auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
@@ -9697,14 +9884,91 @@ void AppUi::rebuild_stems_output_list() {
       lv_draw_fill_dsc_init(&fd);
       draw_waveform_bars(layer, item.peaks, area.x1 + 2, area.x2 - 2, mid_y, h / 2,
                          0.0f, 1.0f, kColAccent, LV_OPA_COVER, 260, false);
-      if (!self->stems_source_solo_ && self->stems_playing_stem_id_ == item.id &&
-          self->svc_.player && self->svc_.player->is_playing()) {
-        int px = area.x1 + 2 + static_cast<int>(self->svc_.player->position_ratio() * static_cast<double>(w));
+      if (self->stems_has_sample_) {
+        float sr = AppUi::source_ratio_to_stem_ratio(
+            self->seek_ratio_, self->stems_start_ratio_, self->stems_end_ratio_);
+        if (!self->stems_source_solo_ && self->stems_playing_stem_id_ == item.id &&
+            self->svc_.player && self->svc_.player->is_playing()) {
+          sr = static_cast<float>(std::clamp(self->svc_.player->position_ratio(), 0.0, 1.0));
+        } else if (self->stems_source_solo_ && self->svc_.player && self->svc_.player->is_playing() &&
+                   self->svc_.player->loaded_node_id() == "__stems_src__") {
+          sr = AppUi::source_ratio_to_stem_ratio(
+              static_cast<float>(self->svc_.player->position_ratio()),
+              self->stems_start_ratio_, self->stems_end_ratio_);
+        }
+        int px = area.x1 + 2 + static_cast<int>(sr * static_cast<float>(w));
         fd.color = lv_color_hex(kColText);
+        fd.opa = LV_OPA_COVER;
         lv_area_t ph{px, area.y1 + 2, std::min(area.x2 - 2, px + 2), area.y2 - 2};
         lv_draw_fill(layer, &fd, &ph);
       }
     }, LV_EVENT_DRAW_MAIN, this);
+
+    auto stem_wf_touch_cb = [](lv_event_t* e) {
+      auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+      auto* wobj = static_cast<lv_obj_t*>(lv_event_get_target(e));
+      if (!self || !wobj) return;
+      std::size_t idx = static_cast<std::size_t>(
+          reinterpret_cast<std::uintptr_t>(lv_obj_get_user_data(wobj)));
+      if (idx >= self->stems_outputs_.size()) return;
+      lv_indev_t* indev = lv_indev_active();
+      if (!indev) return;
+      lv_point_t pt{};
+      lv_indev_get_point(indev, &pt);
+      lv_area_t area;
+      lv_obj_get_coords(wobj, &area);
+      const int x0 = area.x1 + 2;
+      const int w = area.x2 - area.x1 - 4;
+      if (w <= 4) return;
+      auto x_to_stem_ratio = [&](int x) -> float {
+        return std::clamp(static_cast<float>(x - x0) / static_cast<float>(w), 0.0f, 1.0f);
+      };
+      const lv_event_code_t code = lv_event_get_code(e);
+      if (code == LV_EVENT_PRESSED) {
+        self->stems_row_wf_idx_ = static_cast<int>(idx);
+        self->stems_row_press_x_ = pt.x;
+        self->stems_row_press_y_ = pt.y;
+        self->stems_row_drag_decided_ = false;
+        self->stems_row_is_seek_ = false;
+        lv_obj_set_scroll_chain_ver(wobj, true);
+        return;
+      }
+      if (self->stems_row_wf_idx_ != static_cast<int>(idx)) return;
+      const int dx = pt.x - self->stems_row_press_x_;
+      const int dy = pt.y - self->stems_row_press_y_;
+      if (code == LV_EVENT_PRESSING) {
+        if (!self->stems_row_drag_decided_) {
+          if (std::abs(dy) > 10 && std::abs(dy) > std::abs(dx)) {
+            self->stems_row_drag_decided_ = true;
+            self->stems_row_is_seek_ = false;
+            lv_obj_set_scroll_chain_ver(wobj, true);
+            return;
+          }
+          if (std::abs(dx) > 10 && std::abs(dx) > std::abs(dy)) {
+            self->stems_row_drag_decided_ = true;
+            self->stems_row_is_seek_ = true;
+            lv_obj_set_scroll_chain_ver(wobj, false);
+          }
+        }
+        if (self->stems_row_is_seek_) {
+          self->apply_stem_waveform_seek(idx, x_to_stem_ratio(pt.x));
+        }
+        return;
+      }
+      if (code == LV_EVENT_RELEASED) {
+        lv_obj_set_scroll_chain_ver(wobj, true);
+        if ((!self->stems_row_drag_decided_ && std::abs(dx) <= 10 && std::abs(dy) <= 10) ||
+            self->stems_row_is_seek_) {
+          self->apply_stem_waveform_seek(idx, x_to_stem_ratio(pt.x));
+        }
+        self->stems_row_wf_idx_ = -1;
+        self->stems_row_drag_decided_ = false;
+        self->stems_row_is_seek_ = false;
+      }
+    };
+    lv_obj_add_event_cb(wf, stem_wf_touch_cb, LV_EVENT_PRESSED, this);
+    lv_obj_add_event_cb(wf, stem_wf_touch_cb, LV_EVENT_PRESSING, this);
+    lv_obj_add_event_cb(wf, stem_wf_touch_cb, LV_EVENT_RELEASED, this);
 
     stems_wf_widgets_.push_back(wf);
 
@@ -9767,9 +10031,13 @@ void AppUi::play_stop_stem_solo(std::size_t idx) {
   (void)svc_.player->load_memory_buffer(loaded_waveform_node_id_,
                                         stems_outputs_[idx].baked,
                                         stems_source_info_, WarpSettings{}, 0.0);
+  svc_.player->set_playback_region_ratios(0.0f, 1.0f);
   svc_.player->set_loop(state_.settings.preview_loop);
   svc_.player->set_volume(preview_volume_);
-  start_audio_playback(0.0);
+  double start_r = static_cast<double>(
+      source_ratio_to_stem_ratio(seek_ratio_, stems_start_ratio_, stems_end_ratio_));
+  if (start_r >= 0.999) start_r = 0.0;
+  start_audio_playback(start_r);
   update_transport_labels();
   rebuild_stems_output_list();
 }
@@ -10171,6 +10439,8 @@ void AppUi::show_stems_picker_modal() {
   stems_pick_tag_key_.clear();
   stems_pick_tag_name_.clear();
   stems_pick_entries_.clear();
+  stems_pick_return_mode_ = StemsPickMode::RootList;
+  stems_pick_entry_dir_.clear();
   stems_pick_selected_id_.clear();
   stems_pick_last_tap_id_.clear();
   stems_pick_last_tap_ms_ = 0;
@@ -10268,6 +10538,116 @@ void AppUi::open_stems_picker_resolved(bool is_loc,
   });
 }
 
+void AppUi::open_stems_picker_folder(bool is_local, const std::string& root_id,
+                                     const std::string& label, const std::string& start_dir,
+                                     StemsPickMode return_mode, const std::string& entry_dir) {
+  stems_pick_mode_ = is_local ? StemsPickMode::LocalFolder : StemsPickMode::SmbFolder;
+  stems_pick_folders_ = true;
+  stems_pick_is_local_ = is_local;
+  stems_pick_root_id_ = root_id;
+  stems_pick_label_ = label;
+  stems_pick_cur_dir_ = clean_subpath(start_dir);
+  stems_pick_return_mode_ = return_mode;
+  stems_pick_entry_dir_ = clean_subpath(entry_dir);
+  stems_pick_selected_id_.clear();
+  stems_pick_last_tap_id_.clear();
+  stems_pick_last_tap_ms_ = 0;
+  stems_pick_entries_.clear();
+  const std::uint64_t g = ++stems_pick_gen_;
+  const std::string cur = stems_pick_cur_dir_;
+  const NodeKind lk = cur.empty() ? NodeKind::Root : NodeKind::Directory;
+
+  if (is_local) {
+    LocalSource ls(root_id, label);
+    SourceProfile pr;
+    pr.kind = SourceKind::Local;
+    pr.share = root_id;
+    if (ls.connect(pr, {}).ok()) {
+      auto lr = ls.list(Node{cur, cur, "", lk}, ListOptions{false, 0, 500});
+      if (lr.ok()) {
+        stems_pick_entries_ = std::move(lr.value.entries);
+        sort_browser_entries(stems_pick_entries_);
+      }
+    }
+    rebuild_stems_picker_contents();
+    return;
+  }
+
+  auto it = mounted_sources_.find(root_id);
+  if (it != mounted_sources_.end() && it->second &&
+      it->second->auth_state() == AuthState::Ready) {
+    RemoteSource* rs = it->second.get();
+    enqueue_worker_task([this, rs, cur, lk, g]() {
+      auto lr = rs->list(Node{cur, cur, "", lk}, ListOptions{false, 0, 500});
+      std::vector<Node> out;
+      if (lr.ok()) {
+        out = std::move(lr.value.entries);
+        sort_browser_entries(out);
+      }
+      post_ui_update([this, g, out = std::move(out)]() mutable {
+        if (g != stems_pick_gen_ || stems_pick_mode_ != StemsPickMode::SmbFolder) return;
+        stems_pick_entries_ = std::move(out);
+        rebuild_stems_picker_contents();
+      });
+    });
+    return;
+  }
+
+  auto pit = std::find_if(state_.settings.profiles.begin(), state_.settings.profiles.end(),
+                          [&](const SourceProfile& sp) { return sp.id == root_id; });
+  if (pit == state_.settings.profiles.end() || !svc_.registry) {
+    rebuild_stems_picker_contents();
+    return;
+  }
+  SourceProfile sp = *pit;
+  std::string pass = resolve_profile_password(sp, "");
+  ConnectionCredentials creds{sp.username, pass, sp.guest};
+  auto src_ptr = svc_.registry->create(sp.kind);
+  if (!src_ptr) {
+    rebuild_stems_picker_contents();
+    return;
+  }
+  auto* raw_src = src_ptr.release();
+#if CRATEBRIDGE_HAVE_LVGL
+  if (modal_stems_picker_list_) {
+    lv_obj_clean(static_cast<lv_obj_t*>(modal_stems_picker_list_));
+    make_lbl(static_cast<lv_obj_t*>(modal_stems_picker_list_),
+             ("Connecting " + label + "...").c_str(), kColMuted);
+  }
+#endif
+  enqueue_worker_task([this, raw_src, sp, creds, cur, lk, g]() {
+    Error cerr = raw_src->connect(sp, creds);
+    if (!cerr.ok()) {
+      delete raw_src;
+      post_ui_update([this, g, msg = cerr.message]() {
+        if (g != stems_pick_gen_ || stems_pick_mode_ != StemsPickMode::SmbFolder) return;
+#if CRATEBRIDGE_HAVE_LVGL
+        if (modal_stems_picker_list_) {
+          lv_obj_clean(static_cast<lv_obj_t*>(modal_stems_picker_list_));
+          make_lbl(static_cast<lv_obj_t*>(modal_stems_picker_list_),
+                   ("Connect failed: " + msg).c_str(), kColAccent);
+        }
+#endif
+      });
+      return;
+    }
+    auto lr = raw_src->list(Node{cur, cur, "", lk}, ListOptions{false, 0, 500});
+    std::vector<Node> out;
+    if (lr.ok()) {
+      out = std::move(lr.value.entries);
+      sort_browser_entries(out);
+    }
+    post_ui_update([this, g, raw_src, sp, out = std::move(out)]() mutable {
+      mounted_sources_[sp.id] = std::shared_ptr<RemoteSource>(raw_src);
+      state_.health.mark_profile_connected(sp.id);
+      rebuild_sidebar_mounts();
+      if (g != stems_pick_gen_ || stems_pick_mode_ != StemsPickMode::SmbFolder) return;
+      stems_pick_entries_ = std::move(out);
+      rebuild_stems_picker_contents();
+    });
+  });
+}
+
 void AppUi::rebuild_stems_picker_contents() {
 #if CRATEBRIDGE_HAVE_LVGL
   if (!modal_stems_picker_list_) return;
@@ -10350,100 +10730,7 @@ void AppUi::rebuild_stems_picker_contents() {
         auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
         auto* ps = static_cast<PickSrc*>(lv_obj_get_user_data(static_cast<lv_obj_t*>(lv_event_get_target(e))));
         if (!self || !ps) return;
-        self->stems_pick_mode_ = ps->is_local ? StemsPickMode::LocalFolder : StemsPickMode::SmbFolder;
-        self->stems_pick_folders_ = true;
-        self->stems_pick_is_local_ = ps->is_local;
-        self->stems_pick_root_id_ = ps->root_id;
-        self->stems_pick_label_ = ps->label;
-        self->stems_pick_cur_dir_.clear();
-        self->stems_pick_entries_.clear();
-        self->stems_pick_gen_++;
-        std::uint64_t g = self->stems_pick_gen_;
-        if (ps->is_local) {
-          LocalSource ls(ps->root_id, ps->label);
-          SourceProfile pr; pr.kind = SourceKind::Local; pr.share = ps->root_id;
-          if (ls.connect(pr, {}).ok()) {
-            auto lr = ls.list(Node{"", "", "", NodeKind::Root}, ListOptions{false, 0, 500});
-            if (lr.ok()) {
-              self->stems_pick_entries_ = std::move(lr.value.entries);
-              sort_browser_entries(self->stems_pick_entries_);
-            }
-          }
-          self->rebuild_stems_picker_contents();
-        } else {
-          auto it = self->mounted_sources_.find(ps->root_id);
-          if (it != self->mounted_sources_.end() && it->second &&
-              it->second->auth_state() == AuthState::Ready) {
-            RemoteSource* rs = it->second.get();
-            self->enqueue_worker_task([self, rs, g]() {
-              auto lr = rs->list(Node{"", "", "", NodeKind::Root}, ListOptions{false, 0, 500});
-              std::vector<Node> out;
-              if (lr.ok()) { out = std::move(lr.value.entries); sort_browser_entries(out); }
-              self->post_ui_update([self, g, out = std::move(out)]() mutable {
-                if (g != self->stems_pick_gen_ ||
-                    self->stems_pick_mode_ != StemsPickMode::SmbFolder) {
-                  return;
-                }
-                self->stems_pick_entries_ = std::move(out);
-                self->rebuild_stems_picker_contents();
-              });
-            });
-          } else {
-            auto pit = std::find_if(self->state_.settings.profiles.begin(),
-                                    self->state_.settings.profiles.end(),
-                                    [&](const SourceProfile& sp) { return sp.id == ps->root_id; });
-            if (pit == self->state_.settings.profiles.end() || !self->svc_.registry) {
-              self->rebuild_stems_picker_contents();
-              return;
-            }
-            SourceProfile sp = *pit;
-            std::string pass = self->resolve_profile_password(sp, "");
-            ConnectionCredentials creds{sp.username, pass, sp.guest};
-            auto src_ptr = self->svc_.registry->create(sp.kind);
-            if (!src_ptr) {
-              self->rebuild_stems_picker_contents();
-              return;
-            }
-            auto* raw_src = src_ptr.release();
-            if (self->modal_stems_picker_list_) {
-              lv_obj_clean(static_cast<lv_obj_t*>(self->modal_stems_picker_list_));
-              make_lbl(static_cast<lv_obj_t*>(self->modal_stems_picker_list_),
-                       ("Connecting " + ps->label + "...").c_str(), kColMuted);
-            }
-            self->enqueue_worker_task([self, raw_src, sp, creds, g]() {
-              Error cerr = raw_src->connect(sp, creds);
-              if (!cerr.ok()) {
-                delete raw_src;
-                self->post_ui_update([self, g, msg = cerr.message]() {
-                  if (g != self->stems_pick_gen_ ||
-                      self->stems_pick_mode_ != StemsPickMode::SmbFolder) {
-                    return;
-                  }
-                  if (self->modal_stems_picker_list_) {
-                    lv_obj_clean(static_cast<lv_obj_t*>(self->modal_stems_picker_list_));
-                    make_lbl(static_cast<lv_obj_t*>(self->modal_stems_picker_list_),
-                             ("Connect failed: " + msg).c_str(), kColAccent);
-                  }
-                });
-                return;
-              }
-              auto lr = raw_src->list(Node{"", "", "", NodeKind::Root}, ListOptions{false, 0, 500});
-              std::vector<Node> out;
-              if (lr.ok()) { out = std::move(lr.value.entries); sort_browser_entries(out); }
-              self->post_ui_update([self, g, raw_src, sp, out = std::move(out)]() mutable {
-                self->mounted_sources_[sp.id] = std::shared_ptr<RemoteSource>(raw_src);
-                self->state_.health.mark_profile_connected(sp.id);
-                self->rebuild_sidebar_mounts();
-                if (g != self->stems_pick_gen_ ||
-                    self->stems_pick_mode_ != StemsPickMode::SmbFolder) {
-                  return;
-                }
-                self->stems_pick_entries_ = std::move(out);
-                self->rebuild_stems_picker_contents();
-              });
-            });
-          }
-        }
+        self->open_stems_picker_folder(ps->is_local, ps->root_id, ps->label, "");
       }, this);
       lv_obj_set_user_data(b, new PickSrc{loc, rid, lbl});
       lv_obj_add_event_cb(b, [](lv_event_t* e) {
@@ -10462,23 +10749,23 @@ void AppUi::rebuild_stems_picker_contents() {
   }
 
   if (stems_pick_mode_ == StemsPickMode::Favorites) {
-    struct FavPick { bool is_loc; std::string lroot; std::string prof_id; std::string lbl; Node n; };
+    struct FavPick { bool is_loc; std::string lroot; std::string prof_id; std::string lbl; Node n; std::string tap_key; };
     int count = 0;
     auto drives = LocalSource::discover_drives();
     for (const auto& f : state_.settings.favorites) {
-      if (f.is_dir) continue;
-      Node fn{f.node_id, f.name, "", NodeKind::File, 0};
-      if (!is_audio_node(fn)) continue;
-      ++count;
+      Node fn{f.node_id, f.name, "", f.is_dir ? NodeKind::Directory : NodeKind::File, 0};
+      if (!f.is_dir && !is_audio_node(fn)) continue;
       std::string lbl;
       if (f.is_local) {
+        bool found = false;
         for (const auto& d : drives) {
-          if (d.mount_path == f.local_root) {
+          if (d.present && d.mount_path == f.local_root) {
             lbl = d.label;
+            found = true;
             break;
           }
         }
-        if (lbl.empty()) lbl = "User";
+        if (!found) continue;
       } else {
         for (const auto& p : state_.settings.profiles) {
           if (p.id == f.profile_id) {
@@ -10488,20 +10775,43 @@ void AppUi::rebuild_stems_picker_contents() {
         }
         if (lbl.empty()) lbl = "Share";
       }
+      ++count;
+      const std::string tap_key = f.is_dir
+          ? (std::string(f.is_local ? "fl:" : "fs:") +
+             (f.is_local ? f.local_root : f.profile_id) + "|" + clean_subpath(f.node_id))
+          : std::string{};
+      const bool is_sel = (f.is_dir && !tap_key.empty() && tap_key == stems_pick_selected_id_);
       std::string disp = f.name + "  [" + lbl + "]";
-      lv_obj_t* b = make_picker_row(LV_SYMBOL_AUDIO, disp, kColAccent, false, [](lv_event_t* ev) {
+      lv_obj_t* b = make_picker_row(
+          f.is_dir ? LV_SYMBOL_DIRECTORY : LV_SYMBOL_AUDIO, disp,
+          f.is_dir ? kColFolder : kColAccent, false, [](lv_event_t* ev) {
         auto* self = static_cast<AppUi*>(lv_event_get_user_data(ev));
-        auto* fp = static_cast<FavPick*>(lv_obj_get_user_data(static_cast<lv_obj_t*>(lv_event_get_target(ev))));
+        auto* target = static_cast<lv_obj_t*>(lv_event_get_target(ev));
+        auto* fp = static_cast<FavPick*>(lv_obj_get_user_data(target));
         if (!self || !fp) return;
+        if (fp->n.kind == NodeKind::Directory) {
+          if (!AppUi::evaluate_double_tap(fp->tap_key, self->stems_pick_last_tap_id_,
+                                          self->stems_pick_last_tap_ms_, self->ui_clock_ms_, 500u)) {
+            self->stems_pick_selected_id_ = fp->tap_key;
+            select_modal_row(static_cast<lv_obj_t*>(self->modal_stems_picker_list_),
+                             target, kColBtnHi, kColBtn);
+            return;
+          }
+          std::string dir = clean_subpath(fp->n.id);
+          self->open_stems_picker_folder(fp->is_loc, fp->is_loc ? fp->lroot : fp->prof_id,
+                                         fp->lbl, dir, StemsPickMode::Favorites, dir);
+          return;
+        }
         self->open_stems_picker_resolved(fp->is_loc, fp->lroot, fp->prof_id, fp->lbl, fp->n);
       }, this);
-      lv_obj_set_user_data(b, new FavPick{f.is_local, f.local_root, f.profile_id, lbl, fn});
+      lv_obj_set_user_data(b, new FavPick{f.is_local, f.local_root, f.profile_id, lbl, fn, tap_key});
+      set_modal_row_selected(b, is_sel, kColBtnHi, kColBtn);
       lv_obj_add_event_cb(b, [](lv_event_t* ev) {
         delete static_cast<FavPick*>(lv_obj_get_user_data(static_cast<lv_obj_t*>(lv_event_get_target(ev))));
       }, LV_EVENT_DELETE, nullptr);
     }
     if (count == 0) {
-      make_lbl(list, "No favorited samples.", kColMuted);
+      make_lbl(list, "No favorited samples or folders.", kColMuted);
     }
     return;
   }
@@ -10540,7 +10850,7 @@ void AppUi::rebuild_stems_picker_contents() {
   }
 
   if (stems_pick_mode_ == StemsPickMode::TagSamples) {
-    struct TagSamplePick { bool is_loc; std::string lroot; std::string prof_id; std::string lbl; Node n; };
+    struct TagSamplePick { bool is_loc; std::string lroot; std::string prof_id; std::string lbl; Node n; std::string tap_key; };
     std::vector<TaggedSampleRef> refs;
     if (state_.tags_mutex) {
       std::lock_guard<std::mutex> lock(*state_.tags_mutex);
@@ -10551,8 +10861,8 @@ void AppUi::rebuild_stems_picker_contents() {
     int count = 0;
     auto drives = LocalSource::discover_drives();
     for (const auto& r : refs) {
-      Node tn{r.rel_path, r.name, "", NodeKind::File, 0};
-      if (!is_audio_node(tn)) continue;
+      Node tn{r.rel_path, r.name, "", r.is_dir ? NodeKind::Directory : NodeKind::File, 0};
+      if (!r.is_dir && !is_audio_node(tn)) continue;
       bool is_loc = r.is_local;
       std::string lroot;
       std::string prof_id;
@@ -10589,20 +10899,42 @@ void AppUi::rebuild_stems_picker_contents() {
         if (prof_id.empty()) continue;
       }
       ++count;
+      const std::string tap_key = r.is_dir
+          ? (std::string(is_loc ? "tl:" : "ts:") + (is_loc ? lroot : prof_id) + "|" +
+             clean_subpath(r.rel_path))
+          : std::string{};
+      const bool is_sel = (r.is_dir && !tap_key.empty() && tap_key == stems_pick_selected_id_);
       std::string disp = r.name + "  [" + lbl + "]";
-      lv_obj_t* b = make_picker_row(LV_SYMBOL_AUDIO, disp, kColAccent, false, [](lv_event_t* ev) {
+      lv_obj_t* b = make_picker_row(
+          r.is_dir ? LV_SYMBOL_DIRECTORY : LV_SYMBOL_AUDIO, disp,
+          r.is_dir ? kColFolder : kColAccent, false, [](lv_event_t* ev) {
         auto* self = static_cast<AppUi*>(lv_event_get_user_data(ev));
-        auto* sp = static_cast<TagSamplePick*>(lv_obj_get_user_data(static_cast<lv_obj_t*>(lv_event_get_target(ev))));
+        auto* target = static_cast<lv_obj_t*>(lv_event_get_target(ev));
+        auto* sp = static_cast<TagSamplePick*>(lv_obj_get_user_data(target));
         if (!self || !sp) return;
+        if (sp->n.kind == NodeKind::Directory) {
+          if (!AppUi::evaluate_double_tap(sp->tap_key, self->stems_pick_last_tap_id_,
+                                          self->stems_pick_last_tap_ms_, self->ui_clock_ms_, 500u)) {
+            self->stems_pick_selected_id_ = sp->tap_key;
+            select_modal_row(static_cast<lv_obj_t*>(self->modal_stems_picker_list_),
+                             target, kColBtnHi, kColBtn);
+            return;
+          }
+          std::string dir = clean_subpath(sp->n.id);
+          self->open_stems_picker_folder(sp->is_loc, sp->is_loc ? sp->lroot : sp->prof_id,
+                                         sp->lbl, dir, StemsPickMode::TagSamples, dir);
+          return;
+        }
         self->open_stems_picker_resolved(sp->is_loc, sp->lroot, sp->prof_id, sp->lbl, sp->n);
       }, this);
-      lv_obj_set_user_data(b, new TagSamplePick{is_loc, lroot, prof_id, lbl, tn});
+      lv_obj_set_user_data(b, new TagSamplePick{is_loc, lroot, prof_id, lbl, tn, tap_key});
+      set_modal_row_selected(b, is_sel, kColBtnHi, kColBtn);
       lv_obj_add_event_cb(b, [](lv_event_t* ev) {
         delete static_cast<TagSamplePick*>(lv_obj_get_user_data(static_cast<lv_obj_t*>(lv_event_get_target(ev))));
       }, LV_EVENT_DELETE, nullptr);
     }
     if (count == 0) {
-      make_lbl(list, "No audio samples with this tag.", kColMuted);
+      make_lbl(list, "No tagged items.", kColMuted);
     }
     return;
   }
@@ -10628,42 +10960,9 @@ void AppUi::rebuild_stems_picker_contents() {
                            target, kColBtnHi, kColBtn);
           return;
         }
-        self->stems_pick_selected_id_.clear();
-        self->stems_pick_last_tap_id_.clear();
-        self->stems_pick_last_tap_ms_ = 0;
-        self->stems_pick_cur_dir_ = clean_id;
-        self->stems_pick_gen_++;
-        std::uint64_t g = self->stems_pick_gen_;
-        if (self->stems_pick_is_local_) {
-          LocalSource ls(self->stems_pick_root_id_, self->stems_pick_label_);
-          SourceProfile pr; pr.kind = SourceKind::Local; pr.share = self->stems_pick_root_id_;
-          self->stems_pick_entries_.clear();
-          if (ls.connect(pr, {}).ok()) {
-            auto lr = ls.list(Node{self->stems_pick_cur_dir_, self->stems_pick_cur_dir_, "", NodeKind::Directory},
-                              ListOptions{false, 0, 500});
-            if (lr.ok()) {
-              self->stems_pick_entries_ = std::move(lr.value.entries);
-              sort_browser_entries(self->stems_pick_entries_);
-            }
-          }
-          self->rebuild_stems_picker_contents();
-        } else {
-          auto it = self->mounted_sources_.find(self->stems_pick_root_id_);
-          if (it != self->mounted_sources_.end() && it->second) {
-            RemoteSource* rs = it->second.get();
-            std::string cur = self->stems_pick_cur_dir_;
-            self->enqueue_worker_task([self, rs, cur, g]() {
-              auto lr = rs->list(Node{cur, cur, "", NodeKind::Directory}, ListOptions{false, 0, 500});
-              std::vector<Node> out;
-              if (lr.ok()) { out = std::move(lr.value.entries); sort_browser_entries(out); }
-              self->post_ui_update([self, g, out = std::move(out)]() mutable {
-                if (g != self->stems_pick_gen_ || !self->stems_pick_folders_) return;
-                self->stems_pick_entries_ = std::move(out);
-                self->rebuild_stems_picker_contents();
-              });
-            });
-          }
-        }
+        self->open_stems_picker_folder(self->stems_pick_is_local_, self->stems_pick_root_id_,
+                                       self->stems_pick_label_, clean_id,
+                                       self->stems_pick_return_mode_, self->stems_pick_entry_dir_);
         return;
       }
 
@@ -10887,12 +11186,9 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
         if (on_stems) stems_zoom_anchor_ = StemsZoomAnchor::Playhead;
         else browse_zoom_anchor_ = StemsZoomAnchor::Playhead;
       }
-      if (on_stems && stems_has_sample_ && !stems_source_decoded_.empty() && svc_.player &&
-          (!stems_source_solo_ || svc_.player->loaded_node_id() != "__stems_src__")) {
-        if (!stems_source_solo_) {
-          stop_audio_playback();
-          stems_list_dirty_ = true;
-        }
+      const bool stem_active = (on_stems && !stems_source_solo_ && !stems_playing_stem_id_.empty());
+      if (on_stems && !stem_active && stems_has_sample_ && !stems_source_decoded_.empty() &&
+          svc_.player && (!stems_source_solo_ || svc_.player->loaded_node_id() != "__stems_src__")) {
         stems_playing_stem_id_.clear();
         stems_source_solo_ = true;
         loaded_waveform_node_id_ = "__stems_src__";
@@ -10905,7 +11201,14 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
                                   ui_clock_ms_ >= last_seek_settle_until_ms_ &&
                                   svc_.player && svc_.player->is_playing() &&
                                   svc_.player->metadata().duration_sec > 0.0);
-      const double live_ratio = can_seed_live ? svc_.player->position_ratio() : 0.0;
+      double live_ratio = 0.0;
+      if (can_seed_live) {
+        live_ratio = stem_active
+            ? static_cast<double>(stem_ratio_to_source_ratio(
+                  static_cast<float>(svc_.player->position_ratio()),
+                  stems_start_ratio_, stems_end_ratio_))
+            : svc_.player->position_ratio();
+      }
       apply_qlink_seek_delta(seek_ratio_, can_seed_live, live_ratio, ev.value, view_span);
       if (on_stems) {
         seek_ratio_ = std::clamp(seek_ratio_, stems_start_ratio_, stems_end_ratio_);
@@ -10917,7 +11220,9 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
         waveform_seek_dirty_ = true;
       }
       last_stopped_ratio_ = static_cast<double>(seek_ratio_);
-      pending_seek_ratio_ = seek_ratio_;
+      pending_seek_ratio_ = stem_active
+          ? source_ratio_to_stem_ratio(seek_ratio_, stems_start_ratio_, stems_end_ratio_)
+          : seek_ratio_;
       pending_seek_apply_ = true;
       if (!on_stems) waveform_seek_dirty_ = true;
       if (!qlink_overlay_visible_) set_qlink_overlay_visible(true);

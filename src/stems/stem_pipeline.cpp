@@ -248,7 +248,8 @@ Result<StemSessionResult> StemPipeline::run_separation(
     const std::string& model_path,
     const StemBakeSettings& bake_settings,
     const std::string& temp_root,
-    StemProgressCallback progress) {
+    StemProgressCallback progress,
+    const OnnxStemOptions& onnx_options) {
   if (progress && !progress(0.02f, "Trimming selection")) {
     return Result<StemSessionResult>::failure(Error::make(ErrorCode::Cancelled, "Separation cancelled"));
   }
@@ -273,7 +274,7 @@ Result<StemSessionResult> StemPipeline::run_separation(
       if (!progress) return true;
       return progress(0.08f + p * 0.68f, s);
     };
-    sep_res = separate_onnx_chunked(sep_input, spec, model_path, onnx_prog);
+    sep_res = separate_onnx_chunked(sep_input, spec, model_path, onnx_prog, onnx_options);
   }
   if (!sep_res.ok()) return Result<StemSessionResult>::failure(sep_res.error);
 
