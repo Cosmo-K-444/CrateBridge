@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -107,6 +108,13 @@ class AppUi {
   void force_exit();
   bool exit_requested() const { return exit_requested_; }
   bool update_exit_requested() const { return update_exit_requested_; }
+  bool is_copy_dest_modal_open() const;
+  bool is_virtual_keyboard_open() const;
+  int copy_dest_focus_index() const { return copy_dest_focus_idx_; }
+  void cancel_copy_dest_modal() { hide_copy_dest_modal(); }
+  void open_copy_name_keyboard_for_test();
+  void hide_keyboard_for_test() { hide_keyboard(); }
+  std::array<int, 4> copy_dest_modal_layout_for_test() const;
   void start_background_update_check();
   void trigger_manual_update_check();
   void start_update_download_or_apply();
@@ -372,6 +380,11 @@ class AppUi {
   void hide_keyboard();
   void show_copy_dest_modal();
   void hide_copy_dest_modal();
+  void move_copy_dest_focus(int step);
+  void activate_copy_dest_focus();
+  void sync_copy_dest_focus_for_row(void* row);
+  void snapshot_save_modal_return_state();
+  void restore_save_modal_return_state();
   void show_copy_overwrite_modal(const std::string& filename, const std::string& dest_label);
   void hide_copy_overwrite_modal();
   void update_back_button_state();
@@ -672,6 +685,28 @@ class AppUi {
   std::atomic<bool> stems_worker_running_{false};
 
   // Stems screen & separation state.
+  struct SaveModalReturnState {
+    bool valid = false;
+    UiScreen active_screen = UiScreen::Browse;
+    int selected_index = -1;
+    int browse_scroll_y = 0;
+    int stems_scroll_y = 0;
+    float seek_ratio = 0.0f;
+    double last_stopped_ratio = 0.0;
+    float browse_start_ratio = 0.0f;
+    float browse_end_ratio = 1.0f;
+    float browse_view_start = 0.0f;
+    float browse_view_end = 1.0f;
+    float stems_start_ratio = 0.0f;
+    float stems_end_ratio = 1.0f;
+    float stems_view_start = 0.0f;
+    float stems_view_end = 1.0f;
+    std::vector<float> stem_playheads;
+    QLinkBank qlink_bank = QLinkBank::Bank1;
+    void* focused_obj = nullptr;
+  };
+  SaveModalReturnState save_modal_return_{};
+  int copy_dest_focus_idx_ = -1;
   CopyDestPurpose copy_dest_purpose_ = CopyDestPurpose::CopyFile;
   std::size_t stems_save_target_idx_ = 0;
   QLinkBank qlink_bank_ = QLinkBank::Bank1;

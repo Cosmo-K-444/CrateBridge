@@ -3576,6 +3576,51 @@ void test_vault_controls_ui_web_and_kit_builder() {
           CHECK(compute_unique_wav_filename_from_set(
                     {"Take.wav", "take_2.wav"}, "Take.wav") == "Take_3.wav");
         }
+
+        // Save dialog polish: keyboard shift/restore, encoder routing, and state restore on Cancel.
+        {
+          br_ui.set_screen(UiScreen::Browse);
+          br_ui.set_browse_trim_markers(0.15f, 0.85f);
+          br_ui.set_stems_markers_for_test(0.20f, 0.70f);
+          br_ui.open_save_baked_destination_picker();
+          CHECK(br_ui.is_copy_dest_modal_open());
+
+          auto lay0 = br_ui.copy_dest_modal_layout_for_test();
+          CHECK(lay0[1] == 444 && lay0[2] == 240 && lay0[3] == 310);
+
+          // Hardware encoder moves selection cleanly inside Save dialog.
+          br_ui.handle_control_event(MappedEvent{ControlAction::ScrollList, 1, false});
+          const int focus_before_kb = br_ui.copy_dest_focus_index();
+          CHECK(focus_before_kb >= 0);
+
+          // Virtual keyboard shifts Save dialog to top (y=16, h=368, list_h=164, ta_y=234).
+          br_ui.open_copy_name_keyboard_for_test();
+          CHECK(br_ui.is_virtual_keyboard_open());
+          auto lay_kb = br_ui.copy_dest_modal_layout_for_test();
+          CHECK(lay_kb[0] == 16 && lay_kb[1] == 368 && lay_kb[2] == 164 && lay_kb[3] == 234);
+
+          // Encoder does not steal selection behind active virtual keyboard.
+          br_ui.handle_control_event(MappedEvent{ControlAction::ScrollList, 1, false});
+          CHECK(br_ui.copy_dest_focus_index() == focus_before_kb);
+
+          br_ui.hide_keyboard_for_test();
+          CHECK(!br_ui.is_virtual_keyboard_open());
+          auto lay_restored = br_ui.copy_dest_modal_layout_for_test();
+          CHECK(lay_restored[1] == 444 && lay_restored[2] == 240 && lay_restored[3] == 310);
+
+          // Single encoder click keeps dialog in Step 1 (selected) without opening folder prematurely.
+          br_ui.handle_control_event(MappedEvent{ControlAction::OpenOrSelect, 1, false});
+          CHECK(br_ui.is_copy_dest_modal_open());
+
+          // Cancelling restores prior screen, trim S/E markers, and focus cleanly.
+          br_ui.cancel_copy_dest_modal();
+          CHECK(!br_ui.is_copy_dest_modal_open());
+          CHECK(br_ui.active_screen() == UiScreen::Browse);
+          auto bt = br_ui.browse_trim_markers();
+          auto st = br_ui.stems_trim_markers();
+          CHECK(std::abs(bt.first - 0.15f) < 0.001f && std::abs(bt.second - 0.85f) < 0.001f);
+          CHECK(std::abs(st.first - 0.20f) < 0.001f && std::abs(st.second - 0.70f) < 0.001f);
+        }
       }
 
       br_ui.shutdown();

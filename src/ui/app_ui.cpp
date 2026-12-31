@@ -3621,7 +3621,16 @@ void AppUi::show_keyboard_for(void* textarea, bool prefer_numeric) {
   }
   lv_obj_move_foreground(kb);
 
-  if (active_screen_ == UiScreen::MountsVault && panel_mounts_) {
+  if (ta == modal_copy_name_ta_ && modal_copy_dest_) {
+    lv_obj_t* cd = static_cast<lv_obj_t*>(modal_copy_dest_);
+    active_kb_panel_ = cd;
+    lv_obj_set_height(cd, 368);
+    lv_obj_align(cd, LV_ALIGN_TOP_MID, 0, 16);
+    if (modal_copy_dest_list_) {
+      lv_obj_set_height(static_cast<lv_obj_t*>(modal_copy_dest_list_), 164);
+    }
+    lv_obj_align(ta, LV_ALIGN_TOP_LEFT, 0, 234);
+  } else if (active_screen_ == UiScreen::MountsVault && panel_mounts_) {
     active_kb_panel_ = panel_mounts_;
     lv_obj_set_style_pad_bottom(static_cast<lv_obj_t*>(panel_mounts_), 410, 0);
     lv_obj_scroll_to_view_recursive(ta, LV_ANIM_OFF);
@@ -3644,7 +3653,20 @@ void AppUi::hide_keyboard() {
     lv_obj_set_hidden(static_cast<lv_obj_t*>(kb_toolbar_), true);
   }
   if (active_kb_panel_) {
-    if (active_kb_panel_ == file_list_) {
+    if (active_kb_panel_ == modal_copy_dest_) {
+      lv_obj_t* cd = static_cast<lv_obj_t*>(modal_copy_dest_);
+      lv_obj_set_height(cd, 444);
+      lv_obj_center(cd);
+      if (modal_copy_name_ta_) {
+        lv_obj_t* name_ta = static_cast<lv_obj_t*>(modal_copy_name_ta_);
+        const bool show_name = !lv_obj_is_hidden(name_ta);
+        lv_obj_align(name_ta, LV_ALIGN_TOP_LEFT, 0, 310);
+        lv_obj_remove_state(name_ta, LV_STATE_FOCUSED);
+        if (modal_copy_dest_list_) {
+          lv_obj_set_height(static_cast<lv_obj_t*>(modal_copy_dest_list_), show_name ? 240 : 292);
+        }
+      }
+    } else if (active_kb_panel_ == file_list_) {
       lv_obj_set_height(static_cast<lv_obj_t*>(file_list_), 800 - 68 - 104 - 116);
     } else {
       lv_obj_set_style_pad_bottom(static_cast<lv_obj_t*>(active_kb_panel_), 12, 0);
@@ -4727,9 +4749,222 @@ void AppUi::confirm_delete_tag() {
   }
 }
 
+void AppUi::snapshot_save_modal_return_state() {
+  SaveModalReturnState snap;
+  snap.valid = true;
+  snap.active_screen = active_screen_;
+  snap.selected_index = selected_index_;
+  snap.seek_ratio = seek_ratio_;
+  snap.last_stopped_ratio = last_stopped_ratio_;
+  snap.browse_start_ratio = browse_start_ratio_;
+  snap.browse_end_ratio = browse_end_ratio_;
+  snap.browse_view_start = browse_view_start_;
+  snap.browse_view_end = browse_view_end_;
+  snap.stems_start_ratio = stems_start_ratio_;
+  snap.stems_end_ratio = stems_end_ratio_;
+  snap.stems_view_start = stems_view_start_;
+  snap.stems_view_end = stems_view_end_;
+  snap.qlink_bank = qlink_bank_;
+  snap.stem_playheads.reserve(stems_outputs_.size());
+  for (const auto& s : stems_outputs_) {
+    snap.stem_playheads.push_back(s.playhead_ratio);
+  }
+#if CRATEBRIDGE_HAVE_LVGL
+  if (file_list_) {
+    snap.browse_scroll_y =
+        std::max(0, static_cast<int>(lv_obj_get_scroll_y(static_cast<lv_obj_t*>(file_list_))));
+  }
+  if (stems_output_list_) {
+    snap.stems_scroll_y = std::max(
+        0, static_cast<int>(lv_obj_get_scroll_y(static_cast<lv_obj_t*>(stems_output_list_))));
+  }
+  if (lv_group_t* grp = lv_group_get_default()) {
+    snap.focused_obj = lv_group_get_focused(grp);
+  }
+#endif
+  save_modal_return_ = std::move(snap);
+}
+
+void AppUi::restore_save_modal_return_state() {
+  if (!save_modal_return_.valid) return;
+  const SaveModalReturnState snap = std::move(save_modal_return_);
+  save_modal_return_ = SaveModalReturnState{};
+
+  if (active_screen_ != snap.active_screen) {
+    switch_center_panel(snap.active_screen);
+  }
+  selected_index_ = snap.selected_index;
+  seek_ratio_ = snap.seek_ratio;
+  last_stopped_ratio_ = snap.last_stopped_ratio;
+  browse_start_ratio_ = snap.browse_start_ratio;
+  browse_end_ratio_ = snap.browse_end_ratio;
+  browse_view_start_ = snap.browse_view_start;
+  browse_view_end_ = snap.browse_view_end;
+  stems_start_ratio_ = snap.stems_start_ratio;
+  stems_end_ratio_ = snap.stems_end_ratio;
+  stems_view_start_ = snap.stems_view_start;
+  stems_view_end_ = snap.stems_view_end;
+  if (snap.stem_playheads.size() == stems_outputs_.size()) {
+    for (std::size_t i = 0; i < stems_outputs_.size(); ++i) {
+      stems_outputs_[i].playhead_ratio = snap.stem_playheads[i];
+    }
+  }
+  qlink_bank_ = snap.qlink_bank;
+
+#if CRATEBRIDGE_HAVE_LVGL
+  if (file_list_) {
+    lv_obj_t* fl = static_cast<lv_obj_t*>(file_list_);
+    lv_obj_scroll_to_y(fl, snap.browse_scroll_y, LV_ANIM_OFF);
+  }
+  if (snap.active_screen == UiScreen::Browse) {
+    update_file_selection_visuals();
+    if (selected_index_ >= 0 && static_cast<std::size_t>(selected_index_) < entries_.size()) {
+      invalidate_waveform_for_node(entries_[static_cast<std::size_t>(selected_index_)].id);
+    }
+  } else if (snap.active_screen == UiScreen::Stems) {
+    if (stems_output_list_) {
+      lv_obj_scroll_to_y(static_cast<lv_obj_t*>(stems_output_list_), snap.stems_scroll_y, LV_ANIM_OFF);
+    }
+    if (stems_wave_panel_) {
+      lv_obj_invalidate(static_cast<lv_obj_t*>(stems_wave_panel_));
+    }
+    for (void* w : stems_wf_widgets_) {
+      if (w) lv_obj_invalidate(static_cast<lv_obj_t*>(w));
+    }
+    update_stems_controls_ui();
+  }
+  if (modal_copy_name_ta_) {
+    lv_obj_remove_state(static_cast<lv_obj_t*>(modal_copy_name_ta_), LV_STATE_FOCUSED);
+  }
+  if (snap.focused_obj) {
+    if (lv_group_t* grp = lv_group_get_default()) {
+      auto* fo = static_cast<lv_obj_t*>(snap.focused_obj);
+      if (lv_obj_get_group(fo) == grp) {
+        lv_group_focus_obj(fo);
+      }
+    }
+  }
+#endif
+  update_transport_labels();
+}
+
+bool AppUi::is_copy_dest_modal_open() const {
+#if CRATEBRIDGE_HAVE_LVGL
+  return modal_copy_dest_ && !lv_obj_is_hidden(static_cast<lv_obj_t*>(modal_copy_dest_));
+#else
+  return false;
+#endif
+}
+
+bool AppUi::is_virtual_keyboard_open() const {
+#if CRATEBRIDGE_HAVE_LVGL
+  return keyboard_ && !lv_obj_is_hidden(static_cast<lv_obj_t*>(keyboard_));
+#else
+  return false;
+#endif
+}
+
+void AppUi::open_copy_name_keyboard_for_test() {
+  if (modal_copy_name_ta_) {
+    show_keyboard_for(modal_copy_name_ta_, false);
+  }
+}
+
+std::array<int, 4> AppUi::copy_dest_modal_layout_for_test() const {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (!modal_copy_dest_) return {0, 0, 0, 0};
+  auto* cd = static_cast<lv_obj_t*>(modal_copy_dest_);
+  lv_obj_update_layout(cd);
+  int y = static_cast<int>(lv_obj_get_y(cd));
+  int h = static_cast<int>(lv_obj_get_height(cd));
+  int lh = modal_copy_dest_list_
+               ? static_cast<int>(lv_obj_get_height(static_cast<lv_obj_t*>(modal_copy_dest_list_)))
+               : 0;
+  int ny = modal_copy_name_ta_
+               ? static_cast<int>(lv_obj_get_y(static_cast<lv_obj_t*>(modal_copy_name_ta_)))
+               : 0;
+  return {y, h, lh, ny};
+#else
+  return {0, 0, 0, 0};
+#endif
+}
+
+void AppUi::sync_copy_dest_focus_for_row(void* row) {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (!modal_copy_dest_list_ || !row) return;
+  lv_obj_t* list = static_cast<lv_obj_t*>(modal_copy_dest_list_);
+  const std::uint32_t cnt = lv_obj_get_child_count(list);
+  int clickable_idx = 0;
+  for (std::uint32_t i = 0; i < cnt; ++i) {
+    lv_obj_t* ch = lv_obj_get_child(list, static_cast<std::int32_t>(i));
+    if (!lv_obj_check_type(ch, &lv_button_class)) continue;
+    if (ch == row) {
+      copy_dest_focus_idx_ = clickable_idx;
+      return;
+    }
+    ++clickable_idx;
+  }
+#else
+  (void)row;
+#endif
+}
+
+void AppUi::move_copy_dest_focus(int step) {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (!modal_copy_dest_list_) return;
+  lv_obj_t* list = static_cast<lv_obj_t*>(modal_copy_dest_list_);
+  std::vector<lv_obj_t*> rows;
+  const std::uint32_t cnt = lv_obj_get_child_count(list);
+  for (std::uint32_t i = 0; i < cnt; ++i) {
+    lv_obj_t* ch = lv_obj_get_child(list, static_cast<std::int32_t>(i));
+    if (lv_obj_check_type(ch, &lv_button_class)) {
+      rows.push_back(ch);
+    }
+  }
+  if (rows.empty()) {
+    copy_dest_focus_idx_ = -1;
+    return;
+  }
+  const int n = static_cast<int>(rows.size());
+  if (copy_dest_focus_idx_ < 0 || copy_dest_focus_idx_ >= n) {
+    copy_dest_focus_idx_ = (step >= 0) ? 0 : (n - 1);
+  } else {
+    copy_dest_focus_idx_ = std::clamp(copy_dest_focus_idx_ + ((step >= 0) ? 1 : -1), 0, n - 1);
+  }
+  lv_obj_t* target = rows[static_cast<std::size_t>(copy_dest_focus_idx_)];
+  select_modal_row(list, target, kColBtnHi, kColCard);
+  lv_obj_scroll_to_view(target, LV_ANIM_OFF);
+#else
+  (void)step;
+#endif
+}
+
+void AppUi::activate_copy_dest_focus() {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (!modal_copy_dest_list_) return;
+  lv_obj_t* list = static_cast<lv_obj_t*>(modal_copy_dest_list_);
+  std::vector<lv_obj_t*> rows;
+  const std::uint32_t cnt = lv_obj_get_child_count(list);
+  for (std::uint32_t i = 0; i < cnt; ++i) {
+    lv_obj_t* ch = lv_obj_get_child(list, static_cast<std::int32_t>(i));
+    if (lv_obj_check_type(ch, &lv_button_class)) {
+      rows.push_back(ch);
+    }
+  }
+  if (rows.empty()) return;
+  if (copy_dest_focus_idx_ < 0 || copy_dest_focus_idx_ >= static_cast<int>(rows.size())) {
+    copy_dest_focus_idx_ = 0;
+  }
+  lv_obj_t* target = rows[static_cast<std::size_t>(copy_dest_focus_idx_)];
+  lv_obj_send_event(target, LV_EVENT_CLICKED, nullptr);
+#endif
+}
+
 void AppUi::show_copy_dest_modal() {
 #if CRATEBRIDGE_HAVE_LVGL
   if (!modal_copy_dest_) return;
+  snapshot_save_modal_return_state();
+  copy_dest_focus_idx_ = -1;
   if (modal_copy_title_) {
     const char* t = (copy_dest_purpose_ == CopyDestPurpose::StemsSaveAll)
                         ? "Save All Stems"
@@ -4792,6 +5027,7 @@ void AppUi::rebuild_copy_dest_modal_contents() {
 #if CRATEBRIDGE_HAVE_LVGL
   if (!modal_copy_dest_list_) return;
   lv_obj_t* list = static_cast<lv_obj_t*>(modal_copy_dest_list_);
+  copy_dest_focus_idx_ = -1;
   lv_obj_clean(list);
 
   if (modal_copy_back_btn_) {
@@ -4857,6 +5093,7 @@ void AppUi::rebuild_copy_dest_modal_contents() {
           return;
         }
         self->copy_dest_selected_dir_ = d->tap_key;
+        self->sync_copy_dest_focus_for_row(target);
         select_modal_row(static_cast<lv_obj_t*>(self->modal_copy_dest_list_),
                          target, kColBtnHi, kColCard);
       }, this);
@@ -4925,6 +5162,7 @@ void AppUi::rebuild_copy_dest_modal_contents() {
         return;
       }
       self->copy_dest_selected_dir_ = clean_id;
+      self->sync_copy_dest_focus_for_row(target);
       select_modal_row(static_cast<lv_obj_t*>(self->modal_copy_dest_list_),
                        target, kColBtnHi, kColCard);
     }, this);
@@ -5116,6 +5354,7 @@ void AppUi::commit_copy_here() {
 void AppUi::hide_copy_dest_modal() {
   copy_list_gen_++;
   copy_step_folders_ = false;
+  copy_dest_focus_idx_ = -1;
   copy_dest_purpose_ = CopyDestPurpose::CopyFile;
   hide_keyboard();
 #if CRATEBRIDGE_HAVE_LVGL
@@ -5123,6 +5362,7 @@ void AppUi::hide_copy_dest_modal() {
     lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_dest_), true);
   }
 #endif
+  restore_save_modal_return_state();
 }
 
 void AppUi::show_copy_overwrite_modal(const std::string& filename,
@@ -11273,6 +11513,10 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
   switch (ev.action) {
     case ControlAction::ScrollList: {
       const int step = (ev.value >= 0) ? 1 : -1;
+      if (is_copy_dest_modal_open()) {
+        if (!is_virtual_keyboard_open()) move_copy_dest_focus(step);
+        break;
+      }
       if (active_screen_ == UiScreen::Stems) {
 #if CRATEBRIDGE_HAVE_LVGL
         if (stems_output_list_) {
@@ -11291,6 +11535,10 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
       break;
     }
     case ControlAction::MoveSelection: {
+      if (is_copy_dest_modal_open()) {
+        if (!is_virtual_keyboard_open()) move_copy_dest_focus(ev.value);
+        break;
+      }
       if (active_screen_ == UiScreen::Stems) {
 #if CRATEBRIDGE_HAVE_LVGL
         if (stems_output_list_) {
@@ -11308,9 +11556,14 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
       break;
     }
     case ControlAction::OpenOrSelect:
+      if (is_copy_dest_modal_open()) {
+        if (!is_virtual_keyboard_open()) activate_copy_dest_focus();
+        break;
+      }
       trigger_encoder_click();
       break;
     case ControlAction::StepFolder:
+      if (is_copy_dest_modal_open()) break;
       if (ev.value < 0) navigate_up();
       else open_selected();
       break;
