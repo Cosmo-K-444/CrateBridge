@@ -250,3 +250,9 @@ All file paths and line numbers below were verified directly against `2877aea`.
 
 ### Open Question (Pending Live Capture)
 1. **Q-Link Bank switch hardware note on G2:** Physical MPC One G2 button note (e.g., `Q-Link` button on `hw:1,0,1`) to map to the Bank 1 / Bank 2 toggle alongside the on-screen Bank toggle pill, once captured via `Diagnostics -> MIDI Monitor`.
+
+## Related Documents
+
+- [Glossary](../GLOSSARY.md) — Canonical domain vocabulary for the Model Catalog, Model Entries, Model Files, Adapters, Runtime Library, and Installed Models.
+- [ADR 0001: Dynamic Model Manifest](adr/0001-dynamic-model-manifest.md) — Accepted architecture decision covering manifest hosting, compatibility gating, multi-file atomic downloads, non-destructive updates, offline caching, and the URL trust boundary.
+- [Model Manifest (`models/manifest.json`)](../models/manifest.json) — Schema v1 catalog pinning all 10 verified MIT release assets on `models-v1`.

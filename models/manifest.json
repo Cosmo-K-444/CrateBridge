@@ -1,0 +1,161 @@
+{
+  "schema_version": 1,
+  "runtime": {
+    "id": "onnxruntime",
+    "name": "ONNX Runtime",
+    "version": "1.32.0",
+    "min_glibc": "2.28",
+    "license": "MIT",
+    "files": [
+      {
+        "filename": "libonnxruntime.so",
+        "url": "https://github.com/Cosmo-K-444/CrateBridge/releases/download/models-v1/libonnxruntime.so",
+        "size": 27165936,
+        "sha256": "fd1db07c49cb1ad11370ef4393a405eef959fa9622fb5b2880f85d025757e719"
+      }
+    ]
+  },
+  "models": [
+    {
+      "id": "2stem",
+      "name": "2-Stem (UVR-MDX-NET-Voc_FT)",
+      "version": "1.0.0",
+      "adapter": "mdx2stem",
+      "stems": [
+        "vocals",
+        "accompaniment"
+      ],
+      "license": "MIT",
+      "files": [
+        {
+          "filename": "2stem.onnx",
+          "url": "https://github.com/Cosmo-K-444/CrateBridge/releases/download/models-v1/2stem.onnx",
+          "size": 66762490,
+          "sha256": "534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111"
+        }
+      ]
+    },
+    {
+      "id": "htdemucs",
+      "name": "HTDemucs (4-Stem)",
+      "version": "1.0.0",
+      "adapter": "htdemucs",
+      "stems": [
+        "drums",
+        "bass",
+        "other",
+        "vocals"
+      ],
+      "license": "MIT",
+      "files": [
+        {
+          "filename": "htdemucs.onnx",
+          "url": "https://github.com/Cosmo-K-444/CrateBridge/releases/download/models-v1/htdemucs.onnx",
+          "size": 304321552,
+          "sha256": "d2b401f322558cd57d67a752ed7be3fa55178a0626011eda8ac7bb74e17280c0"
+        }
+      ]
+    },
+    {
+      "id": "htdemucs_ft",
+      "name": "HTDemucs Fine-Tuned (4-Stem)",
+      "version": "1.0.0",
+      "adapter": "htdemucs",
+      "stems": [
+        "drums",
+        "bass",
+        "other",
+        "vocals"
+      ],
+      "license": "MIT",
+      "files": [
+        {
+          "filename": "htdemucs_ft.onnx",
+          "url": "https://github.com/Cosmo-K-444/CrateBridge/releases/download/models-v1/htdemucs_ft.onnx",
+          "size": 810972210,
+          "sha256": "f44c3550b1c78a7fab905cad1cccedcf1f149a4cd2ce17e3eb0b7841e31ffca3"
+        }
+      ]
+    },
+    {
+      "id": "spleeter_2stems",
+      "name": "Spleeter 2-Stem",
+      "version": "1.0.0",
+      "adapter": "spleeter2",
+      "stems": [
+        "vocals",
+        "accompaniment"
+      ],
+      "license": "MIT",
+      "files": [
+        {
+          "filename": "spleeter_2stems.onnx",
+          "url": "https://github.com/Cosmo-K-444/CrateBridge/releases/download/models-v1/spleeter_2stems.onnx",
+          "size": 78647052,
+          "sha256": "0dd595bdf104c4b6ec67b29cbf901cf8e891f2d3f2aaf763c028a2334d37ba43"
+        }
+      ]
+    },
+    {
+      "id": "spleeter_4stems",
+      "name": "Spleeter 4-Stem",
+      "version": "1.0.0",
+      "adapter": "spleeter4_multi",
+      "stems": [
+        "vocals",
+        "drums",
+        "bass",
+        "other"
+      ],
+      "license": "MIT",
+      "files": [
+        {
+          "filename": "spleeter_4stems_vocals.onnx",
+          "url": "https://github.com/Cosmo-K-444/CrateBridge/releases/download/models-v1/spleeter_4stems_vocals.onnx",
+          "size": 39307068,
+          "sha256": "636b3dc39c8b6658a66c1b04c89a998612383de10db8177a3f9554efd806b733"
+        },
+        {
+          "filename": "spleeter_4stems_drums.onnx",
+          "url": "https://github.com/Cosmo-K-444/CrateBridge/releases/download/models-v1/spleeter_4stems_drums.onnx",
+          "size": 39307306,
+          "sha256": "00e1d8bf1c6dbc899c5753bbc1cd1fc0c2f21606fa52abdc1bc6b5b8b068ec76"
+        },
+        {
+          "filename": "spleeter_4stems_bass.onnx",
+          "url": "https://github.com/Cosmo-K-444/CrateBridge/releases/download/models-v1/spleeter_4stems_bass.onnx",
+          "size": 39307387,
+          "sha256": "58ceb47772981d2c50391618565b9abf37a5896533b10cc573c3a1ef7115a64f"
+        },
+        {
+          "filename": "spleeter_4stems_other.onnx",
+          "url": "https://github.com/Cosmo-K-444/CrateBridge/releases/download/models-v1/spleeter_4stems_other.onnx",
+          "size": 39307381,
+          "sha256": "c917dbb6dbd935a9bbf8ec160d3c6cc5cf00c8215781152067d3199a3747f8bc"
+        }
+      ]
+    },
+    {
+      "id": "spleeter_5stems",
+      "name": "Spleeter 5-Stem",
+      "version": "1.0.0",
+      "adapter": "spleeter5",
+      "stems": [
+        "vocals",
+        "piano",
+        "drums",
+        "bass",
+        "other"
+      ],
+      "license": "MIT",
+      "files": [
+        {
+          "filename": "spleeter_5stems.onnx",
+          "url": "https://github.com/Cosmo-K-444/CrateBridge/releases/download/models-v1/spleeter_5stems.onnx",
+          "size": 196647290,
+          "sha256": "533f0f260e6bfd14f55027594ba443e9d5c1cd8a1507a67000fa312d5b2374cf"
+        }
+      ]
+    }
+  ]
+}
