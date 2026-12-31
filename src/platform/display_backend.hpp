@@ -90,6 +90,7 @@ class DisplayBackend {
   virtual DisplayMode mode() const = 0;
   virtual const std::string& touch_device_path() const = 0;
   virtual bool has_touch_device() const = 0;
+  virtual void set_qlink_bank_led(int bank) { (void)bank; }
 };
 
 }  // namespace cratebridge

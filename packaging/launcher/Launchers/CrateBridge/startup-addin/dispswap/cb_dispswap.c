@@ -70,6 +70,7 @@ typedef int (*IoctlFn)(int, unsigned long, ...);
 typedef int (*RawMidiOpenFn)(void **, void **, const char *, int);
 typedef int (*RawMidiCloseFn)(void *);
 typedef ssize_t (*RawMidiReadFn)(void *, void *, size_t);
+typedef ssize_t (*RawMidiWriteFn)(void *, const void *, size_t);
 
 static __thread int g_in_hook = 0;
 
@@ -150,6 +151,16 @@ static pthread_mutex_t g_midi_mu = PTHREAD_MUTEX_INITIALIZER;
 static MidiHandleEntry g_midi[CB_DS_MAX_MIDI_HANDLES];
 static CbDsExitNotes g_exit_notes;
 
+/* MPC Private output handle & stock Q-Link Bank LEDs (CC 90..93 = 0x5A..0x5D). */
+static void *g_priv_out_handle = NULL;
+static uint8_t g_priv_out_run_status = 0u;
+static uint8_t g_priv_out_d[2] = {0u, 0u};
+static size_t g_priv_out_dpos = 0u;
+static int g_priv_out_in_sysex = 0;
+static uint8_t g_stock_bank_leds[4] = {0x03u, 0x00u, 0x00u, 0x00u};
+static uint32_t g_last_cb_bank_seq = 0u;
+static int g_cb_leds_applied = 0;
+
 static IoctlFn get_real_ioctl(void) {
   static IoctlFn fn = NULL;
   if (!fn) fn = (IoctlFn)dlsym(RTLD_NEXT, "ioctl");
@@ -171,6 +182,12 @@ static RawMidiCloseFn get_real_rm_close(void) {
 static RawMidiReadFn get_real_rm_read(void) {
   static RawMidiReadFn fn = NULL;
   if (!fn) fn = (RawMidiReadFn)dlsym(RTLD_NEXT, "snd_rawmidi_read");
+  return fn;
+}
+
+static RawMidiWriteFn get_real_rm_write(void) {
+  static RawMidiWriteFn fn = NULL;
+  if (!fn) fn = (RawMidiWriteFn)dlsym(RTLD_NEXT, "snd_rawmidi_write");
   return fn;
 }
 
@@ -828,6 +845,22 @@ static int sync_dirty_cells_locked(void) {
 #endif
 }
 
+static void apply_cb_bank_leds(const uint8_t vals[4]) {
+  RawMidiWriteFn rw = get_real_rm_write();
+  if (!rw) return;
+  const uint8_t pkt[12] = {
+      0xB0u, 90u, vals[0],
+      0xB0u, 91u, vals[1],
+      0xB0u, 92u, vals[2],
+      0xB0u, 93u, vals[3],
+  };
+  pthread_mutex_lock(&g_midi_mu);
+  if (g_priv_out_handle != NULL) {
+    (void)rw(g_priv_out_handle, pkt, sizeof(pkt));
+  }
+  pthread_mutex_unlock(&g_midi_mu);
+}
+
 static void deactivate_overlay_locked(void) {
   int was_active = g_overlay_active;
   long open_diff = file_mtime_diff_s(kOpenPath);
@@ -837,6 +870,14 @@ static void deactivate_overlay_locked(void) {
   g_overlay_active = 0;
   release_grab_touch();
   mark_all_midi_release_qlinks();
+  if (g_cb_leds_applied) {
+    uint8_t restore_vals[4];
+    pthread_mutex_lock(&g_midi_mu);
+    memcpy(restore_vals, g_stock_bank_leds, 4);
+    pthread_mutex_unlock(&g_midi_mu);
+    apply_cb_bank_leds(restore_vals);
+    g_cb_leds_applied = 0;
+  }
 #if CB_DS_HAVE_DRM_UAPI
   if (was_active && g_orig_fb_id != 0u) {
     (void)commit_plane_fb_locked(g_orig_fb_id, "restore", 1);
@@ -904,7 +945,22 @@ static void *worker_main(void *arg) {
 #endif
     uint32_t cur_seq = g_last_frame_seq;
     uint32_t *futex_ptr = g_shm_ptr ? &((CbDsHeader *)g_shm_ptr)->frame_seq : NULL;
+    uint32_t bank_led = g_shm_ptr ? cb_ds_atomic_load_u32(&((const CbDsHeader *)g_shm_ptr)->qlink_bank_led) : 0u;
+    uint32_t bank_seq = g_shm_ptr ? cb_ds_atomic_load_u32(&((const CbDsHeader *)g_shm_ptr)->qlink_bank_seq) : 0u;
     pthread_mutex_unlock(&g_state_mu);
+
+    if (just_activated || (bank_led != 0u && bank_seq != g_last_cb_bank_seq)) {
+      g_last_cb_bank_seq = bank_seq;
+      uint32_t b = (bank_led == 2u) ? 2u : 1u;
+      uint8_t leds[4] = {
+          (uint8_t)(b == 1u ? 0x03u : 0x00u),
+          (uint8_t)(b == 2u ? 0x03u : 0x00u),
+          0x00u,
+          0x00u,
+      };
+      apply_cb_bank_leds(leds);
+      g_cb_leds_applied = 1;
+    }
 
     int64_t t_touch = 0;
     if (just_activated) {
@@ -1101,11 +1157,19 @@ int snd_rawmidi_open(void **inputp, void **outputp, const char *name, int mode) 
   RawMidiOpenFn ro = get_real_rm_open();
   if (!ro) return -ENOSYS;
   int rc = ro(inputp, outputp, name, mode);
-  if (rc == 0 && inputp && *inputp && is_mpc_process()) {
+  if (rc == 0 && is_mpc_process()) {
     uint8_t tag = 0u;
     if (is_matching_mpc_midi_name(name, &tag)) {
       pthread_mutex_lock(&g_midi_mu);
-      (void)find_or_alloc_midi(*inputp, 1, tag);
+      if (inputp && *inputp) {
+        (void)find_or_alloc_midi(*inputp, 1, tag);
+      }
+      if (outputp && *outputp && tag == 1u) {
+        g_priv_out_handle = *outputp;
+        g_priv_out_run_status = 0u;
+        g_priv_out_dpos = 0u;
+        g_priv_out_in_sysex = 0;
+      }
       pthread_mutex_unlock(&g_midi_mu);
     }
   }
@@ -1124,9 +1188,124 @@ int snd_rawmidi_close(void *rmidi) {
       ent->pending_len = 0u;
       ent->pending_release_qlinks = 0;
     }
+    if (rmidi == g_priv_out_handle) {
+      g_priv_out_handle = NULL;
+      g_priv_out_run_status = 0u;
+      g_priv_out_dpos = 0u;
+      g_priv_out_in_sysex = 0;
+    }
     pthread_mutex_unlock(&g_midi_mu);
   }
   return rc_fn(rmidi);
+}
+
+static size_t filter_priv_out_bank_leds(const uint8_t *buf, size_t size,
+                                        uint8_t *clean, size_t clean_cap,
+                                        int strip_bank_ccs) {
+  size_t out_len = 0u;
+  int need_status = 0;
+  for (size_t i = 0u; i < size; ++i) {
+    uint8_t b = buf[i];
+    if (b >= 0xF8u) {
+      if (out_len < clean_cap) clean[out_len++] = b;
+      continue;
+    }
+    if (g_priv_out_in_sysex) {
+      if (b == 0xF7u) g_priv_out_in_sysex = 0;
+      if (out_len < clean_cap) clean[out_len++] = b;
+      continue;
+    }
+    if (b == 0xF0u) {
+      g_priv_out_in_sysex = 1;
+      g_priv_out_run_status = 0u;
+      g_priv_out_dpos = 0u;
+      if (out_len < clean_cap) clean[out_len++] = b;
+      continue;
+    }
+    if (b >= 0x80u) {
+      g_priv_out_dpos = 0u;
+      if (b < 0xF0u) {
+        g_priv_out_run_status = b;
+        need_status = 1;
+      } else {
+        g_priv_out_run_status = 0u;
+        if (out_len < clean_cap) clean[out_len++] = b;
+      }
+      continue;
+    }
+    if (g_priv_out_run_status == 0u) {
+      if (out_len < clean_cap) clean[out_len++] = b;
+      continue;
+    }
+    uint8_t hi = (uint8_t)(g_priv_out_run_status & 0xF0u);
+    size_t need_bytes = (hi == 0xC0u || hi == 0xD0u) ? 1u : 2u;
+    g_priv_out_d[g_priv_out_dpos++] = b;
+    if (g_priv_out_dpos < need_bytes) continue;
+    g_priv_out_dpos = 0u;
+
+    int is_bank_led_cc = (g_priv_out_run_status == 0xB0u &&
+                          g_priv_out_d[0] >= 90u && g_priv_out_d[0] <= 93u);
+    if (is_bank_led_cc) {
+      g_stock_bank_leds[g_priv_out_d[0] - 90u] = g_priv_out_d[1];
+      if (strip_bank_ccs) {
+        need_status = 1;
+        continue;
+      }
+    }
+    if (need_status) {
+      if (out_len < clean_cap) clean[out_len++] = g_priv_out_run_status;
+      need_status = 0;
+    }
+    if (out_len + need_bytes <= clean_cap) {
+      clean[out_len++] = g_priv_out_d[0];
+      if (need_bytes == 2u) clean[out_len++] = g_priv_out_d[1];
+    }
+  }
+  return out_len;
+}
+
+__attribute__((visibility("default")))
+ssize_t snd_rawmidi_write(void *rmidi, const void *buffer, size_t size) {
+  RawMidiWriteFn rw = get_real_rm_write();
+  if (!rw) return -ENOSYS;
+  if (g_in_hook || !is_mpc_process() || !rmidi || !buffer || size == 0u) {
+    return rw(rmidi, buffer, size);
+  }
+
+  g_in_hook = 1;
+  int is_priv_out = 0;
+  int active = overlay_should_be_active();
+  uint8_t clean_stack[512];
+  size_t clean_len = 0u;
+  int used_clean = 0;
+
+  pthread_mutex_lock(&g_midi_mu);
+  if (rmidi == g_priv_out_handle) {
+    is_priv_out = 1;
+    if (active && size <= 384u) {
+      clean_len = filter_priv_out_bank_leds(
+          (const uint8_t *)buffer, size, clean_stack, sizeof(clean_stack), 1);
+      used_clean = 1;
+    } else {
+      (void)filter_priv_out_bank_leds(
+          (const uint8_t *)buffer, size, clean_stack, 0u, 0);
+    }
+  }
+  pthread_mutex_unlock(&g_midi_mu);
+
+  ssize_t rc;
+  if (is_priv_out && used_clean) {
+    if (clean_len > 0u) {
+      ssize_t wr = rw(rmidi, clean_stack, clean_len);
+      rc = (wr < 0) ? wr : (ssize_t)size;
+    } else {
+      rc = (ssize_t)size;
+    }
+  } else {
+    rc = rw(rmidi, buffer, size);
+  }
+  g_in_hook = 0;
+  return rc;
 }
 
 __attribute__((visibility("default")))

@@ -139,10 +139,29 @@ std::string lowercase_str(std::string s) {
   return s;
 }
 
+std::string strip_trailing_new_suffix(std::string stem) {
+  // Repeatedly strip trailing "_new" or "_new_<digits>" (case-insensitive)
+  // so re-saving a baked *_new.wav yields <base>_new_2.wav instead of *_new_new.wav.
+  for (;;) {
+    std::string low = lowercase_str(stem);
+    static const std::regex re_new_tail(R"(_new(?:_[0-9]+)?$)");
+    std::smatch m;
+    if (std::regex_search(low, m, re_new_tail)) {
+      stem.resize(stem.size() - static_cast<std::size_t>(m.length(0)));
+    } else {
+      break;
+    }
+  }
+  return stem;
+}
+
 std::string build_stem_base(const std::string& base_name,
                             const std::string& stem_label) {
   fs::path bp(base_name);
   std::string orig_stem = sanitize_stem_filename_part(bp.stem().string());
+  if (lowercase_str(stem_label) == "new") {
+    orig_stem = strip_trailing_new_suffix(std::move(orig_stem));
+  }
   if (orig_stem.empty()) orig_stem = "sample";
   std::string st = sanitize_stem_filename_part(stem_label);
   if (st.empty()) st = "stem";

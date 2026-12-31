@@ -3107,6 +3107,76 @@ void test_vault_controls_ui_web_and_kit_builder() {
           br_ui.tick(10);
         }
         CHECK(br_ui.status_text().find("Local open failed") == std::string::npos);
+
+        // Unconnected/missing profile connect with fallback_on_fail=true must fall back cleanly.
+        br_ui.connect_profile_by_id("missing_profile_xyz", true);
+        for (int i = 0; i < 15; ++i) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+          br_ui.tick(10);
+        }
+        CHECK(br_ui.status_text().find("Saved profile") == std::string::npos);
+        CHECK(br_ui.status_text().find("Connect failed") == std::string::npos);
+      }
+
+      // OverlayBackend Q-Link Bank LED SHM protocol (1 <-> 2 cycling).
+      {
+        OverlayBackend qov;
+        CHECK(qov.initialize((tmp / "ov_qlink").string(), 1280, 800, true).ok());
+        CHECK(qov.header() != nullptr);
+        const std::uint32_t s0 = qov.header()->qlink_bank_seq;
+        qov.set_qlink_bank_led(2);
+        CHECK(qov.header()->qlink_bank_led == 2u);
+        CHECK(qov.header()->qlink_bank_seq == s0 + 1u);
+        qov.set_qlink_bank_led(1);
+        CHECK(qov.header()->qlink_bank_led == 1u);
+        CHECK(qov.header()->qlink_bank_seq == s0 + 2u);
+        qov.shutdown();
+      }
+
+      // 512-bin waveforms, public parse_key_from_filename, and _new suffix deduplication.
+      {
+        StereoFloatBuffer b512;
+        b512.sample_rate = 44100;
+        b512.left.assign(44100, 0.25f);
+        b512.right.assign(44100, -0.25f);
+        SampleMusicalInfo dm_info;
+        dm_info.bpm = 120.0;
+        dm_info.bpm_confidence = 0.9f;
+        dm_info.key = "Dm";
+        dm_info.key_confidence = 0.9f;
+        CHECK(br_player.load_memory_buffer("B_Loop.wav", b512, dm_info, WarpSettings{}, 0.0).ok());
+        CHECK(br_player.waveform().size() == 512u);
+
+        // Save button enables when Key to C transposes a loaded non-C sample (S=0, E=1, Pitch=0).
+        br_ui.open_local_drive(br_drv.string(), "Local: Test");
+        br_ui.navigate_to_dir("");
+        for (int i = 0; i < 20; ++i) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+          br_ui.tick(10);
+        }
+        br_ui.handle_control_event(MappedEvent{ControlAction::ScrollList, 1, false});  // SubKeep
+        br_ui.handle_control_event(MappedEvent{ControlAction::ScrollList, 1, false});  // A_Loop.wav
+        br_ui.handle_control_event(MappedEvent{ControlAction::ScrollList, 1, false});  // B_Loop.wav
+        CHECK(!br_ui.is_browser_save_enabled());
+        CHECK(br_player.load_memory_buffer("B_Loop.wav", b512, dm_info, WarpSettings{}, 0.0).ok());
+        br_state.settings.warp.bpm_warp_enabled = true;
+        br_state.settings.warp.target_bpm = 120.0;
+        br_state.settings.warp.pitch_warp_enabled = true;
+        br_state.settings.warp.target_key = "C";
+        CHECK(br_ui.is_browser_save_enabled());
+
+        std::string pk;
+        CHECK(BpmKeyAnalyzer::parse_key_from_filename("Piano_Dm_120.wav", pk));
+        CHECK(pk == "Dm");
+
+        fs::path bake_dir = tmp / "bake_dedup";
+        fs::create_directories(bake_dir);
+        CHECK(compute_unique_baked_filename(bake_dir.string(), "Kick.wav") == "Kick_new.wav");
+        {
+          std::ofstream f(bake_dir / "Kick_new.wav", std::ios::binary);
+          f << "x";
+        }
+        CHECK(compute_unique_baked_filename(bake_dir.string(), "Kick_new.wav") == "Kick_new_2.wav");
       }
 
       br_ui.shutdown();

@@ -242,8 +242,63 @@ Error RawMidiInput::send_identity_inquiry() {
 #endif
 }
 
+void RawMidiInput::set_qlink_bank_leds(int bank) {
+#if CRATEBRIDGE_HAVE_ALSA
+  const int b = (bank == 2) ? 2 : 1;
+  const std::uint8_t pkt[12] = {
+      0xB0u, 90u, static_cast<std::uint8_t>(b == 1 ? 0x03u : 0x00u),
+      0xB0u, 91u, static_cast<std::uint8_t>(b == 2 ? 0x03u : 0x00u),
+      0xB0u, 92u, 0x00u,
+      0xB0u, 93u, 0x00u,
+  };
+  for (const auto& ps : open_ports_) {
+    if (ps.name.find("Private") == std::string::npos &&
+        ps.device_id.find(",0,1") == std::string::npos) {
+      continue;
+    }
+    snd_rawmidi_t* out = nullptr;
+    if (snd_rawmidi_open(nullptr, &out, ps.device_id.c_str(), SND_RAWMIDI_NONBLOCK) == 0 && out) {
+      (void)snd_rawmidi_write(out, pkt, sizeof(pkt));
+      snd_rawmidi_drain(out);
+      snd_rawmidi_close(out);
+      bank_leds_applied_ = true;
+    }
+  }
+#else
+  (void)bank;
+#endif
+}
+
+void RawMidiInput::restore_qlink_bank_leds() {
+#if CRATEBRIDGE_HAVE_ALSA
+  if (!bank_leds_applied_) return;
+  bank_leds_applied_ = false;
+  const std::uint8_t pkt[12] = {
+      0xB0u, 90u, 0x03u,
+      0xB0u, 91u, 0x00u,
+      0xB0u, 92u, 0x00u,
+      0xB0u, 93u, 0x00u,
+  };
+  for (const auto& ps : open_ports_) {
+    if (ps.name.find("Private") == std::string::npos &&
+        ps.device_id.find(",0,1") == std::string::npos) {
+      continue;
+    }
+    snd_rawmidi_t* out = nullptr;
+    if (snd_rawmidi_open(nullptr, &out, ps.device_id.c_str(), SND_RAWMIDI_NONBLOCK) == 0 && out) {
+      (void)snd_rawmidi_write(out, pkt, sizeof(pkt));
+      snd_rawmidi_drain(out);
+      snd_rawmidi_close(out);
+    }
+  }
+#else
+  if (bank_leds_applied_) bank_leds_applied_ = false;
+#endif
+}
+
 void RawMidiInput::close() {
 #if CRATEBRIDGE_HAVE_ALSA
+  restore_qlink_bank_leds();
   for (auto& ps : open_ports_) {
     if (ps.handle) {
       snd_rawmidi_close(static_cast<snd_rawmidi_t*>(ps.handle));

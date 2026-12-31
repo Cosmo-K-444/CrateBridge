@@ -58,6 +58,8 @@ class OverlayBackend final : public DisplayBackend {
   std::vector<ForwardedMidiChunk> drain_midi_packets();
   // Returns true once if a screen-switch exit request was received from the shim.
   bool take_exit_request();
+  // Sets desired Q-Link Bank LED (1 or 2) in shared memory for dispswap shim.
+  void set_qlink_bank_led(int bank) override;
 
   // Direct read access to the shared-memory header (for tests/diagnostics).
   const CbDsHeader* header() const { return hdr_; }
@@ -108,6 +110,7 @@ class OverlayBackend final : public DisplayBackend {
   std::mutex input_mutex_;
   std::deque<ForwardedMidiChunk> pending_midi_;
   bool pending_exit_request_ = false;
+  int desired_qlink_bank_ = 1;
 };
 
 }  // namespace cratebridge

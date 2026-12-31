@@ -123,6 +123,8 @@ Error OverlayBackend::initialize(const std::string& dir,
     ::unlink(sock_path_.c_str());
     int sfd = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (sfd >= 0) {
+      int rcvbuf = 262144;
+      (void)::setsockopt(sfd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
       struct sockaddr_un addr{};
       addr.sun_family = AF_UNIX;
       if (sock_path_.size() < sizeof(addr.sun_path)) {
@@ -238,6 +240,8 @@ void OverlayBackend::set_visible(bool visible) {
     if (hdr_) {
       std::lock_guard<std::mutex> lock(fb_mutex_);
       cb_ds_mark_all_dirty(hdr_);
+      hdr_->qlink_bank_led = static_cast<std::uint32_t>(desired_qlink_bank_ == 2 ? 2 : 1);
+      cb_ds_atomic_inc_u32(&hdr_->qlink_bank_seq);
       cb_ds_atomic_inc_u32(&hdr_->frame_seq);
     }
     wake_shim();
@@ -329,7 +333,12 @@ void OverlayBackend::drain_input_socket() {
       chunk.port_id = (pkt.b == 1u) ? "hw:1,0,1" : "hw:1,0,0";
       chunk.bytes.assign(pkt.data, pkt.data + pkt.a);
       std::lock_guard<std::mutex> lock(input_mutex_);
-      if (pending_midi_.size() < 256u) {
+      if (!pending_midi_.empty() &&
+          pending_midi_.back().port_id == chunk.port_id &&
+          pending_midi_.back().bytes.size() + chunk.bytes.size() <= 256u) {
+        pending_midi_.back().bytes.insert(pending_midi_.back().bytes.end(),
+                                          chunk.bytes.begin(), chunk.bytes.end());
+      } else if (pending_midi_.size() < 2048u) {
         pending_midi_.push_back(std::move(chunk));
       }
     } else if (pkt.kind == CB_DS_MSG_EXIT_REQUEST) {
@@ -366,6 +375,14 @@ bool OverlayBackend::take_exit_request() {
   bool r = pending_exit_request_;
   pending_exit_request_ = false;
   return r;
+}
+
+void OverlayBackend::set_qlink_bank_led(int bank) {
+  desired_qlink_bank_ = (bank == 2) ? 2 : 1;
+  if (!hdr_) return;
+  std::lock_guard<std::mutex> lock(fb_mutex_);
+  hdr_->qlink_bank_led = static_cast<std::uint32_t>(desired_qlink_bank_);
+  cb_ds_atomic_inc_u32(&hdr_->qlink_bank_seq);
 }
 
 void OverlayBackend::shutdown() {

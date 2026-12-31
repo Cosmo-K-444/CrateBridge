@@ -44,6 +44,7 @@ class BpmKeyAnalyzer {
   static int key_to_semitone(const std::string& key);
   static double semitone_shift_between(const std::string& orig_key,
                                        const std::string& target_key);
+  static bool parse_key_from_filename(const std::string& filename, std::string& out_key);
 };
 
 }  // namespace cratebridge

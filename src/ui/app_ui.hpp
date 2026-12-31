@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -182,7 +183,9 @@ class AppUi {
   void open_save_baked_destination_picker();
   void save_baked_sample_to_dest(bool is_local, const std::string& dest_id,
                                  const std::string& dest_label,
-                                 const std::string& dest_subpath = {});
+                                 const std::string& dest_subpath = {},
+                                 const std::string& dest_root_id = {},
+                                 const std::string& dest_root_label = {});
   bool is_browser_save_enabled() const;
   void start_copy_to_destination(bool is_local, const std::string& dest_id,
                                  const std::string& dest_label, bool confirmed_overwrite,
@@ -193,7 +196,7 @@ class AppUi {
   void refresh_web_page();
 
   // Saved mount profile management (config-only; never touches files on NAS).
-  void connect_profile_by_id(const std::string& profile_id);
+  void connect_profile_by_id(const std::string& profile_id, bool fallback_on_fail = false);
   void disconnect_profile_by_id(const std::string& profile_id);
   void disconnect_active_mount();
   void edit_profile_by_id(const std::string& profile_id);
@@ -228,6 +231,7 @@ class AppUi {
     return state_.settings.warp.bpm_warp_enabled && state_.settings.warp.pitch_warp_enabled;
   }
   bool is_playback_or_loading() const;
+  bool poll_indev_touch(int& out_x, int& out_y, bool& out_pressed);
   std::string loaded_waveform_node_id() const { return loaded_waveform_node_id_; }
   std::string detected_key_readout() const;
   std::string transport_button_text(const char* which) const;
@@ -248,6 +252,8 @@ class AppUi {
   void probe_boot_persistence_state();
   void apply_boot_persistence(bool enable_boot, bool allow_save);
   void persist_settings();
+  void persist_settings_async();
+  void stop_settings_io();
   void start_worker_thread();
   void stop_worker();
   void enqueue_worker_task(std::function<void()> fn);
@@ -403,6 +409,9 @@ class AppUi {
   void show_stems_picker_modal();
   void hide_stems_picker_modal();
   void rebuild_stems_picker_contents();
+  void open_stems_picker_resolved(bool is_local, const std::string& local_root,
+                                  const std::string& profile_id, const std::string& label,
+                                  const Node& chosen);
   void show_stems_confirm_modal(const std::string& msg, const std::string& ok_lbl,
                                 StemsGuardAction guard_act, bool is_long_warn);
   void hide_stems_confirm_modal();
@@ -456,6 +465,9 @@ class AppUi {
   std::string tag_name_modal_old_key_;
   std::string tag_delete_pending_key_;
   std::string pending_fav_jump_node_id_;
+  std::string pending_select_name_;
+  bool in_drive_fallback_ = false;
+  bool indev_prev_pressed_ = false;
   bool pending_fav_autoplay_ = false;
   std::string pending_fav_dir_override_;
   bool has_pending_fav_dir_ = false;
@@ -650,12 +662,22 @@ class AppUi {
   bool stems_confirm_is_long_warn_ = false;
   std::function<void()> stems_pending_nav_;
 
-  // Stems sample picker modal state.
+  enum class StemsPickMode {
+    RootList = 0,
+    Favorites = 1,
+    TagsFolders = 2,
+    TagSamples = 3,
+    LocalFolder = 4,
+    SmbFolder = 5,
+  };
+  StemsPickMode stems_pick_mode_ = StemsPickMode::RootList;
   bool stems_pick_folders_ = false;
   bool stems_pick_is_local_ = true;
   std::string stems_pick_root_id_;
   std::string stems_pick_label_;
   std::string stems_pick_cur_dir_;
+  std::string stems_pick_tag_key_;
+  std::string stems_pick_tag_name_;
   std::vector<Node> stems_pick_entries_;
   std::uint64_t stems_pick_gen_ = 0;
 
@@ -684,6 +706,12 @@ class AppUi {
   std::atomic<std::uint64_t> nav_generation_{0};
   std::thread worker_thread_;
   std::thread audio_thread_;
+  std::mutex settings_io_mutex_;
+  std::condition_variable settings_io_cv_;
+  std::optional<AppSettings> pending_async_settings_;
+  std::string settings_io_path_;
+  bool settings_io_stop_ = false;
+  std::thread settings_io_thread_;
 
   // Virtualized list row pool (constant ~16 rows for 500+ audio files).
   struct RowSlot {
@@ -804,7 +832,6 @@ class AppUi {
   void* modal_tag_name_ta_ = nullptr;
   void* modal_tag_del_confirm_ = nullptr;
   void* modal_tag_del_confirm_label_ = nullptr;
-  void* qlink_backdrop_ = nullptr;
   void* qlink_overlay_ = nullptr;
   void* qlink_title_1_ = nullptr;
   void* qlink_title_2_ = nullptr;

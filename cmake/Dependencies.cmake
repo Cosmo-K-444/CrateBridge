@@ -37,13 +37,16 @@ if(CRATEBRIDGE_ENABLE_SODIUM)
   FetchContent_MakeAvailable(libsodium_cmake)
 endif()
 
-FetchContent_Declare(
-  nlohmann_json
-  URL https://github.com/nlohmann/json/archive/f19ae72ba9be6d51f0c360915228bfd52077f114.tar.gz
-  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-)
-set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
-FetchContent_MakeAvailable(nlohmann_json)
+find_package(nlohmann_json 3.2.0 QUIET)
+if(NOT nlohmann_json_FOUND)
+  FetchContent_Declare(
+    nlohmann_json
+    URL https://github.com/nlohmann/json/archive/f19ae72ba9be6d51f0c360915228bfd52077f114.tar.gz
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  )
+  set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
+  FetchContent_MakeAvailable(nlohmann_json)
+endif()
 
 if(CRATEBRIDGE_ENABLE_WEB_COMPANION)
   FetchContent_Declare(

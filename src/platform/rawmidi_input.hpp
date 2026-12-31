@@ -46,6 +46,10 @@ class RawMidiInput {
   // to matching output subdevices (no proprietary Akai SysEx guesses).
   Error send_identity_inquiry();
 
+  // Standalone Q-Link Bank LED control on MPC Private output (CC 90..93).
+  void set_qlink_bank_leds(int bank);
+  void restore_qlink_bank_leds();
+
   std::uint64_t bytes_rx() const { return bytes_rx_.load(); }
   std::uint64_t msgs_rx() const { return msgs_rx_.load(); }
   std::string last_read_error() const;
@@ -94,6 +98,7 @@ class RawMidiInput {
   bool shift_held_ = false;
   std::atomic<std::uint64_t> bytes_rx_{0};
   std::atomic<std::uint64_t> msgs_rx_{0};
+  bool bank_leds_applied_ = false;
   mutable std::mutex state_mutex_;
   std::string last_read_error_;
   std::vector<std::string> unmapped_ring_;

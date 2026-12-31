@@ -28,6 +28,7 @@ PROC_ROOT="${CB_PROC_ROOT:-/proc}"
 ALLOW_STANDALONE_FALLBACK="${CB_ALLOW_STANDALONE_FALLBACK:-0}"
 SHIM_WAIT_RETRIES="${CB_SHIM_WAIT_RETRIES:-2}"
 PID_FILE="/tmp/cratebridge.pid"
+BIN_STAMP_FILE="/tmp/cratebridge.bin-stamp"
 HEARTBEAT_FILE="/tmp/cratebridge.heartbeat"
 WD_STOP_FLAG="/tmp/cratebridge.wd-stop"
 STATUS_FILE="${CB_STATUS_FILE:-/tmp/cratebridge.status}"
@@ -110,17 +111,49 @@ stage_runtime() {
   return 0
 }
 
+bin_stamp_for() {
+  TARGET_FILE="$1"
+  [ -f "${TARGET_FILE}" ] || { echo ""; return 0; }
+  S="$(stat -c '%s:%Y' "${TARGET_FILE}" 2>/dev/null || true)"
+  if [ -n "${S}" ]; then
+    echo "${S}"
+    return 0
+  fi
+  BYTES="$(wc -c < "${TARGET_FILE}" 2>/dev/null | tr -d '[:space:]' || echo 0)"
+  echo "${BYTES}"
+}
+
 log "start version=0.1.0 srcdir=${SCRIPT_DIR} args=$*"
 
-# Single-instance guard.
+CUR_BIN_STAMP="$(bin_stamp_for "${SCRIPT_DIR}/cratebridge")"
+
+# Single-instance guard (restart if on-disk launcher binary changed).
 if [ -f "${PID_FILE}" ]; then
   OLD_PID="$(cat "${PID_FILE}" 2>/dev/null || true)"
   if [ -n "${OLD_PID}" ] && kill -0 "${OLD_PID}" 2>/dev/null; then
-    log "already running pid=${OLD_PID}; sending USR1 to focus"
-    kill -USR1 "${OLD_PID}" 2>/dev/null || true
-    exit 0
+    OLD_BIN_STAMP="$(cat "${BIN_STAMP_FILE}" 2>/dev/null || true)"
+    if [ -n "${CUR_BIN_STAMP}" ] && [ "${CUR_BIN_STAMP}" = "${OLD_BIN_STAMP}" ]; then
+      log "already running pid=${OLD_PID}; sending USR1 to focus"
+      kill -USR1 "${OLD_PID}" 2>/dev/null || true
+      exit 0
+    fi
+    log "binary updated (${OLD_BIN_STAMP:-none} -> ${CUR_BIN_STAMP:-none}); restarting pid=${OLD_PID}"
+    kill -TERM "${OLD_PID}" 2>/dev/null || true
+    WAIT_STOP=0
+    while [ "${WAIT_STOP}" -lt 25 ] && kill -0 "${OLD_PID}" 2>/dev/null; do
+      sleep 0.1 2>/dev/null || sleep 1
+      WAIT_STOP=$((WAIT_STOP + 1))
+    done
+    if kill -0 "${OLD_PID}" 2>/dev/null; then
+      kill -KILL "${OLD_PID}" 2>/dev/null || true
+      WAIT_STOP=0
+      while [ "${WAIT_STOP}" -lt 10 ] && kill -0 "${OLD_PID}" 2>/dev/null; do
+        sleep 0.1 2>/dev/null || break
+        WAIT_STOP=$((WAIT_STOP + 1))
+      done
+    fi
   fi
-  rm -f "${PID_FILE}" 2>/dev/null || true
+  rm -f "${PID_FILE}" "${BIN_STAMP_FILE}" 2>/dev/null || true
 fi
 
 if ! stage_runtime || [ ! -x "${APP_BIN}" ]; then
@@ -220,9 +253,10 @@ if [ "${SHIM_OK}" -eq 1 ]; then
   "${APP_BIN}" --mode overlay --log "${LOG_FILE}" >> "${LOG_FILE}" 2>&1 &
   APP_PID=$!
   echo "${APP_PID}" > "${PID_FILE}" 2>/dev/null || true
+  printf '%s' "${CUR_BIN_STAMP}" > "${BIN_STAMP_FILE}" 2>/dev/null || true
   wait "${APP_PID}"
   RC=$?
-  rm -f "${PID_FILE}" "${HEARTBEAT_FILE}" 2>/dev/null || true
+  rm -f "${PID_FILE}" "${BIN_STAMP_FILE}" "${HEARTBEAT_FILE}" 2>/dev/null || true
   log "addin session exited rc=${RC}"
   printf 'state=stopped\nmode=addin\nrc=%s\n' "${RC}" > "${STATUS_FILE}" 2>/dev/null || true
   exit "${RC}"

@@ -69,7 +69,10 @@ bool parse_bpm_from_filename(const std::string& name, double& out_bpm) {
   return false;
 }
 
-bool parse_key_from_filename(const std::string& name, std::string& out_key) {
+}  // namespace
+
+bool BpmKeyAnalyzer::parse_key_from_filename(const std::string& name, std::string& out_key) {
+  out_key.clear();
   std::string stem = name;
   auto slash = stem.find_last_of("/\\");
   if (slash != std::string::npos) stem = stem.substr(slash + 1);
@@ -157,6 +160,8 @@ bool parse_key_from_filename(const std::string& name, std::string& out_key) {
   out_key = std::move(best_key);
   return true;
 }
+
+namespace {
 
 // Lightweight harmonic chromagram key estimator for tonal audio without key tags.
 // Gates strictly on duration >= 0.35 s, tonal chroma concentration, and Krumhansl
@@ -421,7 +426,7 @@ SampleMusicalInfo BpmKeyAnalyzer::analyze(const std::string& filename,
     info.key = meta.key_tag;
     info.key_confidence = 0.95f;
     info.key_source = ValueSource::Metadata;
-  } else if (std::string fn_key; parse_key_from_filename(filename, fn_key)) {
+  } else if (std::string fn_key; BpmKeyAnalyzer::parse_key_from_filename(filename, fn_key)) {
     info.key = fn_key;
     info.key_confidence = 0.75f;
     info.key_source = ValueSource::Filename;

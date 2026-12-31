@@ -63,7 +63,7 @@ Error PreviewPlayer::load_memory_buffer(const std::string& node_id,
   raw_decoded_ = std::move(buf);
   prepared_ = StereoFloatBuffer{};
   sample_info_ = info;
-  peaks_ = compute_waveform_peaks(raw_decoded_, 128);
+  peaks_ = compute_waveform_peaks(raw_decoded_, 512);
   set_live_warp(warp_settings, manual_pitch_semitones);
   warp_readout_ = WarpReadout{};
   position_sec_.store(0.0);
@@ -135,7 +135,7 @@ Error PreviewPlayer::load_and_prepare(RemoteSource& source, const Node& node,
   raw_decoded_ = std::move(decoded.value);
   sample_info_ = BpmKeyAnalyzer::analyze(
       node.name, meta_, raw_decoded_, manual_orig_bpm, manual_orig_key);
-  peaks_ = compute_waveform_peaks(raw_decoded_, 128);
+  peaks_ = compute_waveform_peaks(raw_decoded_, 512);
   set_live_warp(warp_settings, manual_pitch_semitones);
 
   // When Signalsmith is selected, real-time streaming runs inside play() directly
