@@ -271,4 +271,85 @@ if [ -f "${RUN_SYS_LOG}" ] && grep -q '^stop ' "${RUN_SYS_LOG}"; then
   exit 1
 fi
 
-echo "PASS: 90-mpc-addins.conf append/idempotency/seed/autorun/uninstall + Option B run.sh guard smoke tests"
+# Case 6: run.sh 1-step update handoff (CB_POST_UPDATE=1) & crash rollback tests.
+# 6a: Overlay RC=42 -> apply_staged_update() + CB_POST_UPDATE=1 preserves new VERSION and clears verify.pending.
+rm -rf "${RUN_TEST_DIR}/.update" "${RUN_APP_LOG}" "${RUN_SYS_LOG}" /tmp/cratebridge.update-rolled-back
+printf '0.1.1\n' > "${RUN_TEST_DIR}/VERSION"
+mkdir -p "${RUN_TEST_DIR}/.update/stage"
+printf '0.1.2\n' > "${RUN_TEST_DIR}/.update/stage/VERSION"
+cp "${RUN_SH}" "${RUN_TEST_DIR}/.update/stage/run.sh"
+cp "${RUN_TEST_DIR}/watchdog.sh" "${RUN_TEST_DIR}/.update/stage/watchdog.sh"
+printf 'version=0.1.2\ntag=v0.1.2\nstage_dir=%s\n' "${RUN_TEST_DIR}/.update/stage" > "${RUN_TEST_DIR}/.update/apply.ready"
+cat > "${RUN_TEST_DIR}/cratebridge" <<EOF
+#!/bin/sh
+echo "old \$*" >> "${RUN_APP_LOG}"
+exit 42
+EOF
+cat > "${RUN_TEST_DIR}/.update/stage/cratebridge" <<EOF
+#!/bin/sh
+echo "new \$*" >> "${RUN_APP_LOG}"
+rm -f "${RUN_TEST_DIR}/.update/verify.pending"
+exit 0
+EOF
+chmod +x "${RUN_TEST_DIR}/cratebridge" "${RUN_TEST_DIR}/.update/stage/cratebridge"
+printf 'abi=1\npid=%s\nw=800\nh=1280\nrot=270\n' "${MOCK_MPC_PID}" > "${RUN_READY}"
+PATH="${FAKE_BIN}:${PATH}" AZ0X_SCRIPT_SRCDIR="${RUN_TEST_DIR}" \
+  CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+  CB_PROC_ROOT="${RUN_PROC}" CB_SHIM_READY_FILE="${RUN_READY}" CB_STATUS_FILE="${RUN_STATUS}" \
+  CB_ADDIN_DST="${ADDIN_DST}" sh "${RUN_SH}" >/dev/null 2>&1
+[ "$(cat "${RUN_TEST_DIR}/VERSION")" = "0.1.2" ]
+[ ! -f "${RUN_TEST_DIR}/.update/apply.ready" ]
+[ ! -f "${RUN_TEST_DIR}/.update/verify.pending" ]
+grep -q '^old --mode overlay' "${RUN_APP_LOG}"
+grep -q '^new --mode overlay' "${RUN_APP_LOG}"
+
+# 6b: Stale verify.pending on non-post-update launch rolls back from .update/backup.
+rm -rf "${RUN_APP_LOG}" /tmp/cratebridge.update-rolled-back
+cat > "${RUN_TEST_DIR}/.update/backup/cratebridge" <<EOF
+#!/bin/sh
+echo "restored \$*" >> "${RUN_APP_LOG}"
+exit 0
+EOF
+chmod +x "${RUN_TEST_DIR}/.update/backup/cratebridge"
+: > "${RUN_TEST_DIR}/.update/verify.pending"
+PATH="${FAKE_BIN}:${PATH}" AZ0X_SCRIPT_SRCDIR="${RUN_TEST_DIR}" \
+  CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+  CB_PROC_ROOT="${RUN_PROC}" CB_SHIM_READY_FILE="${RUN_READY}" CB_STATUS_FILE="${RUN_STATUS}" \
+  sh "${RUN_SH}" >/dev/null 2>&1
+[ "$(cat "${RUN_TEST_DIR}/VERSION")" = "0.1.1" ]
+[ ! -f "${RUN_TEST_DIR}/.update/verify.pending" ]
+[ -f /tmp/cratebridge.update-rolled-back ]
+rm -f /tmp/cratebridge.update-rolled-back
+
+# 6c: Standalone RC=42 -> apply_staged_update() + CB_POST_UPDATE=1 updates & relaunches cleanly.
+rm -rf "${RUN_TEST_DIR}/.update" "${RUN_APP_LOG}" "${RUN_SYS_LOG}" "${RUN_READY}"
+rm -f "${RUN_PROC}/${MOCK_MPC_PID}/maps" "${RUN_SD}/acvs.service.d/90-mpc-addins.conf"
+printf '0.1.1\n' > "${RUN_TEST_DIR}/VERSION"
+mkdir -p "${RUN_TEST_DIR}/.update/stage"
+printf '0.1.2\n' > "${RUN_TEST_DIR}/.update/stage/VERSION"
+cp "${RUN_SH}" "${RUN_TEST_DIR}/.update/stage/run.sh"
+cp "${RUN_TEST_DIR}/watchdog.sh" "${RUN_TEST_DIR}/.update/stage/watchdog.sh"
+printf 'version=0.1.2\ntag=v0.1.2\nstage_dir=%s\n' "${RUN_TEST_DIR}/.update/stage" > "${RUN_TEST_DIR}/.update/apply.ready"
+cat > "${RUN_TEST_DIR}/cratebridge" <<EOF
+#!/bin/sh
+echo "old \$*" >> "${RUN_APP_LOG}"
+exit 42
+EOF
+cat > "${RUN_TEST_DIR}/.update/stage/cratebridge" <<EOF
+#!/bin/sh
+echo "new \$*" >> "${RUN_APP_LOG}"
+rm -f "${RUN_TEST_DIR}/.update/verify.pending"
+exit 0
+EOF
+chmod +x "${RUN_TEST_DIR}/cratebridge" "${RUN_TEST_DIR}/.update/stage/cratebridge"
+PATH="${FAKE_BIN}:${PATH}" AZ0X_SCRIPT_SRCDIR="${RUN_TEST_DIR}" \
+  CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+  CB_PROC_ROOT="${RUN_PROC}" CB_SHIM_READY_FILE="${RUN_READY}" CB_STATUS_FILE="${RUN_STATUS}" \
+  CB_SHIM_WAIT_RETRIES=0 CB_ADDIN_DST="${ADDIN_DST}" sh "${RUN_SH}" >/dev/null 2>&1
+[ "$(cat "${RUN_TEST_DIR}/VERSION")" = "0.1.2" ]
+[ ! -f "${RUN_TEST_DIR}/.update/apply.ready" ]
+[ ! -f "${RUN_TEST_DIR}/.update/verify.pending" ]
+grep -q '^old --mode takeover' "${RUN_APP_LOG}"
+grep -q '^new --mode takeover' "${RUN_APP_LOG}"
+
+echo "PASS: 90-mpc-addins.conf append/idempotency/seed/autorun/uninstall + Option B + update handoff smoke tests"

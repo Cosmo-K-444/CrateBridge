@@ -222,6 +222,8 @@ apply_staged_update() {
     preserve_copy_tree "${UPD_DIR}/backup" "${SCRIPT_DIR}" || true
     return 1
   }
+  chmod +x "${SCRIPT_DIR}/cratebridge" "${SCRIPT_DIR}/cratebridge-daemon" \
+    "${SCRIPT_DIR}/run.sh" "${SCRIPT_DIR}/watchdog.sh" 2>/dev/null || true
 
   if [ "${DAEMON_CHANGED}" -eq 1 ] && command -v systemctl >/dev/null 2>&1; then
     if systemctl is-active --quiet cratebridge-daemon.service 2>/dev/null; then
@@ -298,7 +300,11 @@ if [ "${1:-}" = "--apply-update" ]; then
   exit $?
 fi
 
-rollback_update_if_pending
+POST_UPDATE="${CB_POST_UPDATE:-0}"
+export CB_POST_UPDATE=0
+if [ "${POST_UPDATE}" != "1" ]; then
+  rollback_update_if_pending
+fi
 
 CUR_BIN_STAMP="$(bin_stamp_for "${SCRIPT_DIR}/cratebridge")"
 
@@ -411,8 +417,12 @@ SHIM_OK=0
 if shim_ready_matches_mpc; then
   SHIM_OK=1
 elif dispswap_guard_active; then
+  WAIT_LIMIT="${SHIM_WAIT_RETRIES}"
+  if [ "${POST_UPDATE}" = "1" ] && [ "${WAIT_LIMIT}" -lt 8 ]; then
+    WAIT_LIMIT=8
+  fi
   WAIT_I=0
-  while [ "${WAIT_I}" -lt "${SHIM_WAIT_RETRIES}" ]; do
+  while [ "${WAIT_I}" -lt "${WAIT_LIMIT}" ]; do
     sleep 1
     WAIT_I=$((WAIT_I + 1))
     if shim_ready_matches_mpc; then
@@ -436,7 +446,7 @@ if [ "${SHIM_OK}" -eq 1 ]; then
   log "addin session exited rc=${RC}"
   if [ "${RC}" -eq 42 ] && [ -f "${SCRIPT_DIR}/.update/apply.ready" ]; then
     if apply_staged_update; then
-      exec sh "${SCRIPT_DIR}/run.sh"
+      exec env CB_POST_UPDATE=1 sh "${SCRIPT_DIR}/run.sh"
     fi
   fi
   if [ "${RC}" -eq 43 ]; then
@@ -523,8 +533,17 @@ WD_PID=$!
 
 wait "${APP_PID}"
 RC=$?
+UPDATE_APPLIED=0
+if [ "${RC}" -eq 42 ] && [ -f "${SCRIPT_DIR}/.update/apply.ready" ]; then
+  if apply_staged_update; then
+    UPDATE_APPLIED=1
+  fi
+fi
 cleanup_standalone "${RC}"
 trap - INT TERM HUP
+if [ "${UPDATE_APPLIED}" -eq 1 ]; then
+  exec env CB_POST_UPDATE=1 sh "${SCRIPT_DIR}/run.sh"
+fi
 if [ "${RC}" -eq 43 ]; then
   perform_uninstall
   exit 0

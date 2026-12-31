@@ -12075,9 +12075,10 @@ void AppUi::start_background_update_check() {
   update_cancel_.store(false);
   update_busy_.store(true);
   const bool do_auto = state_.settings.auto_update;
+  const bool rolled_back = update_rolled_back_;
   const std::string ldir = state_.launcher_dir;
 
-  update_worker_thread_ = std::thread([this, do_auto, ldir]() {
+  update_worker_thread_ = std::thread([this, do_auto, rolled_back, ldir]() {
     std::optional<ReleaseInfo> rel;
     Error cerr = AppUpdater::check_latest_stable_release(rel, 8);
     if (!cerr.ok() || !rel.has_value() ||
@@ -12090,7 +12091,7 @@ void AppUi::start_background_update_check() {
     }
 
     ReleaseInfo found = *rel;
-    if (do_auto && !ldir.empty() && !update_cancel_.load()) {
+    if (do_auto && !rolled_back && !ldir.empty() && !update_cancel_.load()) {
       post_ui_update([this, found]() {
         latest_release_ = found;
         update_available_ = true;
@@ -12126,8 +12127,10 @@ void AppUi::start_background_update_check() {
       update_busy_.store(false);
       latest_release_ = found;
       update_available_ = true;
-      update_status_text_ = "Update " + found.tag + " available";
-      if (state_.settings.update_notifications) {
+      update_status_text_ = update_rolled_back_
+          ? ("Update rolled back (" + found.tag + " available)")
+          : ("Update " + found.tag + " available");
+      if (state_.settings.update_notifications && !update_rolled_back_) {
         show_transient_status("Update " + found.tag + " available", 4000u);
       }
       update_settings_ui();
