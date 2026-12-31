@@ -246,4 +246,79 @@ Error apply_settings_bundle_to_disk(const SettingsBundle& bundle,
   return Error::success();
 }
 
+bool rescue_preserved_launcher_data(const std::string& target_dir,
+                                    const std::vector<std::string>& candidate_dirs) {
+  if (target_dir.empty()) return false;
+  std::error_code ec;
+  fs::path tgt(target_dir);
+  if (fs::is_regular_file(tgt / "cratebridge.vault", ec)) {
+    return false;
+  }
+  if (fs::is_regular_file(tgt / "cratebridge-settings.json", ec)) {
+    auto cur_s = AppSettings::load_from_file((tgt / "cratebridge-settings.json").string());
+    if (cur_s.ok() && !cur_s.value.profiles.empty()) {
+      return false;
+    }
+  }
+
+  fs::path tgt_canon = fs::weakly_canonical(tgt, ec);
+  if (ec) tgt_canon = tgt;
+
+  fs::path best_dir;
+  fs::file_time_type best_mtime{};
+  bool have_best = false;
+  for (const auto& cand_str : candidate_dirs) {
+    if (cand_str.empty()) continue;
+    fs::path cand(cand_str);
+    if (!fs::is_directory(cand, ec)) continue;
+    fs::path cand_canon = fs::weakly_canonical(cand, ec);
+    if (ec) cand_canon = cand;
+    if (cand_canon == tgt_canon) continue;
+
+    bool has_vault = fs::is_regular_file(cand / "cratebridge.vault", ec);
+    bool has_profiles = false;
+    if (!has_vault && fs::is_regular_file(cand / "cratebridge-settings.json", ec)) {
+      auto cs = AppSettings::load_from_file((cand / "cratebridge-settings.json").string());
+      has_profiles = cs.ok() && !cs.value.profiles.empty();
+    }
+    if (!has_vault && !has_profiles) continue;
+
+    fs::file_time_type mt{};
+    if (has_vault) {
+      mt = fs::last_write_time(cand / "cratebridge.vault", ec);
+    } else {
+      mt = fs::last_write_time(cand / "cratebridge-settings.json", ec);
+    }
+    if (!have_best || (!ec && mt > best_mtime)) {
+      best_dir = cand;
+      best_mtime = mt;
+      have_best = true;
+    }
+  }
+  if (!have_best) return false;
+
+  bool copied_any = false;
+  for (const char* fname : {
+           "cratebridge-settings.json",
+           "cratebridge-tags.json",
+           "cratebridge.vault",
+           "cratebridge.autounlock",
+       }) {
+    fs::path src_f = best_dir / fname;
+    if (!fs::is_regular_file(src_f, ec)) continue;
+    std::ifstream ifs(src_f, std::ios::binary);
+    if (!ifs) continue;
+    std::string body((std::istreambuf_iterator<char>(ifs)),
+                     std::istreambuf_iterator<char>());
+    fs::path dst_f = tgt / fname;
+    if (fs::is_regular_file(dst_f, ec)) {
+      if (!backup_existing_file(dst_f.string()).ok()) continue;
+    }
+    if (atomic_write_text_file(dst_f.string(), body).ok()) {
+      copied_any = true;
+    }
+  }
+  return copied_any;
+}
+
 }  // namespace cratebridge

@@ -18,8 +18,10 @@
 #include "core/app_state.hpp"
 #include "core/app_updater.hpp"
 #include "core/logger.hpp"
+#include "core/settings_bundle.hpp"
 #include "core/source_registry.hpp"
 #include "kit-builder/kit_builder.hpp"
+#include "local/local_source.hpp"
 #include "platform/drm_evdev.hpp"
 #include "platform/overlay_backend.hpp"
 #include "platform/rawmidi_input.hpp"
@@ -159,6 +161,26 @@ int main(int argc, char** argv) {
 
   // Load persisted settings (profiles contain opaque vault keys only, never passwords).
   auto loaded = cratebridge::AppSettings::load_from_file(state.settings_path);
+  std::error_code v_ec;
+  const bool need_rescue =
+      explicit_settings_path.empty() &&
+      !std::filesystem::is_regular_file(vault_path, v_ec) &&
+      (!loaded.ok() || loaded.value.profiles.empty());
+  if (need_rescue) {
+    std::vector<std::string> rescue_cands;
+    for (const auto& drv : cratebridge::LocalSource::discover_drives()) {
+      if (drv.present && !drv.mount_path.empty()) {
+        rescue_cands.push_back(
+            (std::filesystem::path(drv.mount_path) / "Launchers" / "CrateBridge").string());
+      }
+    }
+    if (cratebridge::rescue_preserved_launcher_data(persist_dir, rescue_cands)) {
+      cratebridge::Logger::instance().log(
+          cratebridge::LogLevel::Info, "settings",
+          "rescued preserved user data into " + persist_dir);
+      loaded = cratebridge::AppSettings::load_from_file(state.settings_path);
+    }
+  }
   if (loaded.ok()) {
     state.settings = std::move(loaded.value);
     cratebridge::Logger::instance().log(

@@ -491,6 +491,19 @@ else
   log "WARN: systemctl not found; standalone MPC stop unverified on this host"
 fi
 
+# Fresh install / post-uninstall: auto-install startup add-ins unless user opted out,
+# so watchdog restore starts acvs with overlay + VFS + audio loaded for all next launches.
+PLACES_DISABLED_FILE="/data/cratebridge-places.disabled"
+OVERLAY_TOAST_FLAG="/tmp/cratebridge.overlay-installed-toast"
+if [ ! -f "${PLACES_DISABLED_FILE}" ] && [ -f "${SCRIPT_DIR}/startup-addin/install-addin.sh" ]; then
+  if sh "${SCRIPT_DIR}/startup-addin/install-addin.sh" --install >> "${LOG_FILE}" 2>&1; then
+    : > "${OVERLAY_TOAST_FLAG}" 2>/dev/null || true
+    log "auto-installed startup add-in (overlay active on MPC restore)"
+  else
+    log "WARN: auto-install of startup add-in returned nonzero"
+  fi
+fi
+
 ORPHAN_PIDS="$(detect_orphaned_mpc | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
 if [ -n "${ORPHAN_PIDS}" ]; then
   log "ERROR: orphaned MPC process still running (pids=${ORPHAN_PIDS}); aborting standalone takeover to avoid killing it or DRM Permission denied"

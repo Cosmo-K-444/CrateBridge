@@ -3792,6 +3792,119 @@ void test_settings_bundle_export_import() {
     CHECK(sec.ok() && sec.value == "s3cr3t");
   }
 
+  // 6. rescue_preserved_launcher_data rescues vault/profiles/tags from another drive.
+  {
+    const fs::path usb_launcher = tmp / "usb" / "Launchers" / "CrateBridge";
+    const fs::path int_launcher = tmp / "internal" / "Launchers" / "CrateBridge";
+    fs::create_directories(usb_launcher);
+    fs::create_directories(int_launcher);
+
+    AppSettings usb_s;
+    SourceProfile sp;
+    sp.id = "smb-1";
+    sp.kind = SourceKind::Smb;
+    sp.host = "192.168.1.50";
+    sp.share = "Samples";
+    usb_s.profiles.push_back(sp);
+    usb_s.favorites.push_back(FavoriteEntry{false, "smb:smb-1", "smb-1", "", "Drums", "Drums", true});
+    CHECK(usb_s.save_to_file((usb_launcher / "cratebridge-settings.json").string()).ok());
+    CHECK(src_tags.save_to_file((usb_launcher / "cratebridge-tags.json").string()).ok());
+    std::error_code cec;
+    fs::copy_file(src_vault_path, usb_launcher / "cratebridge.vault", cec);
+    CHECK(!cec);
+    fs::copy_file(src_auto_path, usb_launcher / "cratebridge.autounlock", cec);
+    CHECK(!cec);
+
+    // Internal launcher has a stale settings file (profiles empty) and no vault.
+    AppSettings stale_s;
+    stale_s.preview_volume = 0.28f;
+    CHECK(stale_s.save_to_file((int_launcher / "cratebridge-settings.json").string()).ok());
+
+    CHECK(rescue_preserved_launcher_data(int_launcher.string(), {usb_launcher.string()}));
+    CHECK(fs::exists(int_launcher / "cratebridge-settings.json.bak"));
+    CHECK(fs::exists(int_launcher / "cratebridge.vault"));
+    CHECK(fs::exists(int_launcher / "cratebridge.autounlock"));
+    auto rescued_s = AppSettings::load_from_file((int_launcher / "cratebridge-settings.json").string());
+    CHECK(rescued_s.ok() && rescued_s.value.profiles.size() == 1);
+    // Already-populated target must NOT be overwritten on subsequent launches.
+    CHECK(!rescue_preserved_launcher_data(int_launcher.string(), {usb_launcher.string()}));
+  }
+
+  // 7. AppUi::import_settings_from_node with LocalSource relative Node::id + browse_spots + vault reload.
+  {
+    const fs::path imp_drive = tmp / "imp_drive";
+    const fs::path exp_dir = imp_drive / "ExportSettings";
+    fs::create_directories(exp_dir);
+    AppSettings exp_s;
+    exp_s.preview_volume = 0.63f;
+    exp_s.browse_spots["src_b"] = BrowseSpot{"sub_folder", 4, 88};
+    SourceProfile imp_p;
+    imp_p.id = "smb-9";
+    imp_p.kind = SourceKind::Smb;
+    imp_p.host = "192.168.1.51";
+    imp_p.share = "BackupShare";
+    exp_s.profiles.push_back(imp_p);
+    auto bundle_res =
+        export_settings_bundle_json(exp_s, src_tags, src_vault_path.string(), true);
+    CHECK(bundle_res.ok());
+    const fs::path bundle_file = exp_dir / "cratebridge-backup2.json";
+    {
+      std::ofstream bofs(bundle_file, std::ios::binary | std::ios::trunc);
+      bofs << bundle_res.value;
+      CHECK(static_cast<bool>(bofs));
+    }
+
+    AppState imp_state;
+    imp_state.launcher_dir = (tmp / "imp_app").string();
+    imp_state.settings_path = (tmp / "imp_app" / "cratebridge-settings.json").string();
+    imp_state.tags_path = (tmp / "imp_app" / "cratebridge-tags.json").string();
+    imp_state.vault_path = (tmp / "imp_app" / "cratebridge.vault").string();
+    fs::create_directories(imp_state.launcher_dir);
+    CredentialVault imp_vault(imp_state.vault_path,
+                              (tmp / "imp_app" / "cratebridge.autounlock").string());
+    CHECK(imp_vault.create_or_unlock("old-empty").ok());
+    CHECK(imp_vault.is_unlocked());
+
+    auto imp_audio = create_audio_output();
+    PreviewCache imp_cache(8 * 1024 * 1024);
+    PreviewPlayer imp_player(imp_cache, *imp_audio);
+    DrmEvdevBackend imp_drm;
+    imp_drm.initialize_headless(1280, 800, "test");
+    RawMidiInput imp_midi;
+    TransferQueue imp_tq;
+    KitBuilder imp_kit("imp");
+    auto imp_reg = SourceRegistry::create_default();
+    AppServices imp_svc{&imp_reg, imp_audio.get(), &imp_cache, &imp_player, &imp_tq,
+                        &imp_kit, &imp_vault, nullptr, &imp_drm, &imp_midi};
+    AppUi imp_ui(imp_state, imp_svc);
+    imp_ui.attach_display(&imp_drm);
+    CHECK(imp_ui.initialize());
+
+    auto ls = std::make_shared<LocalSource>(imp_drive.string(), "DriveImp");
+    SourceProfile lpr;
+    lpr.kind = SourceKind::Local;
+    lpr.share = imp_drive.string();
+    CHECK(ls->connect(lpr, {}).ok());
+    Node rel_node{"ExportSettings/cratebridge-backup2.json",
+                  "cratebridge-backup2.json",
+                  "ExportSettings",
+                  NodeKind::File,
+                  fs::file_size(bundle_file)};
+    imp_ui.import_settings_from_node(ls, true, imp_drive.string(), imp_drive.string(), rel_node);
+    for (int i = 0; i < 60 && imp_state.settings.profiles.empty(); ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+      imp_ui.tick(16);
+    }
+    CHECK(imp_state.settings.profiles.size() == 1);
+    CHECK(imp_state.settings.browse_spots["src_b"].dir_id == "sub_folder");
+    CHECK(!imp_vault.is_unlocked());  // Vault locked after importing new CBVAULT1 blob.
+    imp_ui.shutdown();
+    auto saved_after_shutdown = AppSettings::load_from_file(imp_state.settings_path);
+    CHECK(saved_after_shutdown.ok());
+    CHECK(saved_after_shutdown.value.browse_spots["src_b"].dir_id == "sub_folder");
+    imp_drm.shutdown();
+  }
+
   fs::remove_all(tmp);
 }
 

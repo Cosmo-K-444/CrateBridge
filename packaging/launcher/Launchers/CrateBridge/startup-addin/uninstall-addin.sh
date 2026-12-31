@@ -203,13 +203,14 @@ rm -rf "${VFS_RUNTIME_DIR}"
 rm -rf "${ADDIN_DST}"
 rm -rf "/run/cratebridge-page" 2>/dev/null || true
 rm -rf "/storage/MPC Documents/Devices/CrateBridge Restore"
-rm -f /data/cratebridge-launcher.path /data/cratebridge-places.readonly
+rm -f /tmp/cratebridge-launcher.path /data/cratebridge-launcher.path /data/cratebridge-places.readonly /data/cratebridge-places.disabled
 rm -f /tmp/cratebridge-addin.active /tmp/cratebridge-addin.boundary-checked \
       /tmp/cratebridge-daemon.sock /tmp/cratebridge-boot-restarted
 rm -rf /tmp/cratebridge-runtime /tmp/cratebridge-vfs-cache /tmp/cratebridge-ort /tmp/cratebridge-stems*
 rm -f /tmp/cratebridge.pid /tmp/cratebridge.bin-stamp /tmp/cratebridge.heartbeat \
       /tmp/cratebridge.status /tmp/cratebridge.wd-stop /tmp/cratebridge.restored* \
       /tmp/cratebridge.reboot-mpc-required /tmp/cratebridge.update-rolled-back \
+      /tmp/cratebridge.overlay-installed-toast /tmp/cratebridge.uninstall-request \
       /tmp/cb-vfs.log /tmp/cb-dispswap.log /tmp/cb-stall.log
 
 if [ "${PURGE_DATA}" -eq 1 ]; then

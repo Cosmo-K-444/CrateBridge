@@ -1084,6 +1084,12 @@ void AppUi::probe_boot_persistence_state() {
 }
 
 void AppUi::apply_boot_persistence(bool enable_boot, bool allow_save) {
+#ifndef _WIN32
+  std::error_code bec;
+  if (enable_boot) {
+    fs::remove("/data/cratebridge-places.disabled", bec);
+  }
+#endif
   std::string ldir = boot_launcher_dir();
   std::string cmd;
   if (enable_boot) {
@@ -1099,6 +1105,12 @@ void AppUi::apply_boot_persistence(bool enable_boot, bool allow_save) {
     int exit_rc = raw_rc;
 #ifndef _WIN32
     if (raw_rc >= 0 && WIFEXITED(raw_rc)) exit_rc = WEXITSTATUS(raw_rc);
+    if (exit_rc == 0 && !enable_boot) {
+      std::error_code dec;
+      if (fs::is_directory("/data", dec)) {
+        (void)atomic_write_text_file("/data/cratebridge-places.disabled", "1\n");
+      }
+    }
 #endif
     post_ui_update([this, exit_rc, enable_boot, allow_save]() {
       if (exit_rc == 0) {
@@ -12026,6 +12038,10 @@ void AppUi::start_background_update_check() {
   update_checked_once_ = true;
 
   std::error_code ec;
+  if (fs::is_regular_file("/tmp/cratebridge.overlay-installed-toast", ec)) {
+    fs::remove("/tmp/cratebridge.overlay-installed-toast", ec);
+    show_transient_status("Overlay add-in installed for next launch", 5000u);
+  }
   if (fs::is_regular_file("/tmp/cratebridge.reboot-mpc-required", ec)) {
     update_reboot_mpc_req_ = true;
     fs::remove("/tmp/cratebridge.reboot-mpc-required", ec);
@@ -12397,7 +12413,6 @@ void AppUi::import_settings_from_node(std::shared_ptr<RemoteSource> src,
                                       const std::string& local_root,
                                       const std::string& profile_id,
                                       const Node& file_node) {
-  (void)local_root;
   (void)profile_id;
   if (!src) return;
   if (file_node.size > 8ull * 1024ull * 1024ull) {
@@ -12409,15 +12424,35 @@ void AppUi::import_settings_from_node(std::shared_ptr<RemoteSource> src,
   const std::string vault_path = state_.vault_path;
   set_status_text("Importing " + file_node.name + "...");
 
-  enqueue_worker_task([this, src, is_local, file_node, settings_path, tags_path, vault_path]() {
+  enqueue_worker_task([this, src, is_local, local_root, file_node, settings_path, tags_path, vault_path]() {
     std::string raw;
     Error rerr;
     if (is_local) {
-      std::ifstream ifs(file_node.id, std::ios::binary);
-      if (!ifs) {
-        rerr = Error::make(ErrorCode::IoError, "Cannot open local file");
-      } else {
-        raw.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+      std::string open_path = file_node.id;
+      if (!local_root.empty()) {
+        auto norm = normalize_relative_path(file_node.id);
+        if (!norm.ok() || norm.value.empty()) {
+          rerr = Error::make(ErrorCode::InvalidPath, "Invalid backup file path");
+        } else {
+          std::error_code ec;
+          fs::path canon_root = fs::weakly_canonical(local_root, ec);
+          if (ec) canon_root = fs::path(local_root);
+          fs::path full = canon_root / fs::path(norm.value);
+          fs::path canon_full = fs::weakly_canonical(full, ec);
+          if (ec || !is_within_root(canon_root.string(), canon_full.string())) {
+            rerr = Error::make(ErrorCode::InvalidPath, "Backup path escapes drive root");
+          } else {
+            open_path = canon_full.string();
+          }
+        }
+      }
+      if (rerr.ok()) {
+        std::ifstream ifs(open_path, std::ios::binary);
+        if (!ifs) {
+          rerr = Error::make(ErrorCode::IoError, "Cannot open local file");
+        } else {
+          raw.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        }
       }
     } else {
       std::error_code ec;
@@ -12461,6 +12496,7 @@ void AppUi::import_settings_from_node(std::shared_ptr<RemoteSource> src,
 
     post_ui_update([this, bundle = std::move(parsed.value), fname = file_node.name]() mutable {
       state_.settings = std::move(bundle.settings);
+      browse_spots_ = state_.settings.browse_spots;
       if (bundle.has_tags) {
         if (state_.tags_mutex) {
           std::lock_guard<std::mutex> lock(*state_.tags_mutex);
@@ -12468,6 +12504,27 @@ void AppUi::import_settings_from_node(std::shared_ptr<RemoteSource> src,
         } else {
           state_.tags = std::move(bundle.tags);
         }
+      }
+      if (bundle.has_vault && svc_.vault) {
+        svc_.vault->lock();
+        if (state_.settings.vault_dont_ask_again && svc_.vault->is_dont_ask_again_enabled()) {
+          (void)svc_.vault->try_auto_unlock();
+        }
+#if CRATEBRIDGE_HAVE_LVGL
+        const bool vu = svc_.vault->is_unlocked();
+        if (vault_status_label_) {
+          lv_label_set_text(static_cast<lv_obj_t*>(vault_status_label_),
+                            vu ? "Vault: UNLOCKED" : "Vault: LOCKED");
+          lv_obj_set_style_text_color(static_cast<lv_obj_t*>(vault_status_label_),
+                                      lv_color_hex(vu ? kColText : kColMuted), 0);
+        }
+        if (vault_auto_sw_) {
+          const bool da = state_.settings.vault_dont_ask_again &&
+                          svc_.vault->is_dont_ask_again_enabled();
+          if (da) lv_obj_add_state(static_cast<lv_obj_t*>(vault_auto_sw_), LV_STATE_CHECKED);
+          else lv_obj_remove_state(static_cast<lv_obj_t*>(vault_auto_sw_), LV_STATE_CHECKED);
+        }
+#endif
       }
       preview_volume_ = std::clamp(state_.settings.preview_volume, 0.0f, 1.0f);
       if (svc_.player) {
@@ -12486,6 +12543,7 @@ void AppUi::import_settings_from_node(std::shared_ptr<RemoteSource> src,
         else lv_obj_remove_state(sw, LV_STATE_CHECKED);
       }
 #endif
+      update_top_bar();
       update_favorites_sidebar_visibility();
       rebuild_sidebar_drives();
       rebuild_sidebar_mounts();

@@ -41,4 +41,9 @@ Error apply_settings_bundle_to_disk(const SettingsBundle& bundle,
                                     const std::string& tags_path,
                                     const std::string& vault_path = {});
 
+// When target_dir lacks a vault and has no profiles, rescues preserved settings/tags/vault/autounlock
+// from another drive's Launchers/CrateBridge folder (backing up replaced files to .bak).
+bool rescue_preserved_launcher_data(const std::string& target_dir,
+                                    const std::vector<std::string>& candidate_dirs);
+
 }  // namespace cratebridge
