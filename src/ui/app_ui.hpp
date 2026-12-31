@@ -709,6 +709,9 @@ class AppUi {
   std::string stems_pick_tag_name_;
   std::vector<Node> stems_pick_entries_;
   std::uint64_t stems_pick_gen_ = 0;
+  std::string stems_pick_selected_id_;
+  std::string stems_pick_last_tap_id_;
+  std::uint32_t stems_pick_last_tap_ms_ = 0;
 
   // Lightweight inline waveform peak + metadata cache (~1.1 KB/file, capped).
   mutable std::mutex peak_mutex_;

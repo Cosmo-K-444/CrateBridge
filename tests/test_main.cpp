@@ -3211,10 +3211,13 @@ void test_vault_controls_ui_web_and_kit_builder() {
         br_ui.handle_control_event(MappedEvent{ControlAction::AdjustPitchSemi, 3, false});
         CHECK(br_ui.pitch_override_semitones() == 4);
 
-        // Save dialog double-click subfolder selection helper (first tap selects, second <=500ms opens).
+        // Save dialog double-click subfolder selection helper (first tap selects, second <=500ms opens, <80ms bounce ignored).
         std::string dt_last;
         std::uint32_t dt_ms = 0;
         CHECK(!AppUi::evaluate_double_tap("Drums/Kicks", dt_last, dt_ms, 1000u, 500u));
+        CHECK(dt_last == "Drums/Kicks" && dt_ms == 1000u);
+        CHECK(!AppUi::evaluate_double_tap("Drums/Kicks", dt_last, dt_ms, 1000u, 500u));  // same-tick bounce
+        CHECK(!AppUi::evaluate_double_tap("Drums/Kicks", dt_last, dt_ms, 1030u, 500u));  // <80ms bounce
         CHECK(dt_last == "Drums/Kicks" && dt_ms == 1000u);
         CHECK(AppUi::evaluate_double_tap("Drums/Kicks", dt_last, dt_ms, 1300u, 500u));
         CHECK(dt_last.empty());

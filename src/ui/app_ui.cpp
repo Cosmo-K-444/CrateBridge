@@ -270,6 +270,24 @@ lv_obj_t* make_btn(lv_obj_t* parent, const char* text, int w, int h,
   return b;
 }
 
+void set_modal_row_selected(lv_obj_t* row, bool selected,
+                            std::uint32_t unsel_top, std::uint32_t unsel_bot) {
+  if (!row) return;
+  lv_obj_set_style_bg_color(row, lv_color_hex(selected ? kColSelBg : unsel_top), 0);
+  lv_obj_set_style_bg_grad_color(row, lv_color_hex(selected ? kColSelBg : unsel_bot), 0);
+  lv_obj_set_style_border_color(row, lv_color_hex(selected ? kColAccent : kColBorder), 0);
+}
+
+void select_modal_row(lv_obj_t* list, lv_obj_t* selected_row,
+                      std::uint32_t unsel_top, std::uint32_t unsel_bot) {
+  if (!list) return;
+  const std::uint32_t cnt = lv_obj_get_child_count(list);
+  for (std::uint32_t i = 0; i < cnt; ++i) {
+    lv_obj_t* ch = lv_obj_get_child(list, static_cast<std::int32_t>(i));
+    set_modal_row_selected(ch, ch == selected_row, unsel_top, unsel_bot);
+  }
+}
+
 lv_obj_t* make_lbl(lv_obj_t* parent, const char* text, std::uint32_t color) {
   lv_obj_t* l = lv_label_create(parent);
   lv_label_set_text(l, text);
@@ -2695,6 +2713,9 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     if (!self || !self->copy_step_folders_) return;
     if (self->copy_dest_cur_dir_.empty()) {
       self->copy_step_folders_ = false;
+      self->copy_dest_selected_dir_.clear();
+      self->copy_dest_last_tap_dir_.clear();
+      self->copy_dest_last_tap_ms_ = 0;
       self->copy_list_gen_++;
       self->rebuild_copy_dest_modal_contents();
     } else {
@@ -3022,6 +3043,9 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_t* pk_back = make_btn(spk, LV_SYMBOL_LEFT " Back", 104, 34, kColPanel, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     if (!self || self->stems_pick_mode_ == StemsPickMode::RootList) return;
+    self->stems_pick_selected_id_.clear();
+    self->stems_pick_last_tap_id_.clear();
+    self->stems_pick_last_tap_ms_ = 0;
     if (self->stems_pick_mode_ == StemsPickMode::Favorites ||
         self->stems_pick_mode_ == StemsPickMode::TagsFolders) {
       self->stems_pick_mode_ = StemsPickMode::RootList;
@@ -4606,23 +4630,34 @@ void AppUi::rebuild_copy_dest_modal_contents() {
       std::string root_id;
       std::string label;
       std::string start_dir;
+      std::string tap_key;
     };
     auto add_dest = [&](const std::string& display, bool is_local, bool read_only,
                         const std::string& root_id, const std::string& label,
                         const std::string& start_dir) {
-      lv_obj_t* b = make_btn(list, display.c_str(), 524, 44, kColCard, [](lv_event_t* e) {
+      const std::string tap_key = std::string(is_local ? "local:" : "smb:") + root_id;
+      const bool is_sel = (!tap_key.empty() && tap_key == copy_dest_selected_dir_);
+      lv_obj_t* b = make_btn(list, display.c_str(), 524, 44, is_sel ? kColSelBg : kColCard, [](lv_event_t* e) {
         auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
         auto* target = static_cast<lv_obj_t*>(lv_event_get_target(e));
         auto* d = static_cast<DestChoice*>(lv_obj_get_user_data(target));
         if (!self || !d) return;
-        self->copy_step_folders_ = true;
-        self->copy_dest_is_local_ = d->is_local;
-        self->copy_dest_read_only_ = d->read_only;
-        self->copy_dest_root_id_ = d->root_id;
-        self->copy_dest_label_ = d->label;
-        self->copy_dest_cur_dir_ = d->start_dir;
-        self->refresh_copy_dest_folders();
+        if (AppUi::evaluate_double_tap(d->tap_key, self->copy_dest_last_tap_dir_,
+                                       self->copy_dest_last_tap_ms_, self->ui_clock_ms_, 500u)) {
+          self->copy_step_folders_ = true;
+          self->copy_dest_is_local_ = d->is_local;
+          self->copy_dest_read_only_ = d->read_only;
+          self->copy_dest_root_id_ = d->root_id;
+          self->copy_dest_label_ = d->label;
+          self->copy_dest_cur_dir_ = d->start_dir;
+          self->refresh_copy_dest_folders();
+          return;
+        }
+        self->copy_dest_selected_dir_ = d->tap_key;
+        select_modal_row(static_cast<lv_obj_t*>(self->modal_copy_dest_list_),
+                         target, kColBtnHi, kColCard);
       }, this);
+      set_modal_row_selected(b, is_sel, kColBtnHi, kColCard);
       lv_obj_t* lbl = lv_obj_get_child(b, 0);
       if (lbl) {
         lv_obj_set_width(lbl, 500);
@@ -4630,7 +4665,7 @@ void AppUi::rebuild_copy_dest_modal_contents() {
         lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_DOTS);
         lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 4, 0);
       }
-      lv_obj_set_user_data(b, new DestChoice{is_local, read_only, root_id, label, start_dir});
+      lv_obj_set_user_data(b, new DestChoice{is_local, read_only, root_id, label, start_dir, tap_key});
       lv_obj_add_event_cb(b, [](lv_event_t* e) {
         delete static_cast<DestChoice*>(
             lv_obj_get_user_data(static_cast<lv_obj_t*>(lv_event_get_target(e))));
@@ -4687,19 +4722,10 @@ void AppUi::rebuild_copy_dest_modal_contents() {
         return;
       }
       self->copy_dest_selected_dir_ = clean_id;
-      if (self->modal_copy_dest_list_) {
-        lv_obj_t* lst = static_cast<lv_obj_t*>(self->modal_copy_dest_list_);
-        const std::uint32_t cnt = lv_obj_get_child_count(lst);
-        for (std::uint32_t ci = 0; ci < cnt; ++ci) {
-          lv_obj_t* ch = lv_obj_get_child(lst, static_cast<std::int32_t>(ci));
-          auto* cid = ch ? static_cast<std::string*>(lv_obj_get_user_data(ch)) : nullptr;
-          const bool sel = (cid && clean_subpath(*cid) == clean_id);
-          lv_obj_set_style_bg_color(ch, lv_color_hex(sel ? kColSelBg : kColCard), 0);
-          lv_obj_set_style_border_color(ch, lv_color_hex(sel ? kColAccent : kColBorder), 0);
-        }
-      }
+      select_modal_row(static_cast<lv_obj_t*>(self->modal_copy_dest_list_),
+                       target, kColBtnHi, kColCard);
     }, this);
-    lv_obj_set_style_border_color(b, lv_color_hex(is_sel ? kColAccent : kColBorder), 0);
+    set_modal_row_selected(b, is_sel, kColBtnHi, kColCard);
     lv_obj_t* lbl = lv_obj_get_child(b, 0);
     if (lbl) {
       lv_obj_set_width(lbl, 500);
@@ -8873,10 +8899,17 @@ bool AppUi::evaluate_double_tap(const std::string& item_id,
                                 std::uint32_t& last_ms,
                                 std::uint32_t now_ms,
                                 std::uint32_t window_ms) {
-  if (!item_id.empty() && item_id == last_id && (now_ms - last_ms) <= window_ms) {
-    last_id.clear();
-    last_ms = 0;
-    return true;
+  constexpr std::uint32_t kMinBounceMs = 80u;
+  if (!item_id.empty() && item_id == last_id) {
+    const std::uint32_t dt = now_ms - last_ms;
+    if (dt < kMinBounceMs) {
+      return false;
+    }
+    if (dt <= window_ms) {
+      last_id.clear();
+      last_ms = 0;
+      return true;
+    }
   }
   last_id = item_id;
   last_ms = now_ms;
@@ -9425,6 +9458,25 @@ void AppUi::start_stems_separation(bool bypass_long_guard) {
     }
     std::string ort_err;
     if (!onnx_runtime_available(nullptr, &ort_err)) {
+      if (!stems_runtime_status_.installed) {
+        if (stems_runtime_spec_.files.empty()) {
+          ModelCatalog best = StemModelManager::load_best_cached_catalog();
+          stems_runtime_spec_ = std::move(best.runtime);
+          if (stems_catalog_specs_.empty()) stems_catalog_specs_ = std::move(best.models);
+        }
+        stems_runtime_status_ = StemModelManager::scan_runtime(
+            stems_runtime_spec_, LocalSource::discover_drives());
+      }
+      if (!stems_runtime_status_.installed) {
+        stems_footer_status_ = "Downloading ONNX Runtime...";
+        model_dl_status_ = "Downloading ONNX Runtime...";
+        update_stems_controls_ui();
+        show_stems_models_modal();
+        if (!stems_runtime_status_.spec.files.empty()) {
+          start_stems_model_download(stems_runtime_status_.spec.id);
+        }
+        return;
+      }
       std::string err_msg = ort_err.empty()
                                 ? "ONNX Runtime (libonnxruntime.so) missing; download it from Models."
                                 : ("ONNX Runtime load error: " + ort_err);
@@ -10005,6 +10057,19 @@ void AppUi::rebuild_stems_models_modal() {
 
 void AppUi::start_stems_model_download(const std::string& model_id) {
   if (model_dl_active_.load()) return;
+  if (stems_runtime_spec_.files.empty() || stems_catalog_specs_.empty()) {
+    ModelCatalog best = StemModelManager::load_best_cached_catalog();
+    if (stems_runtime_spec_.files.empty()) stems_runtime_spec_ = std::move(best.runtime);
+    if (stems_catalog_specs_.empty()) stems_catalog_specs_ = std::move(best.models);
+    const auto cur_drives = LocalSource::discover_drives();
+    if (stems_runtime_status_.spec.files.empty()) {
+      stems_runtime_status_ = StemModelManager::scan_runtime(stems_runtime_spec_, cur_drives);
+    }
+    if (stems_model_catalog_.empty()) {
+      stems_model_catalog_ = StemModelManager::scan_models(
+          stems_catalog_specs_, cur_drives, stems_runtime_spec_);
+    }
+  }
   const StemModelSpec* sp = nullptr;
   if (model_id == stems_runtime_status_.spec.id) {
     sp = &stems_runtime_status_.spec;
@@ -10019,40 +10084,67 @@ void AppUi::start_stems_model_download(const std::string& model_id) {
   if (!sp) return;
   if (model_dl_thread_.joinable()) model_dl_thread_.join();
 
+  const bool need_runtime =
+      (sp->id != stems_runtime_status_.spec.id) &&
+      (sp->backend == StemBackendKind::Onnx) &&
+      !stems_runtime_status_.installed &&
+      !stems_runtime_status_.spec.files.empty() &&
+      !onnx_runtime_available(nullptr, nullptr);
+  StemModelSpec rt_spec_copy = stems_runtime_status_.spec;
+
   model_dl_active_.store(true);
   model_dl_cancel_.store(false);
   model_dl_active_id_ = model_id;
   model_dl_progress_ = 0.0f;
-  model_dl_status_ = "Downloading " + sp->display_name + "...";
+  model_dl_status_ = "Downloading " +
+                     (need_runtime ? rt_spec_copy.display_name : sp->display_name) + "...";
   rebuild_stems_models_modal();
 
   StemModelSpec spec_copy = *sp;
   auto drives = LocalSource::discover_drives();
-  model_dl_thread_ = std::thread([this, spec_copy, drives]() {
-    std::string out_path;
-    auto prog = [&](std::uint64_t done, std::uint64_t total) {
-      float p = (total > 0) ? static_cast<float>(done) / static_cast<float>(total) : 0.0f;
-      post_ui_update([this, p, done, total]() {
-        model_dl_progress_ = std::clamp(p, 0.0f, 1.0f);
-        model_dl_status_ = format_size(done) +
-                           (total > 0 ? (" / " + format_size(total)) : std::string{});
+  model_dl_thread_ = std::thread([this, spec_copy, rt_spec_copy, need_runtime, drives]() {
+    auto make_prog = [&](const std::string& prefix) {
+      return [this, prefix](std::uint64_t done, std::uint64_t total) {
+        float p = (total > 0) ? static_cast<float>(done) / static_cast<float>(total) : 0.0f;
+        post_ui_update([this, p, done, total, prefix]() {
+          model_dl_progress_ = std::clamp(p, 0.0f, 1.0f);
+          model_dl_status_ = prefix + format_size(done) +
+                             (total > 0 ? (" / " + format_size(total)) : std::string{});
 #if CRATEBRIDGE_HAVE_LVGL
-        if (modal_stems_models_bar_) {
-          lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_stems_models_bar_), false);
-          lv_bar_set_value(static_cast<lv_obj_t*>(modal_stems_models_bar_),
-                           static_cast<int>(model_dl_progress_ * 100.0f), LV_ANIM_OFF);
-        }
-        if (modal_stems_models_status_) {
-          lv_label_set_text(static_cast<lv_obj_t*>(modal_stems_models_status_), model_dl_status_.c_str());
-        }
+          if (modal_stems_models_bar_) {
+            lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_stems_models_bar_), false);
+            lv_bar_set_value(static_cast<lv_obj_t*>(modal_stems_models_bar_),
+                             static_cast<int>(model_dl_progress_ * 100.0f), LV_ANIM_OFF);
+          }
+          if (modal_stems_models_status_) {
+            lv_label_set_text(static_cast<lv_obj_t*>(modal_stems_models_status_), model_dl_status_.c_str());
+          }
 #endif
-      });
+        });
+      };
     };
-    Error err = StemModelManager::download_model(spec_copy, drives, model_dl_cancel_, prog, &out_path);
-    Logger::instance().log(
-        err.ok() ? LogLevel::Info : LogLevel::Warn, "stems",
-        err.ok() ? ("Installed " + spec_copy.display_name + " -> " + out_path)
-                 : ("Model download failed (" + spec_copy.display_name + "): " + err.message));
+
+    Error err = Error::success();
+    if (need_runtime) {
+      std::string rt_out;
+      err = StemModelManager::download_model(
+          rt_spec_copy, drives, model_dl_cancel_,
+          make_prog(rt_spec_copy.display_name + ": "), &rt_out);
+      Logger::instance().log(
+          err.ok() ? LogLevel::Info : LogLevel::Warn, "stems",
+          err.ok() ? ("Installed " + rt_spec_copy.display_name + " -> " + rt_out)
+                   : ("Runtime download failed: " + err.message));
+    }
+
+    std::string out_path;
+    if (err.ok() && !model_dl_cancel_.load()) {
+      err = StemModelManager::download_model(
+          spec_copy, drives, model_dl_cancel_, make_prog(""), &out_path);
+      Logger::instance().log(
+          err.ok() ? LogLevel::Info : LogLevel::Warn, "stems",
+          err.ok() ? ("Installed " + spec_copy.display_name + " -> " + out_path)
+                   : ("Model download failed (" + spec_copy.display_name + "): " + err.message));
+    }
     post_ui_update([this, err, spec_copy]() {
       model_dl_active_.store(false);
       model_dl_active_id_.clear();
@@ -10079,6 +10171,9 @@ void AppUi::show_stems_picker_modal() {
   stems_pick_tag_key_.clear();
   stems_pick_tag_name_.clear();
   stems_pick_entries_.clear();
+  stems_pick_selected_id_.clear();
+  stems_pick_last_tap_id_.clear();
+  stems_pick_last_tap_ms_ = 0;
   stems_pick_gen_++;
   rebuild_stems_picker_contents();
   lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_stems_picker_), false);
@@ -10515,14 +10610,28 @@ void AppUi::rebuild_stems_picker_contents() {
   for (const auto& e : stems_pick_entries_) {
     const bool is_dir = (e.kind == NodeKind::Directory || e.kind == NodeKind::Root);
     if (!is_dir && !is_audio_node(e)) continue;
+    const std::string dir_key = is_dir ? clean_subpath(e.id) : std::string{};
+    const bool is_sel = (is_dir && !dir_key.empty() && dir_key == stems_pick_selected_id_);
     lv_obj_t* b = make_picker_row(is_dir ? LV_SYMBOL_DIRECTORY : LV_SYMBOL_AUDIO,
                                   e.name, is_dir ? kColFolder : kColAccent, false,
                                   [](lv_event_t* ev) {
       auto* self = static_cast<AppUi*>(lv_event_get_user_data(ev));
-      auto* np = static_cast<Node*>(lv_obj_get_user_data(static_cast<lv_obj_t*>(lv_event_get_target(ev))));
+      auto* target = static_cast<lv_obj_t*>(lv_event_get_target(ev));
+      auto* np = static_cast<Node*>(lv_obj_get_user_data(target));
       if (!self || !np) return;
       if (np->kind == NodeKind::Directory || np->kind == NodeKind::Root) {
-        self->stems_pick_cur_dir_ = clean_subpath(np->id);
+        const std::string clean_id = clean_subpath(np->id);
+        if (!AppUi::evaluate_double_tap(clean_id, self->stems_pick_last_tap_id_,
+                                        self->stems_pick_last_tap_ms_, self->ui_clock_ms_, 500u)) {
+          self->stems_pick_selected_id_ = clean_id;
+          select_modal_row(static_cast<lv_obj_t*>(self->modal_stems_picker_list_),
+                           target, kColBtnHi, kColBtn);
+          return;
+        }
+        self->stems_pick_selected_id_.clear();
+        self->stems_pick_last_tap_id_.clear();
+        self->stems_pick_last_tap_ms_ = 0;
+        self->stems_pick_cur_dir_ = clean_id;
         self->stems_pick_gen_++;
         std::uint64_t g = self->stems_pick_gen_;
         if (self->stems_pick_is_local_) {
@@ -10589,6 +10698,7 @@ void AppUi::rebuild_stems_picker_contents() {
       }
     }, this);
     lv_obj_set_user_data(b, new Node(e));
+    set_modal_row_selected(b, is_sel, kColBtnHi, kColBtn);
     lv_obj_add_event_cb(b, [](lv_event_t* ev) {
       delete static_cast<Node*>(lv_obj_get_user_data(static_cast<lv_obj_t*>(lv_event_get_target(ev))));
     }, LV_EVENT_DELETE, nullptr);
