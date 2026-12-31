@@ -131,7 +131,13 @@ class AppUi {
                                      double live_ratio, int delta,
                                      float view_span = 1.0f);
   static void ensure_ratio_visible_in_view(float& view_start, float& view_end,
-                                           float ratio);
+                                           float ratio,
+                                           bool center_if_offscreen = false);
+  static bool evaluate_double_tap(const std::string& item_id,
+                                  std::string& last_id,
+                                  std::uint32_t& last_ms,
+                                  std::uint32_t now_ms,
+                                  std::uint32_t window_ms = 500u);
   static void apply_qlink_pitch_delta(int& accum, int& pitch_semi, int delta);
   static void apply_qlink_bpm_delta(double& bpm, int delta);
   static std::string format_detected_key_readout(const SampleMusicalInfo& info, bool sample_active);
@@ -489,6 +495,9 @@ class AppUi {
   std::string copy_dest_root_id_;
   std::string copy_dest_label_;
   std::string copy_dest_cur_dir_;
+  std::string copy_dest_selected_dir_;
+  std::string copy_dest_last_tap_dir_;
+  std::uint32_t copy_dest_last_tap_ms_ = 0;
   std::vector<Node> copy_dest_subdirs_;
   std::uint64_t copy_list_gen_ = 0;
   std::string pending_copy_dest_subpath_;

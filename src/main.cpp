@@ -139,16 +139,6 @@ int main(int argc, char** argv) {
   }
 
   const std::string persist_dir = choose_persistent_dir(explicit_settings_path, log_file_path);
-#ifndef _WIN32
-  if (state.health.mode == cratebridge::RunMode::OverlayAddIn) {
-    errno = 0;
-    if (::nice(10) == -1 && errno != 0) {
-      cratebridge::Logger::instance().log(
-          cratebridge::LogLevel::Warn, "main",
-          "nice(10) did not adjust priority in overlay mode");
-    }
-  }
-#endif
   state.settings_path = explicit_settings_path.empty()
                             ? (std::filesystem::path(persist_dir) / "cratebridge-settings.json").string()
                             : explicit_settings_path;

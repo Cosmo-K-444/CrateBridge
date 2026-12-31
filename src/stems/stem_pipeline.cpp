@@ -187,11 +187,15 @@ Result<StereoFloatBuffer> StemPipeline::bake_stem_audio(const StereoFloatBuffer&
 }
 
 std::string StemPipeline::choose_temp_root(const std::vector<LocalDriveInfo>& drives) {
-  const LocalDriveInfo* best = nullptr;
+  const LocalDriveInfo* best_user = nullptr;
+  const LocalDriveInfo* best_any = nullptr;
   for (const auto& d : drives) {
     if (d.read_only || d.mount_path.empty()) continue;
-    if (!best || d.free_bytes > best->free_bytes) best = &d;
+    const bool is_user = (d.volume_id == "user" || d.mount_path == "/storage");
+    if (is_user && (!best_user || d.free_bytes > best_user->free_bytes)) best_user = &d;
+    if (!best_any || d.free_bytes > best_any->free_bytes) best_any = &d;
   }
+  const LocalDriveInfo* best = best_user ? best_user : best_any;
   if (best) {
     return (fs::path(best->mount_path) / "CrateBridge" / "tmp-stems").string();
   }
@@ -304,7 +308,7 @@ Result<StemSessionResult> StemPipeline::run_separation(
     }
     staged.baked = std::move(baked.value);
     staged.baked_meta = metadata_from_buffer(staged.baked);
-    staged.peaks = compute_waveform_peaks(staged.baked, 128);
+    staged.peaks = compute_waveform_peaks(staged.baked, 256);
     result.stems.push_back(std::move(staged));
   }
 
@@ -329,7 +333,7 @@ Error StemPipeline::rebake_staged(std::vector<StagedStem>& stems,
     if (!baked.ok()) return baked.error;
     stems[i].baked = std::move(baked.value);
     stems[i].baked_meta = metadata_from_buffer(stems[i].baked);
-    stems[i].peaks = compute_waveform_peaks(stems[i].baked, 128);
+    stems[i].peaks = compute_waveform_peaks(stems[i].baked, 256);
     stems[i].saved = false;
   }
   if (progress) (void)progress(1.0f, "Complete");

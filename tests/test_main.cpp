@@ -637,7 +637,7 @@ void test_vault_controls_ui_web_and_kit_builder() {
   CHECK(ui.qlink_ui_flush_count() == flush_base + 2u);
   CHECK(!ui.qlink_ui_flush_pending());
   CHECK(std::fabs(state.settings.warp.target_bpm - 125.0) < 0.001);
-  CHECK(ui.pitch_override_semitones() == 1);
+  CHECK(ui.pitch_override_semitones() == 4);
   CHECK(std::fabs((ui.seek_ratio() - seek_before) - (15.0f / 127.0f)) < 0.002f);
   // Zero bottom-bar encoder focus hijack: ScrollList never alters BPM/Pitch/Vol/Warp.
   {
@@ -1636,16 +1636,16 @@ void test_vault_controls_ui_web_and_kit_builder() {
     AppUi::apply_qlink_seek_delta(sr, false, 0.10, -2);
     CHECK(std::abs(sr - (0.60f - 1.0f / 127.0f)) < 0.001f);
 
-    // Fractional Pitch accumulator (4 ticks/st) and integer BPM (1.0 BPM/tick).
+    // 1:1 integer Pitch step (1 tick/st) and integer BPM (1.0 BPM/tick).
     int p_acc = 0, p_semi = 0;
     AppUi::apply_qlink_pitch_delta(p_acc, p_semi, 3);
-    CHECK(p_semi == 0 && p_acc == 3);
+    CHECK(p_semi == 3 && p_acc == 0);
     AppUi::apply_qlink_pitch_delta(p_acc, p_semi, 1);
-    CHECK(p_semi == 1 && p_acc == 0);
+    CHECK(p_semi == 4 && p_acc == 0);
     AppUi::apply_qlink_pitch_delta(p_acc, p_semi, -4);
     CHECK(p_semi == 0 && p_acc == 0);
     AppUi::apply_qlink_pitch_delta(p_acc, p_semi, -50);
-    CHECK(p_semi == -12 && p_acc == 0);  // rail clears accumulator for instant reverse
+    CHECK(p_semi == -12 && p_acc == 0);
 
     double bpm = 120.0;
     AppUi::apply_qlink_bpm_delta(bpm, 1);
@@ -3194,13 +3194,50 @@ void test_vault_controls_ui_web_and_kit_builder() {
         CHECK(vs >= 0.0f && vs <= 0.02f);
         CHECK(std::abs((ve - vs) - 0.20f) < 1e-4f);
 
-        // AdjustPitchSemi non-detent guard: 1 tick stays at 0 st, 4 ticks advances +1 st.
+        // Center-if-offscreen mode centers zoomed window when S/E/Seek lies outside visible range.
+        float cvs = 0.10f;
+        float cve = 0.30f;
+        AppUi::ensure_ratio_visible_in_view(cvs, cve, 0.70f, true);
+        CHECK(std::abs(cvs - 0.60f) < 1e-4f && std::abs(cve - 0.80f) < 1e-4f);
+        // Inside-window adjustment keeps smooth margin behavior without snapping center.
+        AppUi::ensure_ratio_visible_in_view(cvs, cve, 0.65f, true);
+        CHECK(std::abs(cvs - 0.60f) < 1e-4f && std::abs(cve - 0.80f) < 1e-4f);
+
+        // AdjustPitchSemi 1 tick/semitone step + clamping.
         br_state.settings.warp.bpm_warp_enabled = true;
         CHECK(br_ui.pitch_override_semitones() == 0);
         br_ui.handle_control_event(MappedEvent{ControlAction::AdjustPitchSemi, 1, false});
-        CHECK(br_ui.pitch_override_semitones() == 0);
-        br_ui.handle_control_event(MappedEvent{ControlAction::AdjustPitchSemi, 3, false});
         CHECK(br_ui.pitch_override_semitones() == 1);
+        br_ui.handle_control_event(MappedEvent{ControlAction::AdjustPitchSemi, 3, false});
+        CHECK(br_ui.pitch_override_semitones() == 4);
+
+        // Save dialog double-click subfolder selection helper (first tap selects, second <=500ms opens).
+        std::string dt_last;
+        std::uint32_t dt_ms = 0;
+        CHECK(!AppUi::evaluate_double_tap("Drums/Kicks", dt_last, dt_ms, 1000u, 500u));
+        CHECK(dt_last == "Drums/Kicks" && dt_ms == 1000u);
+        CHECK(AppUi::evaluate_double_tap("Drums/Kicks", dt_last, dt_ms, 1300u, 500u));
+        CHECK(dt_last.empty());
+        CHECK(!AppUi::evaluate_double_tap("Drums/Kicks", dt_last, dt_ms, 1900u, 500u));
+        CHECK(!AppUi::evaluate_double_tap("Drums/Snares", dt_last, dt_ms, 2000u, 500u));
+
+        // Stem output rows compute 256 peak bins for hi-res normalized drawing.
+        {
+          StereoFloatBuffer sp_in;
+          sp_in.sample_rate = 44100;
+          sp_in.left.assign(4410, 0.12f);
+          sp_in.right.assign(4410, -0.12f);
+          StemModelSpec dsp_spec;
+          dsp_spec.id = "fast_dsp";
+          dsp_spec.display_name = "Fast DSP";
+          dsp_spec.backend = StemBackendKind::FastDsp;
+          StemBakeSettings sp_bake{};
+          auto sp_res = StemPipeline::run_separation(
+              sp_in, 0.0, 1.0, dsp_spec, "", sp_bake, (tmp / "sp256").string());
+          CHECK(sp_res.ok() && sp_res.value.stems.size() == 2);
+          CHECK(sp_res.value.stems[0].peaks.size() == 256u);
+          StemPipeline::cleanup_session_dir(sp_res.value.session_dir);
+        }
 
         // ONNX Runtime availability check captures explicit error / resolved path without crash.
         std::string ort_path;
@@ -3216,28 +3253,33 @@ void test_vault_controls_ui_web_and_kit_builder() {
 #endif
         }
 
-        // StemModelManager::choose_writable_runtime_dir selects writable drive cleanly.
-        fs::create_directories(tmp / "rt_noexec");
-        fs::create_directories(tmp / "rt_exec");
+        // StemModelManager & StemPipeline prefer internal User space over larger external drives.
+        fs::create_directories(tmp / "rt_ext");
+        fs::create_directories(tmp / "rt_user");
         std::vector<LocalDriveInfo> rt_drives;
         {
           LocalDriveInfo d1;
           d1.label = "USBFlash";
-          d1.mount_path = (tmp / "rt_noexec").string();
+          d1.mount_path = (tmp / "rt_ext").string();
           d1.present = true;
           d1.read_only = false;
           d1.free_bytes = 20000000000ULL;
           LocalDriveInfo d2;
-          d2.label = "Storage";
-          d2.mount_path = (tmp / "rt_exec").string();
+          d2.label = "User";
+          d2.mount_path = (tmp / "rt_user").string();
+          d2.volume_id = "user";
           d2.present = true;
           d2.read_only = false;
           d2.free_bytes = 10000000000ULL;
           rt_drives.push_back(d1);
           rt_drives.push_back(d2);
         }
+        std::string chosen_m = StemModelManager::choose_writable_models_dir(rt_drives);
         std::string chosen_rt = StemModelManager::choose_writable_runtime_dir(rt_drives);
-        CHECK(!chosen_rt.empty());
+        std::string chosen_tmp = StemPipeline::choose_temp_root(rt_drives);
+        CHECK(chosen_m.find("rt_user") != std::string::npos);
+        CHECK(chosen_rt.find("rt_user") != std::string::npos);
+        CHECK(chosen_tmp.find("rt_user") != std::string::npos);
       }
 
       br_ui.shutdown();

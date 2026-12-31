@@ -238,6 +238,9 @@ bool open_ort_library(std::string* out_resolved_path,
     }
     return true;
   }
+  if (!first_real_err.empty()) {
+    Logger::instance().log(LogLevel::Warn, "stems", "ORT unavailable: " + first_real_err);
+  }
   if (out_error) *out_error = first_real_err;
   return false;
 }

@@ -1268,13 +1268,19 @@ StemModelStatus StemModelManager::scan_runtime(const RuntimeLibrarySpec& runtime
 
 std::string StemModelManager::choose_writable_models_dir(
     const std::vector<LocalDriveInfo>& drives) {
-  const LocalDriveInfo* best = nullptr;
+  const LocalDriveInfo* best_user = nullptr;
+  const LocalDriveInfo* best_any = nullptr;
   for (const auto& drv : drives) {
     if (drv.read_only || drv.mount_path.empty()) continue;
-    if (!best || drv.free_bytes > best->free_bytes) {
-      best = &drv;
+    const bool is_user = (drv.volume_id == "user" || drv.mount_path == "/storage");
+    if (is_user && (!best_user || drv.free_bytes > best_user->free_bytes)) {
+      best_user = &drv;
+    }
+    if (!best_any || drv.free_bytes > best_any->free_bytes) {
+      best_any = &drv;
     }
   }
+  const LocalDriveInfo* best = best_user ? best_user : best_any;
   if (!best) return {};
   return (fs::path(best->mount_path) / "CrateBridge" / "models").string();
 }
@@ -1282,18 +1288,24 @@ std::string StemModelManager::choose_writable_models_dir(
 std::string StemModelManager::choose_writable_runtime_dir(
     const std::vector<LocalDriveInfo>& drives) {
 #ifndef _WIN32
+  const LocalDriveInfo* best_user_exec = nullptr;
   const LocalDriveInfo* best_exec = nullptr;
   for (const auto& drv : drives) {
     if (drv.read_only || drv.mount_path.empty()) continue;
     struct statvfs stv{};
     if (::statvfs(drv.mount_path.c_str(), &stv) == 0 && (stv.f_flag & ST_NOEXEC) == 0) {
+      const bool is_user = (drv.volume_id == "user" || drv.mount_path == "/storage");
+      if (is_user && (!best_user_exec || drv.free_bytes > best_user_exec->free_bytes)) {
+        best_user_exec = &drv;
+      }
       if (!best_exec || drv.free_bytes > best_exec->free_bytes) {
         best_exec = &drv;
       }
     }
   }
-  if (best_exec) {
-    return (fs::path(best_exec->mount_path) / "CrateBridge" / "models").string();
+  const LocalDriveInfo* picked = best_user_exec ? best_user_exec : best_exec;
+  if (picked) {
+    return (fs::path(picked->mount_path) / "CrateBridge" / "models").string();
   }
 #endif
   return choose_writable_models_dir(drives);

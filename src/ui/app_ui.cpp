@@ -430,10 +430,10 @@ void style_knob_arc(lv_obj_t* arc) {
   lv_arc_set_bg_angles(arc, 135, 45);
   lv_obj_set_style_arc_width(arc, 6, LV_PART_MAIN);
   lv_obj_set_style_arc_color(arc, lv_color_hex(kColBorder), LV_PART_MAIN);
-  lv_obj_set_style_arc_rounded(arc, true, LV_PART_MAIN);
+  lv_obj_set_style_arc_rounded(arc, false, LV_PART_MAIN);
   lv_obj_set_style_arc_width(arc, 6, LV_PART_INDICATOR);
   lv_obj_set_style_arc_color(arc, lv_color_hex(kColAccent), LV_PART_INDICATOR);
-  lv_obj_set_style_arc_rounded(arc, true, LV_PART_INDICATOR);
+  lv_obj_set_style_arc_rounded(arc, false, LV_PART_INDICATOR);
   lv_obj_set_style_bg_color(arc, lv_color_hex(kColText), LV_PART_KNOB);
   lv_obj_set_style_border_width(arc, 2, LV_PART_KNOB);
   lv_obj_set_style_border_color(arc, lv_color_hex(kColAccent), LV_PART_KNOB);
@@ -3149,10 +3149,10 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     lv_arc_set_value(arc, init_v);
     lv_obj_set_style_arc_width(arc, 6, LV_PART_MAIN);
     lv_obj_set_style_arc_color(arc, lv_color_hex(kColBorder), LV_PART_MAIN);
-    lv_obj_set_style_arc_rounded(arc, true, LV_PART_MAIN);
+    lv_obj_set_style_arc_rounded(arc, false, LV_PART_MAIN);
     lv_obj_set_style_arc_width(arc, 6, LV_PART_INDICATOR);
     lv_obj_set_style_arc_color(arc, lv_color_hex(kColAccent), LV_PART_INDICATOR);
-    lv_obj_set_style_arc_rounded(arc, true, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(arc, false, LV_PART_INDICATOR);
     lv_obj_set_style_bg_opa(arc, LV_OPA_TRANSP, LV_PART_KNOB);
     lv_obj_set_style_border_width(arc, 0, LV_PART_KNOB);
     lv_obj_set_style_pad_all(arc, 0, LV_PART_KNOB);
@@ -4550,6 +4550,9 @@ void AppUi::show_copy_dest_modal() {
   }
   copy_step_folders_ = false;
   copy_dest_cur_dir_.clear();
+  copy_dest_selected_dir_.clear();
+  copy_dest_last_tap_dir_.clear();
+  copy_dest_last_tap_ms_ = 0;
   copy_dest_subdirs_.clear();
   copy_list_gen_++;
   rebuild_copy_dest_modal_contents();
@@ -4662,21 +4665,41 @@ void AppUi::rebuild_copy_dest_modal_contents() {
     return;
   }
 
-  // Step 2: show subdirectories inside selected destination.
+  // Step 2: show subdirectories inside selected destination (single tap selects, double-tap opens).
   if (copy_dest_subdirs_.empty()) {
     make_lbl(list, "(no subfolders)", kColMuted);
     return;
   }
   for (const auto& dir : copy_dest_subdirs_) {
+    const std::string sub = clean_subpath(dir.id);
+    const bool is_sel = (!sub.empty() && sub == copy_dest_selected_dir_);
     lv_obj_t* b = make_btn(list, (std::string(LV_SYMBOL_DIRECTORY) + " " + dir.name).c_str(),
-                           524, 42, kColCard, [](lv_event_t* e) {
+                           524, 42, is_sel ? kColSelBg : kColCard, [](lv_event_t* e) {
       auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
       auto* target = static_cast<lv_obj_t*>(lv_event_get_target(e));
       auto* dir_id = static_cast<std::string*>(lv_obj_get_user_data(target));
       if (!self || !dir_id) return;
-      self->copy_dest_cur_dir_ = clean_subpath(*dir_id);
-      self->refresh_copy_dest_folders();
+      const std::string clean_id = clean_subpath(*dir_id);
+      if (AppUi::evaluate_double_tap(clean_id, self->copy_dest_last_tap_dir_,
+                                     self->copy_dest_last_tap_ms_, self->ui_clock_ms_, 500u)) {
+        self->copy_dest_cur_dir_ = clean_id;
+        self->refresh_copy_dest_folders();
+        return;
+      }
+      self->copy_dest_selected_dir_ = clean_id;
+      if (self->modal_copy_dest_list_) {
+        lv_obj_t* lst = static_cast<lv_obj_t*>(self->modal_copy_dest_list_);
+        const std::uint32_t cnt = lv_obj_get_child_count(lst);
+        for (std::uint32_t ci = 0; ci < cnt; ++ci) {
+          lv_obj_t* ch = lv_obj_get_child(lst, static_cast<std::int32_t>(ci));
+          auto* cid = ch ? static_cast<std::string*>(lv_obj_get_user_data(ch)) : nullptr;
+          const bool sel = (cid && clean_subpath(*cid) == clean_id);
+          lv_obj_set_style_bg_color(ch, lv_color_hex(sel ? kColSelBg : kColCard), 0);
+          lv_obj_set_style_border_color(ch, lv_color_hex(sel ? kColAccent : kColBorder), 0);
+        }
+      }
     }, this);
+    lv_obj_set_style_border_color(b, lv_color_hex(is_sel ? kColAccent : kColBorder), 0);
     lv_obj_t* lbl = lv_obj_get_child(b, 0);
     if (lbl) {
       lv_obj_set_width(lbl, 500);
@@ -4695,6 +4718,9 @@ void AppUi::rebuild_copy_dest_modal_contents() {
 
 void AppUi::refresh_copy_dest_folders() {
   const std::uint64_t gen = ++copy_list_gen_;
+  copy_dest_selected_dir_.clear();
+  copy_dest_last_tap_dir_.clear();
+  copy_dest_last_tap_ms_ = 0;
   copy_dest_subdirs_.clear();
   if (copy_dest_is_local_) {
     LocalSource ls(copy_dest_root_id_, copy_dest_label_);
@@ -8818,7 +8844,8 @@ void AppUi::apply_qlink_seek_delta(float& seek_ratio, bool can_seed_live,
   seek_ratio = std::clamp(seek_ratio + step, 0.0f, 1.0f);
 }
 
-void AppUi::ensure_ratio_visible_in_view(float& view_start, float& view_end, float ratio) {
+void AppUi::ensure_ratio_visible_in_view(float& view_start, float& view_end,
+                                         float ratio, bool center_if_offscreen) {
   const float span = std::clamp(view_end - view_start, 0.005f, 1.0f);
   if (span >= 0.999f) {
     view_start = 0.0f;
@@ -8826,6 +8853,11 @@ void AppUi::ensure_ratio_visible_in_view(float& view_start, float& view_end, flo
     return;
   }
   const float r = std::clamp(ratio, 0.0f, 1.0f);
+  if (center_if_offscreen && (r < view_start || r > view_end)) {
+    view_start = std::clamp(r - span * 0.5f, 0.0f, std::max(0.0f, 1.0f - span));
+    view_end = std::min(1.0f, view_start + span);
+    return;
+  }
   const float margin = span * 0.08f;
   if (r < view_start + margin) {
     view_start = std::max(0.0f, r - margin);
@@ -8836,19 +8868,24 @@ void AppUi::ensure_ratio_visible_in_view(float& view_start, float& view_end, flo
   }
 }
 
+bool AppUi::evaluate_double_tap(const std::string& item_id,
+                                std::string& last_id,
+                                std::uint32_t& last_ms,
+                                std::uint32_t now_ms,
+                                std::uint32_t window_ms) {
+  if (!item_id.empty() && item_id == last_id && (now_ms - last_ms) <= window_ms) {
+    last_id.clear();
+    last_ms = 0;
+    return true;
+  }
+  last_id = item_id;
+  last_ms = now_ms;
+  return false;
+}
+
 void AppUi::apply_qlink_pitch_delta(int& accum, int& pitch_semi, int delta) {
-  accum += delta;
-  constexpr int kTicksPerSemi = 4;
-  while (accum >= kTicksPerSemi) {
-    accum -= kTicksPerSemi;
-    pitch_semi = std::clamp(pitch_semi + 1, -12, 12);
-    if (pitch_semi == 12) accum = 0;
-  }
-  while (accum <= -kTicksPerSemi) {
-    accum += kTicksPerSemi;
-    pitch_semi = std::clamp(pitch_semi - 1, -12, 12);
-    if (pitch_semi == -12) accum = 0;
-  }
+  accum = 0;
+  pitch_semi = std::clamp(pitch_semi + delta, -12, 12);
 }
 
 void AppUi::apply_qlink_bpm_delta(double& bpm, int delta) {
@@ -9388,10 +9425,14 @@ void AppUi::start_stems_separation(bool bypass_long_guard) {
     }
     std::string ort_err;
     if (!onnx_runtime_available(nullptr, &ort_err)) {
-      stems_footer_status_ = ort_err.empty()
-                                 ? "ONNX Runtime (libonnxruntime.so) missing; use Fast DSP or install runtime."
-                                 : ("ONNX Runtime load error: " + ort_err);
+      std::string err_msg = ort_err.empty()
+                                ? "ONNX Runtime (libonnxruntime.so) missing; download it from Models."
+                                : ("ONNX Runtime load error: " + ort_err);
+      Logger::instance().log(LogLevel::Warn, "stems", err_msg);
+      stems_footer_status_ = err_msg;
+      model_dl_status_ = err_msg;
       update_stems_controls_ui();
+      show_stems_models_modal();
       return;
     }
   }
@@ -9602,21 +9643,8 @@ void AppUi::rebuild_stems_output_list() {
 
       lv_draw_fill_dsc_t fd;
       lv_draw_fill_dsc_init(&fd);
-      fd.color = lv_color_hex(kColAccent);
-      fd.opa = LV_OPA_COVER;
-      const int bars = std::min<int>(static_cast<int>(item.peaks.size()), std::max(1, w / 4));
-      const int half_h = h / 2;
-      for (int b = 0; b < bars; ++b) {
-        std::size_t pidx = (static_cast<std::size_t>(b) * item.peaks.size()) /
-                           static_cast<std::size_t>(bars);
-        float amp = std::max(std::abs(item.peaks[pidx].min_val),
-                             std::abs(item.peaks[pidx].max_val));
-        int bh = std::clamp(static_cast<int>(amp * static_cast<float>(half_h)), 1, half_h);
-        int x1 = area.x1 + 2 + (b * w) / bars;
-        int x2 = std::min(area.x2 - 2, x1 + 2);
-        lv_area_t ba{x1, mid_y - bh, x2, mid_y + bh};
-        lv_draw_fill(layer, &fd, &ba);
-      }
+      draw_waveform_bars(layer, item.peaks, area.x1 + 2, area.x2 - 2, mid_y, h / 2,
+                         0.0f, 1.0f, kColAccent, LV_OPA_COVER, 260, false);
       if (!self->stems_source_solo_ && self->stems_playing_stem_id_ == item.id &&
           self->svc_.player && self->svc_.player->is_playing()) {
         int px = area.x1 + 2 + static_cast<int>(self->svc_.player->position_ratio() * static_cast<double>(w));
@@ -10021,6 +10049,10 @@ void AppUi::start_stems_model_download(const std::string& model_id) {
       });
     };
     Error err = StemModelManager::download_model(spec_copy, drives, model_dl_cancel_, prog, &out_path);
+    Logger::instance().log(
+        err.ok() ? LogLevel::Info : LogLevel::Warn, "stems",
+        err.ok() ? ("Installed " + spec_copy.display_name + " -> " + out_path)
+                 : ("Model download failed (" + spec_copy.display_name + "): " + err.message));
     post_ui_update([this, err, spec_copy]() {
       model_dl_active_.store(false);
       model_dl_active_id_.clear();
@@ -10704,6 +10736,7 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
         qlink_touched_mask_ &= static_cast<std::uint8_t>(~(1u << qidx));
         if (qlink_touched_mask_ == 0 && qlink_overlay_visible_) {
           qlink_hide_due_ms_ = ui_clock_ms_ + 2000u;
+          if (trim_save_pending_) trim_save_due_ms_ = ui_clock_ms_ + 250u;
         }
       }
       break;
@@ -10766,11 +10799,11 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
       apply_qlink_seek_delta(seek_ratio_, can_seed_live, live_ratio, ev.value, view_span);
       if (on_stems) {
         seek_ratio_ = std::clamp(seek_ratio_, stems_start_ratio_, stems_end_ratio_);
-        ensure_ratio_visible_in_view(stems_view_start_, stems_view_end_, seek_ratio_);
+        ensure_ratio_visible_in_view(stems_view_start_, stems_view_end_, seek_ratio_, true);
         stems_wave_dirty_ = true;
       } else if (on_browse) {
         seek_ratio_ = std::clamp(seek_ratio_, browse_start_ratio_, browse_end_ratio_);
-        ensure_ratio_visible_in_view(browse_view_start_, browse_view_end_, seek_ratio_);
+        ensure_ratio_visible_in_view(browse_view_start_, browse_view_end_, seek_ratio_, true);
         waveform_seek_dirty_ = true;
       }
       last_stopped_ratio_ = static_cast<double>(seek_ratio_);
@@ -10788,6 +10821,7 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
           apply_stems_start_delta(stems_start_ratio_, stems_end_ratio_, min_span, view_span, ev.value);
           stems_zoom_anchor_ = StemsZoomAnchor::StartMarker;
           seek_ratio_ = std::clamp(seek_ratio_, stems_start_ratio_, stems_end_ratio_);
+          ensure_ratio_visible_in_view(stems_view_start_, stems_view_end_, stems_start_ratio_, true);
           if (stems_source_solo_ && svc_.player) {
             svc_.player->set_playback_region_ratios(stems_start_ratio_, stems_end_ratio_);
           }
@@ -10798,13 +10832,20 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
           apply_stems_start_delta(browse_start_ratio_, browse_end_ratio_, min_span, view_span, ev.value);
           browse_zoom_anchor_ = StemsZoomAnchor::StartMarker;
           seek_ratio_ = std::clamp(seek_ratio_, browse_start_ratio_, browse_end_ratio_);
+          ensure_ratio_visible_in_view(browse_view_start_, browse_view_end_, browse_start_ratio_, true);
           last_stopped_ratio_ = static_cast<double>(seek_ratio_);
           if (svc_.player) {
             svc_.player->set_playback_region_ratios(browse_start_ratio_, browse_end_ratio_);
           }
           save_trim_for_selected_entry(false);
-          if ((is_browser_save_enabled() ? 1 : 0) != last_ui_save_enabled_) {
-            transport_ui_dirty_ = true;
+          if (qlink_touched_mask_ != 0 && trim_save_pending_) {
+            trim_save_due_ms_ = ui_clock_ms_ + 700u;
+          }
+          if (last_ui_save_enabled_ != 1 ||
+              (browse_start_ratio_ <= 0.002f && browse_end_ratio_ >= 0.998f)) {
+            if ((is_browser_save_enabled() ? 1 : 0) != last_ui_save_enabled_) {
+              transport_ui_dirty_ = true;
+            }
           }
           waveform_seek_dirty_ = true;
         }
@@ -10834,6 +10875,7 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
           apply_stems_end_delta(stems_start_ratio_, stems_end_ratio_, min_span, view_span, ev.value);
           stems_zoom_anchor_ = StemsZoomAnchor::EndMarker;
           seek_ratio_ = std::clamp(seek_ratio_, stems_start_ratio_, stems_end_ratio_);
+          ensure_ratio_visible_in_view(stems_view_start_, stems_view_end_, stems_end_ratio_, true);
           if (stems_source_solo_ && svc_.player) {
             svc_.player->set_playback_region_ratios(stems_start_ratio_, stems_end_ratio_);
           }
@@ -10844,13 +10886,20 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
           apply_stems_end_delta(browse_start_ratio_, browse_end_ratio_, min_span, view_span, ev.value);
           browse_zoom_anchor_ = StemsZoomAnchor::EndMarker;
           seek_ratio_ = std::clamp(seek_ratio_, browse_start_ratio_, browse_end_ratio_);
+          ensure_ratio_visible_in_view(browse_view_start_, browse_view_end_, browse_end_ratio_, true);
           last_stopped_ratio_ = static_cast<double>(seek_ratio_);
           if (svc_.player) {
             svc_.player->set_playback_region_ratios(browse_start_ratio_, browse_end_ratio_);
           }
           save_trim_for_selected_entry(false);
-          if ((is_browser_save_enabled() ? 1 : 0) != last_ui_save_enabled_) {
-            transport_ui_dirty_ = true;
+          if (qlink_touched_mask_ != 0 && trim_save_pending_) {
+            trim_save_due_ms_ = ui_clock_ms_ + 700u;
+          }
+          if (last_ui_save_enabled_ != 1 ||
+              (browse_start_ratio_ <= 0.002f && browse_end_ratio_ >= 0.998f)) {
+            if ((is_browser_save_enabled() ? 1 : 0) != last_ui_save_enabled_) {
+              transport_ui_dirty_ = true;
+            }
           }
           waveform_seek_dirty_ = true;
         }
