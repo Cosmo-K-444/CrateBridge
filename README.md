@@ -38,7 +38,7 @@ CrateBridge runs overlay-first alongside `acvs` using a hybrid Launcher plus opt
 
 | Area | Capabilities |
 | --- | --- |
-| **Sample Sources** | Local storage (Internal, SD, USB/external drives, NVMe if fitted), **SMB2/3** (`libsmb2`, no SMB1), and **AFP** via an isolated GPL-2.0 helper process over a Unix domain socket. Cloud OAuth sources (Google Drive, Dropbox, OneDrive) are deferred to a later expansion stage. |
+| **Sample Sources** | Local storage (Internal, SD, USB/external drives, NVMe if fitted) and **SMB2/3** (`libsmb2`, no SMB1). Cloud OAuth sources (Google Drive, Dropbox, OneDrive) are deferred to a later expansion stage. |
 | **Overlay Audio & Controls** | Real-time preview mixed into the live MPC output stream via the lock-free shared-memory ring buffer at `/run/cratebridge-page/audio.shm`, 512-bin async waveforms with drag-to-pan zoom, and Q-Link Bank 1/2 hardware LED sync. |
 | **Save / Warp / Key to C** | `<name>_new.wav` export with per-sample `S`/`E` markers, writable destination picker, and decoupled **Warp** / **Key to C** switches (`Warp OFF` disables `Key`; `Warp ON` + `Key OFF` preserves original key; `Warp ON` + `Key ON` transposes to C). |
 | **Favorites & `#` Tags** | Flat read-only Favorites view with `#`-prefixed virtual tag folders, user-defined plain searchable tags (no starter presets), left-panel Tags view, `#` row button, right-of-grid tag display, and `.cratebridge-tags.json` sync across SMB shares, writable USB/SD drives, and internal user storage. |
@@ -72,7 +72,6 @@ flowchart TB
   subgraph BACKENDS["Sources, Storage & Inference"]
     direction LR
     SMB["SMB2/3 (libsmb2)<br/>& Local Drives"]
-    AFP["AFP Helper<br/>(GPL-2.0, Unix socket)"]
     VAULT["libsodium<br/>Credential Vault"]
     ONNX["ONNX Runtime<br/>Stem Separation"]
   end
@@ -84,7 +83,6 @@ flowchart TB
   UI <--> DAEMON
   DAEMON <--> WEB
   DAEMON <--> SMB
-  DAEMON <--> AFP
   DAEMON <--> VAULT
   DAEMON <--> ONNX
 ```
@@ -110,7 +108,7 @@ CrateBridge serves a browser-based companion UI on port **`:8765`** with three t
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md) — overlay runtime, add-in chaining, and daemon design
-- [Protocols](docs/PROTOCOLS.md) — SMB2/3, AFP helper IPC, and `RemoteSource` contract
+- [Protocols](docs/PROTOCOLS.md) — SMB2/3 and `RemoteSource` contract
 - [File Types](docs/FILE-TYPES.md) — MPC file inspection and `.xpm` handling
 - [Stem Separation](docs/STEM-SEPARATION.md) — on-device ONNX inference pipeline and model notes
 - [ADR 0001: Dynamic Model Manifest](docs/adr/0001-dynamic-model-manifest.md) — manifest-driven model downloads and verification
@@ -125,4 +123,3 @@ CrateBridge serves a browser-based companion UI on port **`:8765`** with three t
 - CrateBridge is licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE).
 - Dependency license notices are included in packaging (`packaging/LICENSES/`).
 - SMB2/3 support uses `libsmb2` behind `RemoteSource`.
-- AFP support uses `Netatalk/netatalk-client` (**GPL-2.0**) in a separate helper process calling `libafpsl` / `libafpclient` over a Unix domain socket.
