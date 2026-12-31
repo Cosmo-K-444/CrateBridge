@@ -864,10 +864,21 @@ void AppUi::start_audio_playback(double start_ratio) {
 
 void AppUi::stop_audio_playback() {
   if (svc_.player && svc_.player->metadata().duration_sec > 0.0) {
-    last_stopped_ratio_ = svc_.player->position_ratio();
-    seek_ratio_ = static_cast<float>(std::clamp(last_stopped_ratio_, 0.0, 1.0));
-  pending_seek_apply_ = false;
-  last_seek_settle_until_ms_ = 0;
+    const double pr = std::clamp(svc_.player->position_ratio(), 0.0, 1.0);
+    if (active_screen_ == UiScreen::Stems && !stems_source_solo_ &&
+        !stems_playing_stem_id_.empty()) {
+      for (auto& st : stems_outputs_) {
+        if (st.id == stems_playing_stem_id_) {
+          st.playhead_ratio = static_cast<float>(pr);
+          break;
+        }
+      }
+    } else {
+      last_stopped_ratio_ = pr;
+      seek_ratio_ = static_cast<float>(pr);
+    }
+    pending_seek_apply_ = false;
+    last_seek_settle_until_ms_ = 0;
   }
   playback_starting_ = false;
   if (svc_.player) {
@@ -2172,18 +2183,12 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
       lv_draw_fill(layer, &fd, &right_shade);
     }
 
-    // Playhead
+    // Playhead (source only)
     if (self->stems_has_sample_ && self->stems_source_meta_.duration_sec > 0.0) {
       float pr = self->seek_ratio_;
-      if (self->svc_.player && self->svc_.player->is_playing()) {
-        if (self->stems_source_solo_ &&
-            self->svc_.player->loaded_node_id() == "__stems_src__") {
-          pr = static_cast<float>(self->svc_.player->position_ratio());
-        } else if (!self->stems_source_solo_ && !self->stems_playing_stem_id_.empty()) {
-          pr = AppUi::stem_ratio_to_source_ratio(
-              static_cast<float>(self->svc_.player->position_ratio()),
-              self->stems_start_ratio_, self->stems_end_ratio_);
-        }
+      if (self->stems_source_solo_ && self->svc_.player && self->svc_.player->is_playing() &&
+          self->svc_.player->loaded_node_id() == "__stems_src__") {
+        pr = static_cast<float>(self->svc_.player->position_ratio());
       }
       int px = ratio_to_x(pr);
       if (px >= x0 && px <= x1) {
@@ -2283,19 +2288,13 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
           self->seek_ratio_ = std::clamp(r, self->stems_start_ratio_, self->stems_end_ratio_);
           self->last_stopped_ratio_ = static_cast<double>(self->seek_ratio_);
           self->stems_zoom_anchor_ = StemsZoomAnchor::Playhead;
-          if (self->svc_.player && self->svc_.player->metadata().duration_sec > 0.0) {
-            if (self->stems_source_solo_ &&
-                self->svc_.player->loaded_node_id() == "__stems_src__") {
-              self->svc_.player->seek(static_cast<double>(self->seek_ratio_) *
-                                      self->svc_.player->metadata().duration_sec);
-            } else if (!self->stems_source_solo_ && !self->stems_playing_stem_id_.empty()) {
-              float sr = AppUi::source_ratio_to_stem_ratio(
-                  self->seek_ratio_, self->stems_start_ratio_, self->stems_end_ratio_);
-              self->svc_.player->seek(static_cast<double>(sr) *
-                                      self->svc_.player->metadata().duration_sec);
-            }
+          if (self->stems_source_solo_ && self->svc_.player &&
+              self->svc_.player->loaded_node_id() == "__stems_src__" &&
+              self->svc_.player->metadata().duration_sec > 0.0) {
+            self->svc_.player->seek(static_cast<double>(self->seek_ratio_) *
+                                    self->svc_.player->metadata().duration_sec);
           }
-          self->invalidate_stems_waveforms();
+          lv_obj_invalidate(wobj);
         }
         self->stems_wave_drag_mode_ = 0;
         self->stems_pan_decided_ = false;
@@ -2325,20 +2324,14 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
       self->seek_ratio_ = std::clamp(r, self->stems_start_ratio_, self->stems_end_ratio_);
       self->last_stopped_ratio_ = static_cast<double>(self->seek_ratio_);
       self->stems_zoom_anchor_ = StemsZoomAnchor::Playhead;
-      if (self->svc_.player && self->svc_.player->metadata().duration_sec > 0.0) {
-        if (self->stems_source_solo_ &&
-            self->svc_.player->loaded_node_id() == "__stems_src__") {
-          self->svc_.player->seek(static_cast<double>(self->seek_ratio_) *
-                                  self->svc_.player->metadata().duration_sec);
-        } else if (!self->stems_source_solo_ && !self->stems_playing_stem_id_.empty()) {
-          float sr = AppUi::source_ratio_to_stem_ratio(
-              self->seek_ratio_, self->stems_start_ratio_, self->stems_end_ratio_);
-          self->svc_.player->seek(static_cast<double>(sr) *
-                                  self->svc_.player->metadata().duration_sec);
-        }
+      if (self->stems_source_solo_ && self->svc_.player &&
+          self->svc_.player->loaded_node_id() == "__stems_src__" &&
+          self->svc_.player->metadata().duration_sec > 0.0) {
+        self->svc_.player->seek(static_cast<double>(self->seek_ratio_) *
+                                self->svc_.player->metadata().duration_sec);
       }
     }
-    self->invalidate_stems_waveforms();
+    lv_obj_invalidate(wobj);
     if (code == LV_EVENT_RELEASED) {
       self->stems_wave_drag_mode_ = 0;
       self->stems_pan_decided_ = false;
@@ -6540,12 +6533,13 @@ void AppUi::handle_waveform_seek_ratio(int entry_index, float ratio) {
   invalidate_waveform_for_node(n.id);
 }
 
-void AppUi::invalidate_stems_waveforms() {
+void AppUi::invalidate_stem_row_waveform(std::size_t idx) {
 #if CRATEBRIDGE_HAVE_LVGL
-  if (stems_wave_panel_) lv_obj_invalidate(static_cast<lv_obj_t*>(stems_wave_panel_));
-  for (void* p : stems_wf_widgets_) {
-    if (p) lv_obj_invalidate(static_cast<lv_obj_t*>(p));
+  if (idx < stems_wf_widgets_.size() && stems_wf_widgets_[idx]) {
+    lv_obj_invalidate(static_cast<lv_obj_t*>(stems_wf_widgets_[idx]));
   }
+#else
+  (void)idx;
 #endif
 }
 
@@ -6569,22 +6563,14 @@ double AppUi::selected_sample_duration_sec() const {
 }
 
 void AppUi::apply_stem_waveform_seek(std::size_t idx, float stem_ratio) {
+  if (idx >= stems_outputs_.size()) return;
   const float sr = std::clamp(stem_ratio, 0.0f, 1.0f);
-  seek_ratio_ = stem_ratio_to_source_ratio(sr, stems_start_ratio_, stems_end_ratio_);
-  last_stopped_ratio_ = static_cast<double>(seek_ratio_);
-  stems_zoom_anchor_ = StemsZoomAnchor::Playhead;
-  ensure_ratio_visible_in_view(stems_view_start_, stems_view_end_, seek_ratio_, true);
-  if (svc_.player && svc_.player->metadata().duration_sec > 0.0) {
-    if (!stems_source_solo_ && idx < stems_outputs_.size() &&
-        stems_playing_stem_id_ == stems_outputs_[idx].id) {
-      svc_.player->seek(static_cast<double>(sr) * svc_.player->metadata().duration_sec);
-    } else if (stems_source_solo_ && svc_.player->loaded_node_id() == "__stems_src__" &&
-               svc_.player->is_playing()) {
-      svc_.player->seek(static_cast<double>(seek_ratio_) * svc_.player->metadata().duration_sec);
-    }
+  stems_outputs_[idx].playhead_ratio = sr;
+  if (!stems_source_solo_ && stems_playing_stem_id_ == stems_outputs_[idx].id &&
+      svc_.player && svc_.player->metadata().duration_sec > 0.0) {
+    svc_.player->seek(static_cast<double>(sr) * svc_.player->metadata().duration_sec);
   }
-  invalidate_stems_waveforms();
-  if (qlink_overlay_visible_) qlink_overlay_dirty_ = true;
+  invalidate_stem_row_waveform(idx);
 }
 
 void AppUi::rebuild_breadcrumb_bar() {
@@ -7633,6 +7619,9 @@ void AppUi::trigger_play_action() {
     start_audio_playback(start_r);
     update_transport_labels();
     rebuild_stems_output_list();
+#if CRATEBRIDGE_HAVE_LVGL
+    if (stems_wave_panel_) lv_obj_invalidate(static_cast<lv_obj_t*>(stems_wave_panel_));
+#endif
     return;
   }
   if (preview_loading_ || playback_starting_ || svc_.player->is_playing()) return;
@@ -8592,7 +8581,9 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
     }
     if (stems_wave_dirty_) {
       stems_wave_dirty_ = false;
-      invalidate_stems_waveforms();
+#if CRATEBRIDGE_HAVE_LVGL
+      if (stems_wave_panel_) lv_obj_invalidate(static_cast<lv_obj_t*>(stems_wave_panel_));
+#endif
     }
     if (waveform_seek_dirty_) {
       waveform_seek_dirty_ = false;
@@ -8705,17 +8696,18 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
         ensure_ratio_visible_in_view(stems_view_start_, stems_view_end_,
                                      static_cast<float>(svc_.player->position_ratio()));
       }
-      invalidate_stems_waveforms();
+#if CRATEBRIDGE_HAVE_LVGL
+      if (stems_wave_panel_) lv_obj_invalidate(static_cast<lv_obj_t*>(stems_wave_panel_));
+#endif
     } else if (!stems_playing_stem_id_.empty()) {
-      if (!pending_seek_apply_ && ui_clock_ms_ >= last_seek_settle_until_ms_) {
-        seek_ratio_ = stem_ratio_to_source_ratio(
-            static_cast<float>(svc_.player->position_ratio()),
-            stems_start_ratio_, stems_end_ratio_);
+      const float sr = static_cast<float>(std::clamp(svc_.player->position_ratio(), 0.0, 1.0));
+      for (std::size_t idx = 0; idx < stems_outputs_.size(); ++idx) {
+        if (stems_outputs_[idx].id == stems_playing_stem_id_) {
+          stems_outputs_[idx].playhead_ratio = sr;
+          invalidate_stem_row_waveform(idx);
+          break;
+        }
       }
-      if ((stems_view_end_ - stems_view_start_) < 0.999f) {
-        ensure_ratio_visible_in_view(stems_view_start_, stems_view_end_, seek_ratio_);
-      }
-      invalidate_stems_waveforms();
     }
   }
   if (!updated_qlink_this_tick && !transport_ui_dirty_ && !qlink_overlay_dirty_ &&
@@ -9076,17 +9068,6 @@ std::vector<std::string> AppUi::compute_drive_signature(const std::vector<LocalD
   return sig;
 }
 
-float AppUi::source_ratio_to_stem_ratio(float src_ratio, float s_ratio, float e_ratio) {
-  const float span = std::max(1e-5f, e_ratio - s_ratio);
-  return std::clamp((src_ratio - s_ratio) / span, 0.0f, 1.0f);
-}
-
-float AppUi::stem_ratio_to_source_ratio(float stem_ratio, float s_ratio, float e_ratio) {
-  const float sr = std::clamp(stem_ratio, 0.0f, 1.0f);
-  const float span = std::max(0.0f, e_ratio - s_ratio);
-  return std::clamp(s_ratio + sr * span, s_ratio, e_ratio);
-}
-
 void AppUi::apply_qlink_pitch_delta(int& accum, int& pitch_semi, int delta) {
   accum = 0;
   pitch_semi = std::clamp(pitch_semi + delta, -12, 12);
@@ -9297,9 +9278,17 @@ void AppUi::open_stems_screen() {
   }
   update_stems_controls_ui();
   update_transport_labels();
+  if (!stems_manifest_checked_once_) {
+    stems_manifest_checked_once_ = true;
+    refresh_stems_manifest_async(true);
+  }
 }
 
 void AppUi::open_stems_for_entry(int entry_index) {
+  if (!stems_manifest_checked_once_) {
+    stems_manifest_checked_once_ = true;
+    refresh_stems_manifest_async(true);
+  }
   if (entry_index < 0 || static_cast<std::size_t>(entry_index) >= entries_.size()) return;
   const Node n = entries_[static_cast<std::size_t>(entry_index)];
   if (!is_audio_node(n)) return;
@@ -9885,16 +9874,10 @@ void AppUi::rebuild_stems_output_list() {
       draw_waveform_bars(layer, item.peaks, area.x1 + 2, area.x2 - 2, mid_y, h / 2,
                          0.0f, 1.0f, kColAccent, LV_OPA_COVER, 260, false);
       if (self->stems_has_sample_) {
-        float sr = AppUi::source_ratio_to_stem_ratio(
-            self->seek_ratio_, self->stems_start_ratio_, self->stems_end_ratio_);
+        float sr = item.playhead_ratio;
         if (!self->stems_source_solo_ && self->stems_playing_stem_id_ == item.id &&
             self->svc_.player && self->svc_.player->is_playing()) {
           sr = static_cast<float>(std::clamp(self->svc_.player->position_ratio(), 0.0, 1.0));
-        } else if (self->stems_source_solo_ && self->svc_.player && self->svc_.player->is_playing() &&
-                   self->svc_.player->loaded_node_id() == "__stems_src__") {
-          sr = AppUi::source_ratio_to_stem_ratio(
-              static_cast<float>(self->svc_.player->position_ratio()),
-              self->stems_start_ratio_, self->stems_end_ratio_);
         }
         int px = area.x1 + 2 + static_cast<int>(sr * static_cast<float>(w));
         fd.color = lv_color_hex(kColText);
@@ -10034,8 +10017,7 @@ void AppUi::play_stop_stem_solo(std::size_t idx) {
   svc_.player->set_playback_region_ratios(0.0f, 1.0f);
   svc_.player->set_loop(state_.settings.preview_loop);
   svc_.player->set_volume(preview_volume_);
-  double start_r = static_cast<double>(
-      source_ratio_to_stem_ratio(seek_ratio_, stems_start_ratio_, stems_end_ratio_));
+  double start_r = static_cast<double>(std::clamp(stems_outputs_[idx].playhead_ratio, 0.0f, 1.0f));
   if (start_r >= 0.999) start_r = 0.0;
   start_audio_playback(start_r);
   update_transport_labels();
@@ -11186,29 +11168,17 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
         if (on_stems) stems_zoom_anchor_ = StemsZoomAnchor::Playhead;
         else browse_zoom_anchor_ = StemsZoomAnchor::Playhead;
       }
-      const bool stem_active = (on_stems && !stems_source_solo_ && !stems_playing_stem_id_.empty());
-      if (on_stems && !stem_active && stems_has_sample_ && !stems_source_decoded_.empty() &&
-          svc_.player && (!stems_source_solo_ || svc_.player->loaded_node_id() != "__stems_src__")) {
-        stems_playing_stem_id_.clear();
-        stems_source_solo_ = true;
-        loaded_waveform_node_id_ = "__stems_src__";
-        (void)svc_.player->load_memory_buffer(
-            "__stems_src__", stems_source_decoded_, stems_source_info_,
-            state_.settings.warp, static_cast<double>(pitch_override_semitones_));
-        svc_.player->set_playback_region_ratios(stems_start_ratio_, stems_end_ratio_);
-      }
-      const bool can_seed_live = (!pending_seek_apply_ &&
+      const bool stem_playing = (on_stems && !stems_source_solo_ && !stems_playing_stem_id_.empty());
+      const bool src_loaded_or_solo =
+          (!on_stems) ||
+          (!stem_playing && stems_source_solo_ && svc_.player &&
+           svc_.player->loaded_node_id() == "__stems_src__");
+      const bool can_seed_live = (src_loaded_or_solo &&
+                                  !pending_seek_apply_ &&
                                   ui_clock_ms_ >= last_seek_settle_until_ms_ &&
                                   svc_.player && svc_.player->is_playing() &&
                                   svc_.player->metadata().duration_sec > 0.0);
-      double live_ratio = 0.0;
-      if (can_seed_live) {
-        live_ratio = stem_active
-            ? static_cast<double>(stem_ratio_to_source_ratio(
-                  static_cast<float>(svc_.player->position_ratio()),
-                  stems_start_ratio_, stems_end_ratio_))
-            : svc_.player->position_ratio();
-      }
+      const double live_ratio = can_seed_live ? svc_.player->position_ratio() : 0.0;
       apply_qlink_seek_delta(seek_ratio_, can_seed_live, live_ratio, ev.value, view_span);
       if (on_stems) {
         seek_ratio_ = std::clamp(seek_ratio_, stems_start_ratio_, stems_end_ratio_);
@@ -11220,10 +11190,10 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
         waveform_seek_dirty_ = true;
       }
       last_stopped_ratio_ = static_cast<double>(seek_ratio_);
-      pending_seek_ratio_ = stem_active
-          ? source_ratio_to_stem_ratio(seek_ratio_, stems_start_ratio_, stems_end_ratio_)
-          : seek_ratio_;
-      pending_seek_apply_ = true;
+      if (!stem_playing) {
+        pending_seek_ratio_ = seek_ratio_;
+        pending_seek_apply_ = true;
+      }
       if (!on_stems) waveform_seek_dirty_ = true;
       if (!qlink_overlay_visible_) set_qlink_overlay_visible(true);
       if (qlink_touched_mask_ == 0) qlink_hide_due_ms_ = ui_clock_ms_ + 2000u;

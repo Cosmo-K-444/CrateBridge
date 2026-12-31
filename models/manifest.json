@@ -156,6 +156,49 @@
           "sha256": "533f0f260e6bfd14f55027594ba443e9d5c1cd8a1507a67000fa312d5b2374cf"
         }
       ]
+    },
+    {
+      "id": "drumsep_v2",
+      "name": "DrumSep v2 (4-Stem)",
+      "version": "2.0.0",
+      "adapter": "htdemucs",
+      "stems": [
+        "kick",
+        "snare",
+        "cymbals",
+        "toms"
+      ],
+      "license": "MIT",
+      "files": [
+        {
+          "filename": "drumsep_v2_w10_f16w.onnx",
+          "url": "https://github.com/Cosmo-K-444/CrateBridge/releases/download/models-v1/drumsep_v2_w10_f16w.onnx",
+          "size": 168050967,
+          "sha256": "b05779ea756870f3fe359c63ac501dd12caf3b24d66237b1404bb4dd5b32839a"
+        }
+      ]
+    },
+    {
+      "id": "drumsep_6stems",
+      "name": "DrumSep (MDX23C 6-Stem)",
+      "version": "1.0.0",
+      "adapter": "mdx23c",
+      "stems": [
+        "kick",
+        "snare",
+        "toms",
+        "hh",
+        "ride",
+        "crash"
+      ],
+      "files": [
+        {
+          "filename": "mdx23c_drumsep.onnx",
+          "url": "https://huggingface.co/scragnog/HOT-Step-CPP-SuperSep/resolve/main/mdx23c_drumsep.onnx",
+          "size": 437702626,
+          "sha256": "dd94f6605e1ff42b11b6d7232117fb25ae24870613d25d8a6d083e2fd868b01d"
+        }
+      ]
     }
   ]
 }

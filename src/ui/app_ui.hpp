@@ -145,8 +145,6 @@ class AppUi {
   static std::string format_time_msd(double sec);
   static int hit_test_trim_marker(int tap_x, int sx, int ex, int radius = 24);
   static std::vector<std::string> compute_drive_signature(const std::vector<LocalDriveInfo>& drives);
-  static float source_ratio_to_stem_ratio(float src_ratio, float s_ratio, float e_ratio);
-  static float stem_ratio_to_source_ratio(float stem_ratio, float s_ratio, float e_ratio);
 
   // Pure Stems Bank 2 marker / zoom math (unit-testable without LVGL).
   static void apply_stems_start_delta(float& s_ratio, float e_ratio,
@@ -292,7 +290,7 @@ class AppUi {
   void update_virtual_rows();
   void invalidate_waveform_for_node(const std::string& node_id);
   void invalidate_waveform_strip_only(const std::string& node_id);
-  void invalidate_stems_waveforms();
+  void invalidate_stem_row_waveform(std::size_t idx);
   double selected_sample_duration_sec() const;
   void apply_stem_waveform_seek(std::size_t idx, float stem_ratio);
   void select_and_autoplay_row(int idx, bool immediate_play, bool from_zero = true);
@@ -709,6 +707,7 @@ class AppUi {
   std::atomic<bool> model_dl_cancel_{false};
   std::atomic<bool> manifest_fetch_active_{false};
   std::atomic<bool> manifest_fetch_cancel_{false};
+  bool stems_manifest_checked_once_ = false;
   std::string model_dl_active_id_;
   float model_dl_progress_ = 0.0f;
   std::string model_dl_status_;

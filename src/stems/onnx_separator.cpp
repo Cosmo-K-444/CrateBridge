@@ -626,6 +626,7 @@ std::string stem_display_label(const std::string& id) {
   std::string out = id;
   out[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(out[0])));
   if (out == "Accompaniment") return "Inst";
+  if (out == "Hh" || out == "Hihat" || out == "Hi-hat") return "Hi-Hat";
   return out;
 }
 
@@ -937,7 +938,13 @@ Result<SeparationOutput> run_htdemucs_adapter(const StereoFloatBuffer& input,
                                               const OnnxStemOptions& opts,
                                               StemProgressCallback progress) {
   static const char* const kIds[4] = {"drums", "bass", "other", "vocals"};
-  static const char* const kLabels[4] = {"Drums", "Bass", "Other", "Vocals"};
+  std::array<std::string, 4> stem_ids;
+  for (int k = 0; k < 4; ++k) {
+    stem_ids[k] = (static_cast<std::size_t>(k) < spec.stem_ids.size() &&
+                   !spec.stem_ids[static_cast<std::size_t>(k)].empty())
+                      ? spec.stem_ids[static_cast<std::size_t>(k)]
+                      : std::string(kIds[k]);
+  }
   const auto& wave_shape = sess.in_shapes[0];
   const bool fixed_chunk = (wave_shape.size() >= 3 && wave_shape[2] > 0);
   const std::size_t default_chunk = 343980u;  // 7.8 s at 44100 Hz (HTDemucs default)
@@ -1055,12 +1062,14 @@ Result<SeparationOutput> run_htdemucs_adapter(const StereoFloatBuffer& input,
           std::copy_n(outs[static_cast<std::size_t>(k)].data.data() + chunk_len, copy_len, chunk_stems[k].right.data());
         }
       } else {
-        // Single packed waveform output [1, 4, 2, L] (pick the waveform tensor with last dim == chunk_len).
+        // Pick time_output [1, 4, 2, chunk_len] and optional un-summed freq_output [1, 4, 4, f_dim, t_dim].
         const TensorIO* wave_out = &outs.back();
+        const TensorIO* freq_out = nullptr;
         for (const auto& o : outs) {
           if (o.shape.size() == 4 && o.shape[1] == 4 && o.shape[2] == 2) {
             wave_out = &o;
-            break;
+          } else if (o.shape.size() == 5 && o.shape[1] == 4 && o.shape[2] == 4) {
+            freq_out = &o;
           }
         }
         if (wave_out->data.size() < 4u * 2u * chunk_len) {
@@ -1070,6 +1079,48 @@ Result<SeparationOutput> run_htdemucs_adapter(const StereoFloatBuffer& input,
           const std::size_t base_k = static_cast<std::size_t>(k) * 2u * chunk_len;
           std::copy_n(wave_out->data.data() + base_k, copy_len, chunk_stems[k].left.data());
           std::copy_n(wave_out->data.data() + base_k + chunk_len, copy_len, chunk_stems[k].right.data());
+        }
+        if (freq_out) {
+          const std::size_t f_dim = static_cast<std::size_t>(freq_out->shape[3]);
+          const std::size_t t_dim = static_cast<std::size_t>(freq_out->shape[4]);
+          const std::size_t plane = f_dim * t_dim;
+          const std::size_t stem_stride = 4u * plane;
+          if (f_dim > 0 && t_dim > 0 && freq_out->data.size() >= 4u * stem_stride) {
+            const std::size_t n_fft_ht = 4096u;
+            const std::size_t hop_ht = 1024u;
+            const std::size_t n_bins_ht = n_fft_ht / 2u + 1u;
+            const std::size_t f_lim = std::min(f_dim, n_bins_ht);
+            for (int k = 0; k < 4; ++k) {
+              StftComplexGrid fg;
+              fg.n_fft = n_fft_ht;
+              fg.hop_length = hop_ht;
+              fg.n_bins = n_bins_ht;
+              fg.n_frames = t_dim;
+              fg.orig_frames = chunk_len;
+              fg.normalized = true;
+              fg.left.assign(t_dim * n_bins_ht, std::complex<float>(0.0f, 0.0f));
+              fg.right.assign(t_dim * n_bins_ht, std::complex<float>(0.0f, 0.0f));
+              const std::size_t base_k = static_cast<std::size_t>(k) * stem_stride;
+              for (std::size_t f = 0; f < f_lim; ++f) {
+                for (std::size_t t = 0; t < t_dim; ++t) {
+                  const std::size_t p = f * t_dim + t;
+                  const std::size_t gidx = t * n_bins_ht + f;
+                  fg.left[gidx] = std::complex<float>(
+                      freq_out->data[base_k + 0u * plane + p],
+                      freq_out->data[base_k + 1u * plane + p]);
+                  fg.right[gidx] = std::complex<float>(
+                      freq_out->data[base_k + 2u * plane + p],
+                      freq_out->data[base_k + 3u * plane + p]);
+                }
+              }
+              StereoFloatBuffer fw = reconstruct_istft_stereo(fg, pass_in.sample_rate);
+              const std::size_t n_add = std::min(copy_len, fw.frames());
+              for (std::size_t i = 0; i < n_add; ++i) {
+                chunk_stems[k].left[i] += fw.left[i];
+                chunk_stems[k].right[i] += fw.right[i];
+              }
+            }
+          }
         }
       }
 
@@ -1126,7 +1177,122 @@ Result<SeparationOutput> run_htdemucs_adapter(const StereoFloatBuffer& input,
 
   SeparationOutput out;
   for (int k = 0; k < 4; ++k) {
-    out.stems.push_back(SeparatedStem{kIds[k], kLabels[k], std::move(accum[k])});
+    out.stems.push_back(SeparatedStem{stem_ids[k], stem_display_label(stem_ids[k]),
+                                      std::move(accum[k])});
+  }
+  return Result<SeparationOutput>::success(std::move(out));
+}
+
+Result<SeparationOutput> run_mdx23c_adapter(const StereoFloatBuffer& input,
+                                            const StemModelSpec& spec,
+                                            const OrtSessionWrap& sess,
+                                            const OnnxStemOptions& opts,
+                                            StemProgressCallback progress) {
+  const auto& in_shape = sess.in_shapes.empty() ? std::vector<int64_t>{} : sess.in_shapes[0];
+  std::size_t dim_f = 1024;
+  std::size_t dim_t = 256;
+  if (in_shape.size() == 4) {
+    if (in_shape[2] > 0) dim_f = static_cast<std::size_t>(in_shape[2]);
+    if (in_shape[3] > 0) dim_t = static_cast<std::size_t>(in_shape[3]);
+  }
+  const std::size_t n_fft = dim_f * 2u;
+  const std::size_t hop = std::max<std::size_t>(128u, n_fft / 4u);
+  const std::size_t n_frames_in = input.frames();
+
+  static const char* const kDefIds[6] = {"kick", "snare", "toms", "hh", "ride", "crash"};
+  std::size_t n_stems = !spec.stem_ids.empty() ? spec.stem_ids.size() : 6u;
+  if (!sess.out_shapes.empty() && sess.out_shapes[0].size() == 5 && sess.out_shapes[0][1] > 0) {
+    n_stems = static_cast<std::size_t>(sess.out_shapes[0][1]);
+  }
+  std::vector<std::string> stem_ids;
+  stem_ids.reserve(n_stems);
+  for (std::size_t s = 0; s < n_stems; ++s) {
+    if (s < spec.stem_ids.size() && !spec.stem_ids[s].empty()) {
+      stem_ids.push_back(spec.stem_ids[s]);
+    } else if (s < 6u) {
+      stem_ids.emplace_back(kDefIds[s]);
+    } else {
+      stem_ids.push_back("stem" + std::to_string(s + 1u));
+    }
+  }
+
+  StftComplexGrid mix = compute_stft_stereo(input, n_fft, hop, true, false);
+  const bool hq = (opts.quality == "hq");
+  const std::size_t step_t = std::max<std::size_t>(1, hq ? (dim_t / 2u) : (dim_t * 3u / 4u));
+
+  std::vector<StereoFloatBuffer> stem_acc(n_stems);
+  for (std::size_t s = 0; s < n_stems; ++s) {
+    stem_acc[s].sample_rate = input.sample_rate;
+    stem_acc[s].left.assign(n_frames_in, 0.0f);
+    stem_acc[s].right.assign(n_frames_in, 0.0f);
+  }
+  std::vector<double> wsum(n_frames_in, 0.0);
+
+  const std::size_t stem_elems = 4u * dim_f * dim_t;
+  const std::size_t total_chunks = std::max<std::size_t>(1, (mix.n_frames + step_t - 1u) / step_t);
+  std::vector<float> in_tensor;
+  std::vector<float> stem_slice;
+
+  for (std::size_t c = 0; c * step_t < mix.n_frames || c == 0; ++c) {
+    if (progress && !progress(0.1f + 0.85f * static_cast<float>(c) / static_cast<float>(total_chunks),
+                              spec.display_name)) {
+      return Result<SeparationOutput>::failure(Error::make(ErrorCode::Cancelled, "Separation cancelled"));
+    }
+    const std::size_t start_f = c * step_t;
+    pack_mdx_stft_chunk(mix, start_f, dim_f, dim_t, in_tensor);
+    std::vector<TensorIO> ins(1);
+    ins[0].name = sess.in_names[0];
+    ins[0].shape = {1, 4, static_cast<int64_t>(dim_f), static_cast<int64_t>(dim_t)};
+    ins[0].data = std::move(in_tensor);
+    std::vector<TensorIO> outs;
+    if (auto e = sess.run(ins, outs); !e.ok()) {
+      return Result<SeparationOutput>::failure(e);
+    }
+    if (outs.empty() || outs[0].data.size() < n_stems * stem_elems) {
+      return Result<SeparationOutput>::failure(Error::make(ErrorCode::IoError, "MDX23C output shape mismatch"));
+    }
+
+    const std::size_t chunk_spec_frames = std::min(dim_t, mix.n_frames - start_f);
+    const std::size_t start_sample = start_f * hop;
+    const std::size_t rem_samples = (start_sample < n_frames_in) ? (n_frames_in - start_sample) : 0u;
+    const std::size_t chunk_audio_len = std::min<std::size_t>(rem_samples, chunk_spec_frames * hop);
+    if (chunk_audio_len == 0) break;
+
+    const std::size_t fade_len = std::min<std::size_t>(chunk_audio_len / 4u, 22050u);
+    const bool fade_l = (c > 0);
+    const bool fade_r = (start_f + dim_t < mix.n_frames);
+    for (std::size_t i = 0; i < chunk_audio_len && (start_sample + i) < n_frames_in; ++i) {
+      double w = 1.0;
+      if (fade_l && fade_len > 0 && i < fade_len) {
+        w *= 0.5 * (1.0 - std::cos(kPi * static_cast<double>(i) / static_cast<double>(fade_len)));
+      }
+      if (fade_r && fade_len > 0 && (chunk_audio_len - 1u - i) < fade_len) {
+        std::size_t rem = chunk_audio_len - 1u - i;
+        w *= 0.5 * (1.0 - std::cos(kPi * static_cast<double>(rem) / static_cast<double>(fade_len)));
+      }
+      wsum[start_sample + i] += w;
+    }
+
+    std::vector<double> dummy_w(n_frames_in, 0.0);
+    for (std::size_t s = 0; s < n_stems; ++s) {
+      const float* src_s = outs[0].data.data() + s * stem_elems;
+      stem_slice.assign(src_s, src_s + stem_elems);
+      StftComplexGrid chunk_grid;
+      unpack_mdx_stft_chunk(stem_slice, dim_f, dim_t, n_fft, hop, chunk_spec_frames, chunk_grid);
+      chunk_grid.orig_frames = chunk_audio_len;
+      StereoFloatBuffer sc = reconstruct_istft_stereo(chunk_grid, input.sample_rate);
+      std::fill(dummy_w.begin() + static_cast<std::ptrdiff_t>(start_sample),
+                dummy_w.begin() + static_cast<std::ptrdiff_t>(std::min(n_frames_in, start_sample + chunk_audio_len)),
+                0.0);
+      accumulate_hann_overlap_add(sc, start_sample, chunk_audio_len, fade_l, fade_r, stem_acc[s], dummy_w);
+    }
+    if (start_f + dim_t >= mix.n_frames) break;
+  }
+
+  SeparationOutput out;
+  for (std::size_t s = 0; s < n_stems; ++s) {
+    finalize_overlap_add(stem_acc[s], wsum);
+    out.stems.push_back(SeparatedStem{stem_ids[s], stem_display_label(stem_ids[s]), std::move(stem_acc[s])});
   }
   return Result<SeparationOutput>::success(std::move(out));
 }
@@ -1516,9 +1682,12 @@ Result<SeparationOutput> separate_onnx_chunked(const StereoFloatBuffer& input,
   }
 
   // Protect live acvs session from OOM on 4 GB G2 hardware.
-  const std::uint64_t min_ram = (spec.stem_count >= 4)
-                                    ? (384ull * 1024ull * 1024ull)
-                                    : (192ull * 1024ull * 1024ull);
+  const std::uint64_t min_ram =
+      (spec.approx_bytes >= 350ull * 1024ull * 1024ull)
+          ? (512ull * 1024ull * 1024ull)
+          : ((spec.stem_count >= 4 || spec.approx_bytes >= 150ull * 1024ull * 1024ull)
+                 ? (384ull * 1024ull * 1024ull)
+                 : (192ull * 1024ull * 1024ull));
   if (read_available_ram_bytes() < min_ram) {
     ::dlclose(handle);
     return Result<SeparationOutput>::failure(Error::make(
@@ -1546,7 +1715,8 @@ Result<SeparationOutput> separate_onnx_chunked(const StereoFloatBuffer& input,
   std::string adapter = spec.adapter;
   if (adapter.empty()) {
     if (spec.id == "2stem") adapter = "mdx2stem";
-    else if (spec.id == "htdemucs" || spec.id == "htdemucs_ft") adapter = "htdemucs";
+    else if (spec.id == "htdemucs" || spec.id == "htdemucs_ft" || spec.id == "drumsep_v2") adapter = "htdemucs";
+    else if (spec.id == "drumsep_6stems") adapter = "mdx23c";
     else if (spec.id == "spleeter_2stems") adapter = "spleeter2";
     else if (spec.id == "spleeter_4stems") adapter = "spleeter4_multi";
     else if (spec.id == "spleeter_5stems") adapter = "spleeter5";
@@ -1564,6 +1734,8 @@ Result<SeparationOutput> separate_onnx_chunked(const StereoFloatBuffer& input,
     }
     if (adapter == "mdx2stem") {
       res = run_mdx2stem_adapter(input, spec, sess, options, progress);
+    } else if (adapter == "mdx23c") {
+      res = run_mdx23c_adapter(input, spec, sess, options, progress);
     } else if (adapter == "htdemucs") {
       res = run_htdemucs_adapter(input, spec, sess, options, progress);
     } else if (adapter == "spleeter2" || adapter == "spleeter5") {

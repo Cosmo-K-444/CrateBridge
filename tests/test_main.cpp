@@ -3233,11 +3233,92 @@ void test_vault_controls_ui_web_and_kit_builder() {
           CHECK(sig1.size() == 1u && sig2.size() == 2u && sig1 != sig2);
         }
 
-        // Source <-> stem normalized playhead coordinate mapping across [S, E] trim range.
-        CHECK(std::abs(AppUi::source_ratio_to_stem_ratio(0.5f, 0.25f, 0.75f) - 0.5f) < 1e-4f);
-        CHECK(std::abs(AppUi::stem_ratio_to_source_ratio(0.5f, 0.25f, 0.75f) - 0.5f) < 1e-4f);
-        CHECK(std::abs(AppUi::stem_ratio_to_source_ratio(0.0f, 0.25f, 0.75f) - 0.25f) < 1e-4f);
-        CHECK(std::abs(AppUi::stem_ratio_to_source_ratio(1.0f, 0.25f, 0.75f) - 0.75f) < 1e-4f);
+        // Per-stem StagedStem playheads isolate cleanly from source and each other.
+        {
+          StagedStem s1;
+          s1.id = "kick";
+          s1.playhead_ratio = 0.25f;
+          StagedStem s2;
+          s2.id = "snare";
+          s2.playhead_ratio = 0.65f;
+          CHECK(std::abs(s1.playhead_ratio - 0.25f) < 1e-4f);
+          CHECK(std::abs(s2.playhead_ratio - 0.65f) < 1e-4f);
+        }
+
+        // Download URL trust allowlist accepts GitHub & HuggingFace HTTPS links, rejects arbitrary hosts.
+        CHECK(StemModelManager::is_trusted_download_url(
+            "https://github.com/Cosmo-K-444/CrateBridge/releases/download/models-v1/drumsep_v2_w10_f16w.onnx"));
+        CHECK(StemModelManager::is_trusted_download_url(
+            "https://huggingface.co/scragnog/HOT-Step-CPP-SuperSep/resolve/main/mdx23c_drumsep.onnx"));
+        CHECK(StemModelManager::is_trusted_download_url(
+            "https://cdn-lfs-us-1.huggingface.co/repos/foo/bar.onnx"));
+        CHECK(!StemModelManager::is_trusted_download_url(
+            "http://huggingface.co/scragnog/HOT-Step-CPP-SuperSep/resolve/main/mdx23c_drumsep.onnx"));
+        CHECK(!StemModelManager::is_trusted_download_url(
+            "https://evil.example.com/mdx23c_drumsep.onnx"));
+        CHECK(!StemModelManager::is_trusted_download_url(
+            "https://github.com@evil.example.com/foo.onnx"));
+        CHECK(!StemModelManager::is_trusted_download_url(
+            "https://huggingface.co/../evil.onnx"));
+
+        // Repo manifest parser accepts both DrumSep v2 (htdemucs) & external MDX23C 6-stem entries and enforces SHA-256.
+        {
+          const std::string sample_manifest = R"json({
+            "schema_version": 1,
+            "models": [
+              {
+                "id": "drumsep_v2",
+                "name": "DrumSep v2 (4-Stem)",
+                "version": "2.0.0",
+                "adapter": "htdemucs",
+                "stems": ["kick", "snare", "cymbals", "toms"],
+                "files": [{
+                  "filename": "drumsep_v2_w10_f16w.onnx",
+                  "url": "https://github.com/Cosmo-K-444/CrateBridge/releases/download/models-v1/drumsep_v2_w10_f16w.onnx",
+                  "size": 168050967,
+                  "sha256": "b05779ea756870f3fe359c63ac501dd12caf3b24d66237b1404bb4dd5b32839a"
+                }]
+              },
+              {
+                "id": "drumsep_6stems",
+                "name": "DrumSep (MDX23C 6-Stem)",
+                "version": "1.0.0",
+                "adapter": "mdx23c",
+                "stems": ["kick", "snare", "toms", "hh", "ride", "crash"],
+                "files": [{
+                  "filename": "mdx23c_drumsep.onnx",
+                  "url": "https://huggingface.co/scragnog/HOT-Step-CPP-SuperSep/resolve/main/mdx23c_drumsep.onnx",
+                  "size": 437702626,
+                  "sha256": "dd94f6605e1ff42b11b6d7232117fb25ae24870613d25d8a6d083e2fd868b01d"
+                }]
+              }
+            ]
+          })json";
+          auto parsed = StemModelManager::parse_manifest_json(sample_manifest);
+          CHECK(parsed.ok());
+          const StemModelSpec* ds4 = StemModelManager::find_spec(parsed.value.models, "drumsep_v2");
+          const StemModelSpec* ds6 = StemModelManager::find_spec(parsed.value.models, "drumsep_6stems");
+          CHECK(ds4 != nullptr && ds4->adapter == "htdemucs" && ds4->stem_ids.size() == 4u);
+          CHECK(ds6 != nullptr && ds6->adapter == "mdx23c" && ds6->stem_ids.size() == 6u);
+          CHECK(StemModelManager::is_supported_adapter("mdx23c"));
+
+          const std::string bad_sha_manifest = R"({
+            "schema_version": 1,
+            "models": [{
+              "id": "drumsep_6stems",
+              "name": "Bad",
+              "adapter": "mdx23c",
+              "stems": ["kick"],
+              "files": [{
+                "filename": "x.onnx",
+                "url": "https://huggingface.co/foo/bar/resolve/main/x.onnx",
+                "size": 123,
+                "sha256": "not-valid-sha"
+              }]
+            }]
+          })";
+          CHECK(!StemModelManager::parse_manifest_json(bad_sha_manifest).ok());
+        }
 
         // AppSettings stems_quality & stems_onnx_threads round-trip & clamping.
         {

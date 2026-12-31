@@ -21,6 +21,7 @@ struct StagedStem {
   StereoFloatBuffer baked;      // Warped + key-matched + gain-guarded stereo audio
   AudioMetadata baked_meta;
   std::vector<WaveformPeak> peaks;
+  float playhead_ratio = 0.0f;
   bool discarded = false;
   bool saved = false;
   std::string last_saved_path;

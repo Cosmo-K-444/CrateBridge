@@ -715,21 +715,52 @@ Error sha256_file_hex(const std::string& path, std::string& out_hex) {
 }
 
 bool StemModelManager::is_trusted_download_url(const std::string& url) {
-  const std::string prefix(kTrustedDownloadPrefix);
-  if (url.size() <= prefix.size()) return false;
-  if (url.compare(0, prefix.size(), prefix) != 0) return false;
+  static constexpr const char* kHttps = "https://";
+  if (url.size() <= 8u || url.compare(0, 8u, kHttps) != 0) return false;
   if (url.find("..") != std::string::npos) return false;
   for (unsigned char ch : url) {
     if (ch <= 0x20 || ch == 0x7F || ch == '"' || ch == '\'' || ch == '\\') {
       return false;
     }
   }
-  return true;
+  const std::size_t slash = url.find('/', 8u);
+  if (slash == std::string::npos || slash <= 8u || slash + 1u >= url.size()) {
+    return false;  // Require explicit path segment after host.
+  }
+  const std::string authority = lowercase_ascii(url.substr(8u, slash - 8u));
+  if (authority.find('@') != std::string::npos ||
+      authority.find(':') != std::string::npos ||
+      authority.find('?') != std::string::npos ||
+      authority.find('#') != std::string::npos) {
+    return false;
+  }
+  if (authority == "github.com" ||
+      authority == "raw.githubusercontent.com" ||
+      authority == "objects.githubusercontent.com" ||
+      authority == "huggingface.co") {
+    return true;
+  }
+  // Allow cdn-lfs*.huggingface.co CDN hosts used by HuggingFace LFS downloads.
+  static constexpr const char* kCdnSuffix = ".huggingface.co";
+  static constexpr std::size_t kCdnSuffixLen = 15u;
+  if (authority.compare(0, 7u, "cdn-lfs") == 0 &&
+      authority.size() > 7u + kCdnSuffixLen &&
+      authority.compare(authority.size() - kCdnSuffixLen, kCdnSuffixLen, kCdnSuffix) == 0) {
+    const std::string mid = authority.substr(7u, authority.size() - 7u - kCdnSuffixLen);
+    for (char c : mid) {
+      if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.')) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
 }
 
 bool StemModelManager::is_supported_adapter(const std::string& adapter) {
   return adapter.empty() || adapter == "mdx2stem" || adapter == "htdemucs" ||
-         adapter == "spleeter2" || adapter == "spleeter4_multi" || adapter == "spleeter5";
+         adapter == "mdx23c" || adapter == "spleeter2" ||
+         adapter == "spleeter4_multi" || adapter == "spleeter5";
 }
 
 int StemModelManager::compare_semver(const std::string& a, const std::string& b) {
@@ -859,6 +890,30 @@ ModelCatalog StemModelManager::builtin_manifest_catalog() {
       "spleeter_5stems", "Spleeter 5-Stem", "1.0.0", "spleeter5",
       {"vocals", "piano", "drums", "bass", "other"}, "spleeter_5stems.onnx", 196647290ull,
       "533f0f260e6bfd14f55027594ba443e9d5c1cd8a1507a67000fa312d5b2374cf"));
+
+  cat.models.push_back(make_single(
+      "drumsep_v2", "DrumSep v2 (4-Stem)", "2.0.0", "htdemucs",
+      {"kick", "snare", "cymbals", "toms"}, "drumsep_v2_w10_f16w.onnx", 168050967ull,
+      "b05779ea756870f3fe359c63ac501dd12caf3b24d66237b1404bb4dd5b32839a"));
+
+  {
+    StemModelSpec ds6;
+    ds6.id = "drumsep_6stems";
+    ds6.filename = "mdx23c_drumsep.onnx";
+    ds6.display_name = "DrumSep (MDX23C 6-Stem)";
+    ds6.stem_ids = {"kick", "snare", "toms", "hh", "ride", "crash"};
+    ds6.stems_summary = "Kick, Snare, Toms, Hi-Hat, Ride, Crash";
+    ds6.download_url = "https://huggingface.co/scragnog/HOT-Step-CPP-SuperSep/resolve/main/mdx23c_drumsep.onnx";
+    ds6.expected_sha256 = "dd94f6605e1ff42b11b6d7232117fb25ae24870613d25d8a6d083e2fd868b01d";
+    ds6.approx_bytes = 437702626ull;
+    ds6.backend = StemBackendKind::Onnx;
+    ds6.stem_count = 6;
+    ds6.expected_sample_rate = 44100;
+    ds6.version = "1.0.0";
+    ds6.adapter = "mdx23c";
+    ds6.files = {ModelFileSpec{ds6.filename, ds6.download_url, ds6.approx_bytes, ds6.expected_sha256}};
+    cat.models.push_back(std::move(ds6));
+  }
 
   return cat;
 }
