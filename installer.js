@@ -44,6 +44,13 @@ function setStatus(msg, cls = '') {
   node.className = `status ${cls}`;
 }
 
+function setFsStatus(msg, cls = '') {
+  const node = el('fsStatus');
+  if (!node) return;
+  node.textContent = msg;
+  node.className = msg ? `status ${cls}` : 'status hidden';
+}
+
 function updateTotalSize() {
   let total = state.latest ? Number(state.latest.size || 0) : 0;
   const anyModel = state.selectedModelIds.size > 0;
@@ -206,8 +213,12 @@ function renderModelsList() {
     const lbl = document.createElement('label');
     const cb = document.createElement('input');
     cb.type = 'checkbox';
-    cb.checked = state.selectedModelIds.has(m.id);
+    const installed = state.installedModelIds.has(m.id);
+    if (installed) state.selectedModelIds.delete(m.id);
+    cb.disabled = installed;
+    cb.checked = installed || state.selectedModelIds.has(m.id);
     cb.addEventListener('change', () => {
+      if (cb.disabled) return;
       if (cb.checked) state.selectedModelIds.add(m.id);
       else state.selectedModelIds.delete(m.id);
       rtCheck.checked = state.selectedModelIds.size > 0 || state.installedRuntime;
@@ -452,6 +463,7 @@ async function init() {
 
   el('pickFolderBtn')?.addEventListener('click', async () => {
     try {
+      setFsStatus('');
       const picked = await window.showDirectoryPicker({ mode: 'readwrite' });
       const norm = await normalizePickedFolder(picked);
       state.pickedHandle = picked;
@@ -467,11 +479,15 @@ async function init() {
       mb.textContent = state.isUpgrade ? 'Upgrade' : 'Fresh Install';
       mb.classList.add(state.isUpgrade ? 'upgrade' : 'fresh');
       await refreshInstalledModels();
+      el('modelsCard').classList.remove('hidden');
       el('installBtn').disabled = !state.latest;
       setStatus('');
     } catch (err) {
       if (err?.name !== 'AbortError') {
-        setStatus(`Folder selection failed: ${err?.message || String(err)}`, 'err');
+        if (!state.launcherDir) {
+          el('modelsCard')?.classList.add('hidden');
+        }
+        setFsStatus(`Folder selection failed: ${err?.message || String(err)}`, 'err');
       }
     }
   });
