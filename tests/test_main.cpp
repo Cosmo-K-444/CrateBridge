@@ -3579,6 +3579,18 @@ void test_vault_controls_ui_web_and_kit_builder() {
 
         // Save dialog polish: keyboard shift/restore, encoder routing, and state restore on Cancel.
         {
+          // Seed deterministic destination profiles so Linux CI containers without /storage have rows.
+          SourceProfile sp_dest1;
+          sp_dest1.id = "smb-test-1";
+          sp_dest1.kind = SourceKind::Smb;
+          sp_dest1.host = "nas.local";
+          sp_dest1.share = "DestA";
+          SourceProfile sp_dest2 = sp_dest1;
+          sp_dest2.id = "smb-test-2";
+          sp_dest2.share = "DestB";
+          br_state.settings.profiles.push_back(sp_dest1);
+          br_state.settings.profiles.push_back(sp_dest2);
+
           br_ui.set_screen(UiScreen::Browse);
           br_ui.set_browse_trim_markers(0.15f, 0.85f);
           br_ui.set_stems_markers_for_test(0.20f, 0.70f);
@@ -3590,8 +3602,10 @@ void test_vault_controls_ui_web_and_kit_builder() {
 
           // Hardware encoder moves selection cleanly inside Save dialog.
           br_ui.handle_control_event(MappedEvent{ControlAction::ScrollList, 1, false});
+          CHECK(br_ui.copy_dest_focus_index() == 0);
+          br_ui.handle_control_event(MappedEvent{ControlAction::ScrollList, 1, false});
           const int focus_before_kb = br_ui.copy_dest_focus_index();
-          CHECK(focus_before_kb >= 0);
+          CHECK(focus_before_kb == 1);
 
           // Virtual keyboard shifts Save dialog to top (y=16, h=368, list_h=164, ta_y=234).
           br_ui.open_copy_name_keyboard_for_test();
