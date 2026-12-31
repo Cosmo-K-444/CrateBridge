@@ -116,7 +116,8 @@ CrateBridge serves a browser-based companion UI on port **`:8765`** with three t
 - [UX](docs/UX.md) — on-device LVGL layout and hardware control conventions
 - [Decisions](docs/DECISIONS.md) — recorded design decisions
 - [Test Plan](docs/TEST-PLAN.md) — verification checks and hardware test matrix
-- [SD Web Installer](web-installer/index.html) — browser-based SD setup page
+- [Web Installer](https://cosmo-k-444.github.io/CrateBridge/) ([source](docs/installer/index.html)) — Chrome/Edge one-click SD/USB installer & direct release downloads
+- [SD Config Helper](web-installer/index.html) — offline SMB2/3 mount & `autorun.sh` block helper
 
 ## License
 

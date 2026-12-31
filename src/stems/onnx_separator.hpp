@@ -69,6 +69,16 @@ void apply_wiener_masks(const StftComplexGrid& mix,
                         std::size_t model_bins,
                         std::vector<StftComplexGrid>& out_grids);
 
+// Memory & ORT session policy helpers (hardened for 4 GB panic_on_oom targets).
+struct OrtSessionPolicy {
+  bool disable_cpu_mem_arena = true;
+  bool disable_mem_pattern = true;
+  int intra_op_threads = 2;
+};
+
+std::uint64_t recommended_min_ram_bytes(const StemModelSpec& spec);
+OrtSessionPolicy compute_ort_session_policy(const StemModelSpec& spec, int requested_threads = 2);
+
 // Runs ONNX stem separation via dlopen("libonnxruntime.so") + per-model tensor adapters.
 Result<SeparationOutput> separate_onnx_chunked(const StereoFloatBuffer& input,
                                                const StemModelSpec& spec,

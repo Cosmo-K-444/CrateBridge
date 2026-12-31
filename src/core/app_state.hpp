@@ -60,6 +60,8 @@ struct AppSettings {
   bool vault_dont_ask_again = false;  // Convenience-only (D9)
   bool preview_loop = false;
   float preview_volume = 0.28f;
+  bool update_notifications = true;
+  bool auto_update = false;
   std::string screenshot_dir;
   std::string stems_algorithm = "fast_dsp";
   std::string stems_quality = "fast";  // "fast" (25% overlap) | "hq" (50% overlap, 2 shifts)
@@ -76,7 +78,11 @@ struct AppSettings {
 };
 
 struct HealthStatus {
+#ifdef CRATEBRIDGE_VERSION
+  std::string version = CRATEBRIDGE_VERSION;
+#else
   std::string version = "0.1.0";
+#endif
   RunMode mode = RunMode::StandaloneTakeover;
   std::string start_time_utc;
   std::string active_source_label;
@@ -132,6 +138,7 @@ struct AppState {
   std::shared_ptr<std::mutex> tags_mutex = std::make_shared<std::mutex>();
   std::shared_ptr<std::mutex> settings_mutex = std::make_shared<std::mutex>();
   std::string settings_path;
+  std::string launcher_dir;
   std::string tags_path;
   std::string current_node_id;
   std::string status_banner;

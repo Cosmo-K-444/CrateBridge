@@ -30,6 +30,8 @@ Error AppSettings::save_to_file(const std::string& path) const {
   j["vault_dont_ask_again"] = vault_dont_ask_again;
   j["preview_loop"] = preview_loop;
   j["preview_volume"] = std::clamp(preview_volume, 0.0f, 1.0f);
+  j["update_notifications"] = update_notifications;
+  j["auto_update"] = auto_update;
   j["stems_algorithm"] = stems_algorithm.empty() ? std::string("fast_dsp") : stems_algorithm;
   j["stems_quality"] = (stems_quality == "hq") ? "hq" : "fast";
   j["stems_onnx_threads"] = std::clamp(stems_onnx_threads, 1, 4);
@@ -128,6 +130,8 @@ Result<AppSettings> AppSettings::load_from_file(const std::string& path) {
   s.vault_dont_ask_again = j.value("vault_dont_ask_again", false);
   s.preview_loop = j.value("preview_loop", false);
   s.preview_volume = std::clamp(j.value("preview_volume", 0.28f), 0.0f, 1.0f);
+  s.update_notifications = j.value("update_notifications", true);
+  s.auto_update = j.value("auto_update", false);
   s.stems_algorithm = j.value("stems_algorithm", std::string("fast_dsp"));
   if (s.stems_algorithm.empty()) s.stems_algorithm = "fast_dsp";
   s.stems_quality = (j.value("stems_quality", std::string("fast")) == "hq") ? "hq" : "fast";

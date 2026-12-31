@@ -30,6 +30,16 @@ std::string compute_unique_stem_filename_from_set(const std::vector<std::string>
 std::string rewrite_filename_stem_for_key(const std::string& orig_filename,
                                           const std::string& target_key);
 
+// Normalizes a user-edited save filename into a safe single "<stem>.wav" name.
+std::string normalize_custom_wav_filename(const std::string& raw,
+                                          const std::string& fallback_stem);
+
+// Collision-safe filename helpers from an exact base stem ("<stem>.wav", "<stem>_2.wav", ...).
+std::string compute_unique_wav_filename(const std::string& local_dir,
+                                        const std::string& normalized_wav_name);
+std::string compute_unique_wav_filename_from_set(const std::vector<std::string>& existing_names,
+                                                 const std::string& normalized_wav_name);
+
 // Non-clobbering saved filename helpers: "<name>_new.wav", "<name>_new_2.wav", ...
 std::string compute_unique_baked_filename(const std::string& local_dir,
                                           const std::string& orig_filename);

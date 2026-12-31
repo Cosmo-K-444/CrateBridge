@@ -16,6 +16,7 @@
 #endif
 
 #include "core/app_state.hpp"
+#include "core/app_updater.hpp"
 #include "core/logger.hpp"
 #include "core/source_registry.hpp"
 #include "kit-builder/kit_builder.hpp"
@@ -122,6 +123,10 @@ int main(int argc, char** argv) {
   std::string explicit_settings_path;
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
+    if (arg == "--version") {
+      std::cout << cratebridge::AppUpdater::current_version() << '\n';
+      return 0;
+    }
     if (arg == "--self-check") self_check = true;
     else if (arg == "--headless") allow_headless = true;
     else if (arg == "--mode" && i + 1 < argc) {
@@ -139,6 +144,7 @@ int main(int argc, char** argv) {
   }
 
   const std::string persist_dir = choose_persistent_dir(explicit_settings_path, log_file_path);
+  state.launcher_dir = persist_dir;
   state.settings_path = explicit_settings_path.empty()
                             ? (std::filesystem::path(persist_dir) / "cratebridge-settings.json").string()
                             : explicit_settings_path;
@@ -323,6 +329,10 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  // Healthy launch past self-check: clear pending update-verification marker and check releases.
+  cratebridge::AppUpdater::clear_pending_verify(state.launcher_dir);
+  ui.start_background_update_check();
+
   using clock = std::chrono::steady_clock;
   auto last_tick = clock::now();
   auto last_hb = last_tick;
@@ -333,7 +343,7 @@ int main(int argc, char** argv) {
   }
   write_heartbeat(kHeartbeatPath);
 
-  while (!g_stop_requested && !ui.exit_requested()) {
+  while (!g_stop_requested && !ui.exit_requested() && !ui.update_exit_requested()) {
     if (g_show_requested) {
       g_show_requested = 0;
       if (overlay_mode) {
@@ -452,11 +462,12 @@ int main(int argc, char** argv) {
 #endif
   }
 
+  const bool restart_for_update = ui.update_exit_requested();
   ui.shutdown();
   web.stop();
   rawmidi.close();
   if (overlay_audio) overlay_audio->shutdown_shm();
   audio->close();
   active_display->shutdown();
-  return 0;
+  return restart_for_update ? 42 : 0;
 }

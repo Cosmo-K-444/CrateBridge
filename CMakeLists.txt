@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(CrateBridge VERSION 0.1.0 LANGUAGES C CXX)
+set(CRATEBRIDGE_VERSION "${PROJECT_VERSION}" CACHE STRING "CrateBridge version string")
 
 if(NOT DEFINED CMAKE_C_COMPILER_LAUNCHER AND NOT DEFINED CMAKE_CXX_COMPILER_LAUNCHER)
   find_program(CRATEBRIDGE_CCACHE ccache)
@@ -34,8 +35,10 @@ include(cmake/Dependencies.cmake)
 
 # Core library (no UI shell, no SMB-specific headers leaked upward)
 add_library(cratebridge_core STATIC
+  src/core/app_updater.cpp
   src/core/error.cpp
   src/core/file_atomic.cpp
+  src/core/http_fetch.cpp
   src/core/logger.cpp
   src/core/path_safety.cpp
   src/core/source_registry.cpp
@@ -94,6 +97,11 @@ target_include_directories(cratebridge_core
     ${CRATEBRIDGE_ORT_INCLUDE_DIR}
   PRIVATE
     ${CRATEBRIDGE_EXTRA_INCLUDE_DIRS}
+)
+
+target_compile_definitions(cratebridge_core
+  PUBLIC
+    CRATEBRIDGE_VERSION="${CRATEBRIDGE_VERSION}"
 )
 
 if(CRATEBRIDGE_ENABLE_SMB2 AND TARGET smb2)

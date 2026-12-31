@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "core/app_state.hpp"
+#include "core/app_updater.hpp"
 #include "core/remote_source.hpp"
 #include "platform/control_map.hpp"
 #include "preview/audio_buffer.hpp"
@@ -58,6 +59,7 @@ enum class UiScreen {
   MountsVault,
   WebCompanion,
   Diagnostics,
+  Settings,
 };
 
 enum class QLinkBank {
@@ -104,6 +106,10 @@ class AppUi {
   void request_exit();
   void force_exit();
   bool exit_requested() const { return exit_requested_; }
+  bool update_exit_requested() const { return update_exit_requested_; }
+  void start_background_update_check();
+  void trigger_manual_update_check();
+  void start_update_download_or_apply();
   bool hide_requested() const { return hide_requested_; }
   void clear_hide_request() { hide_requested_ = false; }
   void set_overlay_mode(bool overlay_mode) { overlay_mode_ = overlay_mode; }
@@ -203,7 +209,8 @@ class AppUi {
                                  const std::string& dest_label,
                                  const std::string& dest_subpath = {},
                                  const std::string& dest_root_id = {},
-                                 const std::string& dest_root_label = {});
+                                 const std::string& dest_root_label = {},
+                                 const std::string& custom_filename = {});
   bool is_browser_save_enabled() const;
   void start_copy_to_destination(bool is_local, const std::string& dest_id,
                                  const std::string& dest_label, bool confirmed_overwrite,
@@ -418,7 +425,8 @@ class AppUi {
   void export_stem_single_to_dest(std::size_t idx, bool is_local,
                                   const std::string& dest_id,
                                   const std::string& dest_label,
-                                  const std::string& dest_subpath);
+                                  const std::string& dest_subpath,
+                                  const std::string& custom_filename = {});
   void export_stems_all_to_dest(bool is_local,
                                 const std::string& dest_id,
                                 const std::string& dest_label,
@@ -459,11 +467,15 @@ class AppUi {
   void save_trim_for_selected_entry(bool immediate_persist = false);
   bool compute_browser_sample_save_dirty() const;
 
+  void update_settings_ui();
+  void stop_update_thread();
+
   AppState& state_;
   AppServices svc_;
   UiScreen active_screen_ = UiScreen::Browse;
   bool initialized_ = false;
   bool exit_requested_ = false;
+  bool update_exit_requested_ = false;
   bool overlay_mode_ = false;
   bool hide_requested_ = false;
 
@@ -703,10 +715,22 @@ class AppUi {
   std::thread stem_worker_thread_;
   std::thread model_dl_thread_;
   std::thread manifest_fetch_thread_;
+  std::thread update_worker_thread_;
   std::atomic<bool> model_dl_active_{false};
   std::atomic<bool> model_dl_cancel_{false};
   std::atomic<bool> manifest_fetch_active_{false};
   std::atomic<bool> manifest_fetch_cancel_{false};
+  std::atomic<bool> update_busy_{false};
+  std::atomic<bool> update_cancel_{false};
+  bool update_checked_once_ = false;
+  bool update_available_ = false;
+  bool update_downloading_ = false;
+  bool update_staged_ready_ = false;
+  bool update_reboot_mpc_req_ = false;
+  bool update_rolled_back_ = false;
+  float update_dl_progress_ = 0.0f;
+  std::string update_status_text_ = "Up to date";
+  std::optional<ReleaseInfo> latest_release_;
   bool stems_manifest_checked_once_ = false;
   std::string model_dl_active_id_;
   float model_dl_progress_ = 0.0f;
@@ -801,6 +825,8 @@ class AppUi {
   void* side_btn_mounts_ = nullptr;
   void* side_btn_web_ = nullptr;
   void* side_btn_diag_ = nullptr;
+  void* side_btn_settings_ = nullptr;
+  void* side_settings_badge_ = nullptr;
 
   void* browse_breadcrumb_bar_ = nullptr;
   void* browse_view_btn_label_ = nullptr;
@@ -819,6 +845,7 @@ class AppUi {
   void* panel_mounts_ = nullptr;
   void* panel_web_ = nullptr;
   void* panel_diag_ = nullptr;
+  void* panel_settings_ = nullptr;
   void* file_list_ = nullptr;
   void* mount_list_ = nullptr;
   void* mount_form_title_ = nullptr;
@@ -847,6 +874,14 @@ class AppUi {
   void* diag_text_label_ = nullptr;
   void* diag_midi_label_ = nullptr;
   void* diag_conn_history_label_ = nullptr;
+  void* settings_ver_label_ = nullptr;
+  void* settings_status_label_ = nullptr;
+  void* settings_prog_bar_ = nullptr;
+  void* settings_check_btn_ = nullptr;
+  void* settings_apply_btn_ = nullptr;
+  void* settings_apply_btn_label_ = nullptr;
+  void* settings_notif_sw_ = nullptr;
+  void* settings_auto_sw_ = nullptr;
   void* play_btn_ = nullptr;
   void* play_btn_label_ = nullptr;
   void* loop_btn_ = nullptr;
@@ -873,6 +908,7 @@ class AppUi {
   void* modal_copy_back_btn_ = nullptr;
   void* modal_copy_here_btn_ = nullptr;
   void* modal_copy_dest_list_ = nullptr;
+  void* modal_copy_name_ta_ = nullptr;
   void* modal_copy_overwrite_ = nullptr;
   void* modal_copy_overwrite_label_ = nullptr;
   void* modal_exit_copy_guard_ = nullptr;

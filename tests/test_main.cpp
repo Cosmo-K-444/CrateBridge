@@ -10,6 +10,7 @@
 #include "afp/afp_source.hpp"
 #include "afp/ipc_protocol.hpp"
 #include "core/app_state.hpp"
+#include "core/app_updater.hpp"
 #include "core/fake_source.hpp"
 #include "core/logger.hpp"
 #include "core/path_safety.hpp"
@@ -3391,6 +3392,190 @@ void test_vault_controls_ui_web_and_kit_builder() {
         CHECK(chosen_m.find("rt_user") != std::string::npos);
         CHECK(chosen_rt.find("rt_user") != std::string::npos);
         CHECK(chosen_tmp.find("rt_user") != std::string::npos);
+
+        // Item 1: drumsep_v2 OOM / ORT policy hardening.
+        {
+          StemModelSpec ds2{};
+          ds2.id = "drumsep_v2";
+          ds2.filename = "drumsep_v2_w10_f16w.onnx";
+          ds2.approx_bytes = 168050967ull;
+          ds2.stem_count = 4;
+          const std::uint64_t ds2_ram = recommended_min_ram_bytes(ds2);
+          CHECK(ds2_ram >= 1800ull * 1024ull * 1024ull);
+          const OrtSessionPolicy ds2_pol = compute_ort_session_policy(ds2, 4);
+          CHECK(ds2_pol.disable_cpu_mem_arena);
+          CHECK(ds2_pol.disable_mem_pattern);
+          CHECK(ds2_pol.intra_op_threads == 1);
+
+          StemModelSpec mdx{};
+          mdx.id = "drumsep_6stems";
+          mdx.filename = "mdx23c_drumsep.onnx";
+          mdx.approx_bytes = 437702626ull;
+          mdx.stem_count = 6;
+          CHECK(recommended_min_ram_bytes(mdx) == 512ull * 1024ull * 1024ull);
+          const OrtSessionPolicy mdx_pol = compute_ort_session_policy(mdx, 3);
+          CHECK(mdx_pol.disable_cpu_mem_arena);
+          CHECK(mdx_pol.disable_mem_pattern);
+          CHECK(mdx_pol.intra_op_threads == 3);
+        }
+
+        // Item 3: AppUpdater semver, release JSON filter, fail-closed digest, settings & staging.
+        {
+          CHECK(AppUpdater::is_strict_semver_tag("v0.1.0"));
+          CHECK(AppUpdater::is_strict_semver_tag("v1.12.3"));
+          CHECK(!AppUpdater::is_strict_semver_tag("models-v1"));
+          CHECK(!AppUpdater::is_strict_semver_tag("v0.2.0-rc1"));
+          CHECK(!AppUpdater::is_strict_semver_tag("0.2.0"));
+          CHECK(AppUpdater::compare_semver("v0.2.0", "0.1.9") > 0);
+          CHECK(AppUpdater::compare_semver("v1.0.0", "1.0.0") == 0);
+          CHECK(AppUpdater::compare_semver("0.1.0", "v0.1.1") < 0);
+
+          CHECK(AppUpdater::is_trusted_release_url(
+              "https://github.com/Cosmo-K-444/CrateBridge/releases/download/v0.2.0/CrateBridge-mpc-arm64.zip"));
+          CHECK(AppUpdater::is_trusted_release_url("https://objects.githubusercontent.com/foo/bar"));
+          CHECK(AppUpdater::is_trusted_release_url("https://release-assets.githubusercontent.com/foo/bar"));
+          CHECK(!AppUpdater::is_trusted_release_url("http://github.com/Cosmo-K-444/CrateBridge/releases/download/v0.2.0/x.zip"));
+          CHECK(!AppUpdater::is_trusted_release_url("https://evil.example.com/CrateBridge-mpc-arm64.zip"));
+
+          std::string hx;
+          const std::string valid_sha(64, 'a');
+          CHECK(AppUpdater::extract_sha256_digest("sha256:" + valid_sha, hx) && hx == valid_sha);
+          CHECK(!AppUpdater::extract_sha256_digest("sha256:short", hx));
+          CHECK(!AppUpdater::extract_sha256_digest(valid_sha, hx));
+          CHECK(!AppUpdater::extract_sha256_digest("", hx));
+
+          const std::string rel_json = R"([
+            {
+              "tag_name": "models-v1",
+              "draft": false,
+              "prerelease": false,
+              "assets": []
+            },
+            {
+              "tag_name": "v0.3.0",
+              "draft": true,
+              "prerelease": false,
+              "assets": [{
+                "name": "CrateBridge-mpc-arm64.zip",
+                "size": 1000,
+                "browser_download_url": "https://github.com/Cosmo-K-444/CrateBridge/releases/download/v0.3.0/CrateBridge-mpc-arm64.zip",
+                "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }]
+            },
+            {
+              "tag_name": "v0.2.1",
+              "draft": false,
+              "prerelease": true,
+              "assets": [{
+                "name": "CrateBridge-mpc-arm64.zip",
+                "size": 1000,
+                "browser_download_url": "https://github.com/Cosmo-K-444/CrateBridge/releases/download/v0.2.1/CrateBridge-mpc-arm64.zip",
+                "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }]
+            },
+            {
+              "tag_name": "v0.2.0",
+              "draft": false,
+              "prerelease": false,
+              "html_url": "https://github.com/Cosmo-K-444/CrateBridge/releases/tag/v0.2.0",
+              "assets": [{
+                "name": "CrateBridge-mpc-arm64.zip",
+                "size": 2048,
+                "browser_download_url": "https://github.com/Cosmo-K-444/CrateBridge/releases/download/v0.2.0/CrateBridge-mpc-arm64.zip",
+                "digest": "sha256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+              }]
+            }
+          ])";
+          auto parsed_rel = AppUpdater::parse_latest_stable_release_json(rel_json);
+          CHECK(parsed_rel.ok() && parsed_rel.value.has_value());
+          CHECK(parsed_rel.value->tag == "v0.2.0" && parsed_rel.value->version == "0.2.0");
+          CHECK(parsed_rel.value->size == 2048u);
+          CHECK(parsed_rel.value->sha256 == std::string(64, 'b'));
+
+          // Missing digest MUST fail closed.
+          const std::string no_digest_json = R"([{
+            "tag_name": "v0.2.0",
+            "draft": false,
+            "prerelease": false,
+            "assets": [{
+              "name": "CrateBridge-mpc-arm64.zip",
+              "size": 2048,
+              "browser_download_url": "https://github.com/Cosmo-K-444/CrateBridge/releases/download/v0.2.0/CrateBridge-mpc-arm64.zip"
+            }]
+          }])";
+          CHECK(!AppUpdater::parse_latest_stable_release_json(no_digest_json).ok());
+
+          // Untrusted URL MUST fail closed.
+          const std::string bad_url_json = R"([{
+            "tag_name": "v0.2.0",
+            "draft": false,
+            "prerelease": false,
+            "assets": [{
+              "name": "CrateBridge-mpc-arm64.zip",
+              "size": 2048,
+              "browser_download_url": "https://bad.host.invalid/CrateBridge-mpc-arm64.zip",
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }]
+          }])";
+          CHECK(!AppUpdater::parse_latest_stable_release_json(bad_url_json).ok());
+
+          // Updater settings defaults & persistence.
+          AppSettings uset;
+          CHECK(uset.update_notifications == true);
+          CHECK(uset.auto_update == false);
+          uset.update_notifications = false;
+          uset.auto_update = true;
+          auto upath = (tmp / "updater_settings.json").string();
+          CHECK(uset.save_to_file(upath).ok());
+          auto uloaded = AppSettings::load_from_file(upath);
+          CHECK(uloaded.ok() && !uloaded.value.update_notifications && uloaded.value.auto_update);
+
+          // Stage verification with injected download + extract runners.
+          fs::path ldir = tmp / "upd_launcher";
+          fs::create_directories(ldir);
+          const std::string fake_zip = "PKTESTPAYLOAD";
+          ReleaseInfo rel;
+          rel.tag = "v0.9.0";
+          rel.version = "0.9.0";
+          rel.asset_name = "CrateBridge-mpc-arm64.zip";
+          rel.url = "https://github.com/Cosmo-K-444/CrateBridge/releases/download/v0.9.0/CrateBridge-mpc-arm64.zip";
+          rel.size = fake_zip.size();
+          rel.sha256 = sha256_bytes_hex(fake_zip.data(), fake_zip.size());
+          std::atomic<bool> cancel_upd{false};
+          auto dl_run = [&](const std::string&, const std::string& part, std::atomic<bool>&,
+                            std::uint64_t, UpdateProgressCb) -> Error {
+            std::ofstream ofs(part, std::ios::binary | std::ios::trunc);
+            ofs << fake_zip;
+            return Error::success();
+          };
+          auto ex_run = [&](const std::string&, const std::string& stg) -> Error {
+            fs::create_directories(stg);
+            std::ofstream(fs::path(stg) / "cratebridge") << "bin";
+            std::ofstream(fs::path(stg) / "run.sh") << "#!/bin/sh\n";
+            return Error::success();
+          };
+          Error stage_e = AppUpdater::download_and_stage_update(
+              rel, ldir.string(), cancel_upd, nullptr, dl_run, ex_run);
+          CHECK(stage_e.ok());
+          auto st_info = AppUpdater::read_staged_update(ldir.string());
+          CHECK(st_info.ready && st_info.version == "0.9.0" && st_info.tag == "v0.9.0");
+          {
+            std::ofstream(ldir / ".update" / "verify.pending") << "1\n";
+            CHECK(AppUpdater::has_pending_verify(ldir.string()));
+            AppUpdater::clear_pending_verify(ldir.string());
+            CHECK(!AppUpdater::has_pending_verify(ldir.string()));
+          }
+        }
+
+        // Item 5: Custom Save filename normalization & collision handling.
+        {
+          CHECK(normalize_custom_wav_filename("  My/Custom:Beat?.wav  ", "fallback") ==
+                "My_Custom_Beat_.wav");
+          CHECK(normalize_custom_wav_filename("CustomStem", "fallback") == "CustomStem.wav");
+          CHECK(normalize_custom_wav_filename("   ...  ", "Piano_new") == "Piano_new.wav");
+          CHECK(compute_unique_wav_filename_from_set(
+                    {"Take.wav", "take_2.wav"}, "Take.wav") == "Take_3.wav");
+        }
       }
 
       br_ui.shutdown();

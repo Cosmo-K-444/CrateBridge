@@ -123,7 +123,140 @@ bin_stamp_for() {
   echo "${BYTES}"
 }
 
-log "start version=0.1.0 srcdir=${SCRIPT_DIR} args=$*"
+APP_VERSION="$(cat "${SCRIPT_DIR}/VERSION" 2>/dev/null | tr -d '\r\n' || true)"
+[ -n "${APP_VERSION}" ] || APP_VERSION="0.1.0"
+log "start version=${APP_VERSION} srcdir=${SCRIPT_DIR} args=$*"
+
+sha256_of() {
+  [ -f "$1" ] || { echo ""; return 0; }
+  sha256sum "$1" 2>/dev/null | awk '{print $1}' || true
+}
+
+preserve_copy_tree() {
+  SRC_TREE="$1"
+  DST_TREE="$2"
+  [ -d "${SRC_TREE}" ] || return 1
+  mkdir -p "${DST_TREE}" 2>/dev/null || return 1
+  for ENTRY in "${SRC_TREE}"/*; do
+    [ -e "${ENTRY}" ] || continue
+    BASE="$(basename "${ENTRY}")"
+    case "${BASE}" in
+      .update|cratebridge-settings.json|cratebridge.log|cratebridge-tags.json|cratebridge.vault|cratebridge.autounlock|models|screenshots)
+        continue
+        ;;
+    esac
+    if [ -d "${ENTRY}" ]; then
+      cp -rf "${ENTRY}" "${DST_TREE}/" 2>/dev/null || return 1
+    else
+      cp -f "${ENTRY}" "${DST_TREE}/${BASE}" 2>/dev/null || return 1
+    fi
+  done
+  return 0
+}
+
+rollback_update_if_pending() {
+  UPD_DIR="${SCRIPT_DIR}/.update"
+  if [ -f "${UPD_DIR}/verify.pending" ] && [ -d "${UPD_DIR}/backup" ]; then
+    log "WARN: previous update did not verify cleanly; rolling back from .update/backup"
+    preserve_copy_tree "${UPD_DIR}/backup" "${SCRIPT_DIR}" || true
+    rm -f "${UPD_DIR}/verify.pending" "${UPD_DIR}/apply.ready" 2>/dev/null || true
+    : > /tmp/cratebridge.update-rolled-back 2>/dev/null || true
+  fi
+}
+
+apply_staged_update() {
+  UPD_DIR="${SCRIPT_DIR}/.update"
+  READY_FILE="${UPD_DIR}/apply.ready"
+  [ -f "${READY_FILE}" ] || return 1
+  STAGE_DIR="$(sed -n 's/^stage_dir=//p' "${READY_FILE}" 2>/dev/null | head -n 1 || true)"
+  [ -n "${STAGE_DIR}" ] || STAGE_DIR="${UPD_DIR}/stage"
+  if [ ! -f "${STAGE_DIR}/cratebridge" ] || [ ! -f "${STAGE_DIR}/run.sh" ]; then
+    log "ERROR: staged update missing cratebridge or run.sh in ${STAGE_DIR}"
+    return 1
+  fi
+
+  log "applying staged update from ${STAGE_DIR}"
+  rm -rf "${UPD_DIR}/backup" 2>/dev/null || true
+  preserve_copy_tree "${SCRIPT_DIR}" "${UPD_DIR}/backup" || {
+    log "ERROR: failed creating .update/backup"
+    return 1
+  }
+
+  ADDIN_DST="${CB_ADDIN_DST:-/data/mpc-addins/cratebridge}"
+  VFS_RT_LIB="/tmp/cratebridge-vfs-runtime/lib"
+  SO_CHANGED=0
+  DAEMON_CHANGED=0
+
+  if [ -f "${STAGE_DIR}/cratebridge-daemon" ]; then
+    OLD_D="$(sha256_of "${SCRIPT_DIR}/cratebridge-daemon")"
+    NEW_D="$(sha256_of "${STAGE_DIR}/cratebridge-daemon")"
+    if [ -n "${NEW_D}" ] && [ "${OLD_D}" != "${NEW_D}" ]; then
+      DAEMON_CHANGED=1
+    fi
+  fi
+
+  for SO_REL in \
+    "lib/libcratebridge_vfs.so" \
+    "lib/libcratebridge_dispswap.so" \
+    "lib/libcratebridge_audio.so" \
+    "startup-addin/device-restore/cb_restore.so"; do
+    NEW_SO="${STAGE_DIR}/${SO_REL}"
+    [ -f "${NEW_SO}" ] || continue
+    SO_NAME="$(basename "${SO_REL}")"
+    NEW_H="$(sha256_of "${NEW_SO}")"
+    CUR_H=""
+    if [ -f "${ADDIN_DST}/${SO_NAME}" ]; then
+      CUR_H="$(sha256_of "${ADDIN_DST}/${SO_NAME}")"
+    elif [ "${SO_NAME}" = "libcratebridge_vfs.so" ] && [ -f "${VFS_RT_LIB}/libcratebridge_vfs.so" ]; then
+      CUR_H="$(sha256_of "${VFS_RT_LIB}/libcratebridge_vfs.so")"
+    elif [ -f "${SCRIPT_DIR}/${SO_REL}" ]; then
+      CUR_H="$(sha256_of "${SCRIPT_DIR}/${SO_REL}")"
+    fi
+    if [ -n "${NEW_H}" ] && [ "${NEW_H}" != "${CUR_H}" ]; then
+      SO_CHANGED=1
+    fi
+  done
+
+  preserve_copy_tree "${STAGE_DIR}" "${SCRIPT_DIR}" || {
+    log "ERROR: failed copying staged update; rolling back"
+    preserve_copy_tree "${UPD_DIR}/backup" "${SCRIPT_DIR}" || true
+    return 1
+  }
+
+  if [ "${DAEMON_CHANGED}" -eq 1 ] && command -v systemctl >/dev/null 2>&1; then
+    if systemctl is-active --quiet cratebridge-daemon.service 2>/dev/null; then
+      log "cratebridge-daemon updated; restarting cratebridge-daemon.service"
+      systemctl restart cratebridge-daemon.service >> "${LOG_FILE}" 2>&1 || true
+    fi
+  fi
+
+  if [ "${SO_CHANGED}" -eq 1 ]; then
+    log "add-in .so changed; staging .so files safely without stopping acvs (Restart MPC required)"
+    if [ -d "${ADDIN_DST}" ] && [ -w "${ADDIN_DST}" ]; then
+      [ -f "${SCRIPT_DIR}/lib/libcratebridge_dispswap.so" ] && cp -f "${SCRIPT_DIR}/lib/libcratebridge_dispswap.so" "${ADDIN_DST}/" 2>/dev/null || true
+      [ -f "${SCRIPT_DIR}/lib/libcratebridge_audio.so" ] && cp -f "${SCRIPT_DIR}/lib/libcratebridge_audio.so" "${ADDIN_DST}/" 2>/dev/null || true
+      [ -f "${SCRIPT_DIR}/startup-addin/device-restore/cb_restore.so" ] && cp -f "${SCRIPT_DIR}/startup-addin/device-restore/cb_restore.so" "${ADDIN_DST}/" 2>/dev/null || true
+    fi
+    if [ -d "${VFS_RT_LIB}" ] && [ -w "${VFS_RT_LIB}" ]; then
+      [ -f "${SCRIPT_DIR}/lib/libcratebridge_vfs.so" ] && cp -f "${SCRIPT_DIR}/lib/libcratebridge_vfs.so" "${VFS_RT_LIB}/" 2>/dev/null || true
+    fi
+    : > /tmp/cratebridge.reboot-mpc-required 2>/dev/null || true
+  else
+    log "add-in .so unchanged; skipping install-addin and keeping acvs untouched"
+  fi
+
+  : > "${UPD_DIR}/verify.pending" 2>/dev/null || true
+  rm -f "${READY_FILE}" 2>/dev/null || true
+  rm -rf "${UPD_DIR}/stage" 2>/dev/null || true
+  return 0
+}
+
+if [ "${1:-}" = "--apply-update" ]; then
+  apply_staged_update
+  exit $?
+fi
+
+rollback_update_if_pending
 
 CUR_BIN_STAMP="$(bin_stamp_for "${SCRIPT_DIR}/cratebridge")"
 
@@ -259,6 +392,11 @@ if [ "${SHIM_OK}" -eq 1 ]; then
   RC=$?
   rm -f "${PID_FILE}" "${BIN_STAMP_FILE}" "${HEARTBEAT_FILE}" 2>/dev/null || true
   log "addin session exited rc=${RC}"
+  if [ "${RC}" -eq 42 ] && [ -f "${SCRIPT_DIR}/.update/apply.ready" ]; then
+    if apply_staged_update; then
+      exec sh "${SCRIPT_DIR}/run.sh"
+    fi
+  fi
   printf 'state=stopped\nmode=addin\nrc=%s\n' "${RC}" > "${STATUS_FILE}" 2>/dev/null || true
   exit "${RC}"
 fi

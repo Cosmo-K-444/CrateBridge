@@ -19,6 +19,9 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #endif
 
 #if defined(__has_include)
@@ -38,6 +41,19 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr double kPi = 3.1415926535897932384626433832795;
+
+bool is_heavy_drumsep_v2_spec(const StemModelSpec& spec) {
+  return spec.id == "drumsep_v2" ||
+         spec.filename.find("drumsep_v2") != std::string::npos ||
+         (spec.filename.find("_w10_") != std::string::npos &&
+          spec.filename.find("_f16w") != std::string::npos);
+}
+
+void trim_heap_after_ort() {
+#if defined(__GLIBC__) && !defined(_WIN32)
+  (void)::malloc_trim(0);
+#endif
+}
 
 bool parse_kb_line(const std::string& line, const char* key, std::uint64_t& out_bytes) {
   std::size_t klen = std::strlen(key);
@@ -657,7 +673,7 @@ struct OrtSessionWrap {
     }
   }
 
-  Error open(const OrtApi* api, const std::string& path, int intra_threads = 2) {
+  Error open(const OrtApi* api, const std::string& path, const OrtSessionPolicy& policy) {
     ort = api;
     auto check_st = [&](OrtStatus* st) -> Error {
       if (!st) return Error::success();
@@ -665,16 +681,22 @@ struct OrtSessionWrap {
       ort->ReleaseStatus(st);
       return Error::make(ErrorCode::IoError, "ONNX Runtime error: " + msg);
     };
-    const int threads = std::clamp(intra_threads, 1, 4);
+    const int threads = std::clamp(policy.intra_op_threads, 1, 4);
     if (auto e = check_st(ort->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "CrateBridgeStems", &env)); !e.ok()) return e;
     if (auto e = check_st(ort->CreateSessionOptions(&opts)); !e.ok()) return e;
     if (auto e = check_st(ort->SetIntraOpNumThreads(opts, threads)); !e.ok()) return e;
     if (auto e = check_st(ort->SetInterOpNumThreads(opts, 1)); !e.ok()) return e;
     if (auto e = check_st(ort->SetSessionExecutionMode(opts, ORT_SEQUENTIAL)); !e.ok()) return e;
+    if (policy.disable_mem_pattern) {
+      if (auto e = check_st(ort->DisableMemPattern(opts)); !e.ok()) return e;
+    }
+    if (policy.disable_cpu_mem_arena) {
+      if (auto e = check_st(ort->DisableCpuMemArena(opts)); !e.ok()) return e;
+    }
     if (auto e = check_st(ort->AddSessionConfigEntry(opts, "session.intra_op.allow_spinning", "0")); !e.ok()) return e;
     if (auto e = check_st(ort->CreateSession(env, path.c_str(), opts, &session)); !e.ok()) return e;
     if (auto e = check_st(ort->GetAllocatorWithDefaultOptions(&alloc)); !e.ok()) return e;
-    if (auto e = check_st(ort->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &mem)); !e.ok()) return e;
+    if (auto e = check_st(ort->CreateCpuMemoryInfo(OrtDeviceAllocator, OrtMemTypeDefault, &mem)); !e.ok()) return e;
 
     std::size_t n_in = 0;
     std::size_t n_out = 0;
@@ -741,7 +763,7 @@ struct OrtSessionWrap {
     return Error::success();
   }
 
-  Error run(const std::vector<TensorIO>& inputs, std::vector<TensorIO>& outputs) const {
+  Error run(std::vector<TensorIO> inputs, std::vector<TensorIO>& outputs) const {
     if (inputs.size() != in_names.size()) {
       return Error::make(ErrorCode::InvalidPath, "Input tensor count mismatch");
     }
@@ -751,6 +773,8 @@ struct OrtSessionWrap {
       for (auto* v : in_vals) {
         if (v) ort->ReleaseValue(v);
       }
+      inputs.clear();
+      std::vector<TensorIO>().swap(inputs);
     };
     for (std::size_t i = 0; i < inputs.size(); ++i) {
       c_in_names.push_back(in_names[i].c_str());
@@ -891,7 +915,7 @@ Result<SeparationOutput> run_mdx2stem_adapter(const StereoFloatBuffer& input,
     ins[0].shape = {1, 4, static_cast<int64_t>(dim_f), static_cast<int64_t>(dim_t)};
     ins[0].data = std::move(in_tensor);
     std::vector<TensorIO> outs;
-    if (auto e = sess.run(ins, outs); !e.ok()) {
+    if (auto e = sess.run(std::move(ins), outs); !e.ok()) {
       return Result<SeparationOutput>::failure(e);
     }
     if (outs.empty()) {
@@ -987,130 +1011,149 @@ Result<SeparationOutput> run_htdemucs_adapter(const StereoFloatBuffer& input,
       std::copy_n(pass_in.left.data() + start, copy_len, seg.left.data());
       std::copy_n(pass_in.right.data() + start, copy_len, seg.right.data());
 
-      std::vector<TensorIO> ins;
-      TensorIO w_in;
-      w_in.name = sess.in_names[0];
-      w_in.shape = {1, 2, static_cast<int64_t>(chunk_len)};
-      w_in.data.resize(2u * chunk_len);
-      std::copy_n(seg.left.data(), chunk_len, w_in.data.data());
-      std::copy_n(seg.right.data(), chunk_len, w_in.data.data() + chunk_len);
-      ins.push_back(std::move(w_in));
-
-      if (sess.in_shapes.size() >= 2) {
-        // HTDemucs second input: STFT spectrogram [1, 4, 2048, T] or [1, 2, 2048, T, 2]
-        const auto& sshape = sess.in_shapes[1];
-        StftComplexGrid stft = compute_stft_stereo(seg, 4096, 1024, true, true);
-        std::size_t f_dim = (sshape.size() >= 3 && sshape[2] > 0) ? static_cast<std::size_t>(sshape[2]) : 2048u;
-        std::size_t t_dim = (sshape.size() >= 4 && sshape[3] > 0) ? static_cast<std::size_t>(sshape[3]) : stft.n_frames;
-        TensorIO s_in;
-        s_in.name = sess.in_names[1];
-        if (sshape.size() == 5 && sshape[4] == 2) {
-          s_in.shape = {1, 2, static_cast<int64_t>(f_dim), static_cast<int64_t>(t_dim), 2};
-          s_in.data.assign(2u * f_dim * t_dim * 2u, 0.0f);
-          const std::size_t f_lim = std::min(f_dim, stft.n_bins);
-          const std::size_t t_lim = std::min(t_dim, stft.n_frames);
-          for (std::size_t f = 0; f < f_lim; ++f) {
-            for (std::size_t t = 0; t < t_lim; ++t) {
-              const std::size_t gidx = t * stft.n_bins + f;
-              const std::size_t l_off = ((0u * f_dim + f) * t_dim + t) * 2u;
-              const std::size_t r_off = ((1u * f_dim + f) * t_dim + t) * 2u;
-              s_in.data[l_off + 0] = stft.left[gidx].real();
-              s_in.data[l_off + 1] = stft.left[gidx].imag();
-              s_in.data[r_off + 0] = stft.right[gidx].real();
-              s_in.data[r_off + 1] = stft.right[gidx].imag();
+      {
+        std::vector<TensorIO> ins;
+        {
+          TensorIO w_in;
+          w_in.name = sess.in_names[0];
+          w_in.shape = {1, 2, static_cast<int64_t>(chunk_len)};
+          w_in.data.resize(2u * chunk_len);
+          std::copy_n(seg.left.data(), chunk_len, w_in.data.data());
+          std::copy_n(seg.right.data(), chunk_len, w_in.data.data() + chunk_len);
+          ins.push_back(std::move(w_in));
+        }
+        if (sess.in_shapes.size() >= 2) {
+          // HTDemucs second input: STFT spectrogram [1, 4, 2048, T] or [1, 2, 2048, T, 2]
+          const auto& sshape = sess.in_shapes[1];
+          StftComplexGrid stft = compute_stft_stereo(seg, 4096, 1024, true, true);
+          std::vector<float>().swap(seg.left);
+          std::vector<float>().swap(seg.right);
+          std::size_t f_dim = (sshape.size() >= 3 && sshape[2] > 0) ? static_cast<std::size_t>(sshape[2]) : 2048u;
+          std::size_t t_dim = (sshape.size() >= 4 && sshape[3] > 0) ? static_cast<std::size_t>(sshape[3]) : stft.n_frames;
+          TensorIO s_in;
+          s_in.name = sess.in_names[1];
+          if (sshape.size() == 5 && sshape[4] == 2) {
+            s_in.shape = {1, 2, static_cast<int64_t>(f_dim), static_cast<int64_t>(t_dim), 2};
+            s_in.data.assign(2u * f_dim * t_dim * 2u, 0.0f);
+            const std::size_t f_lim = std::min(f_dim, stft.n_bins);
+            const std::size_t t_lim = std::min(t_dim, stft.n_frames);
+            for (std::size_t f = 0; f < f_lim; ++f) {
+              for (std::size_t t = 0; t < t_lim; ++t) {
+                const std::size_t gidx = t * stft.n_bins + f;
+                const std::size_t l_off = ((0u * f_dim + f) * t_dim + t) * 2u;
+                const std::size_t r_off = ((1u * f_dim + f) * t_dim + t) * 2u;
+                s_in.data[l_off + 0] = stft.left[gidx].real();
+                s_in.data[l_off + 1] = stft.left[gidx].imag();
+                s_in.data[r_off + 0] = stft.right[gidx].real();
+                s_in.data[r_off + 1] = stft.right[gidx].imag();
+              }
+            }
+          } else {
+            s_in.shape = {1, 4, static_cast<int64_t>(f_dim), static_cast<int64_t>(t_dim)};
+            s_in.data.assign(4u * f_dim * t_dim, 0.0f);
+            const std::size_t plane = f_dim * t_dim;
+            const std::size_t f_lim = std::min(f_dim, stft.n_bins);
+            const std::size_t t_lim = std::min(t_dim, stft.n_frames);
+            for (std::size_t f = 0; f < f_lim; ++f) {
+              for (std::size_t t = 0; t < t_lim; ++t) {
+                const std::size_t gidx = t * stft.n_bins + f;
+                const std::size_t p = f * t_dim + t;
+                s_in.data[0u * plane + p] = stft.left[gidx].real();
+                s_in.data[1u * plane + p] = stft.left[gidx].imag();
+                s_in.data[2u * plane + p] = stft.right[gidx].real();
+                s_in.data[3u * plane + p] = stft.right[gidx].imag();
+              }
             }
           }
+          ins.push_back(std::move(s_in));
         } else {
-          s_in.shape = {1, 4, static_cast<int64_t>(f_dim), static_cast<int64_t>(t_dim)};
-          s_in.data.assign(4u * f_dim * t_dim, 0.0f);
-          const std::size_t plane = f_dim * t_dim;
-          const std::size_t f_lim = std::min(f_dim, stft.n_bins);
-          const std::size_t t_lim = std::min(t_dim, stft.n_frames);
-          for (std::size_t f = 0; f < f_lim; ++f) {
-            for (std::size_t t = 0; t < t_lim; ++t) {
-              const std::size_t gidx = t * stft.n_bins + f;
-              const std::size_t p = f * t_dim + t;
-              s_in.data[0u * plane + p] = stft.left[gidx].real();
-              s_in.data[1u * plane + p] = stft.left[gidx].imag();
-              s_in.data[2u * plane + p] = stft.right[gidx].real();
-              s_in.data[3u * plane + p] = stft.right[gidx].imag();
+          std::vector<float>().swap(seg.left);
+          std::vector<float>().swap(seg.right);
+        }
+
+        std::vector<TensorIO> outs;
+        if (auto e = sess.run(std::move(ins), outs); !e.ok()) {
+          return e;
+        }
+        if (outs.empty()) {
+          return Error::make(ErrorCode::IoError, "HTDemucs produced no outputs");
+        }
+
+        std::array<StereoFloatBuffer, 4> chunk_stems;
+        for (int k = 0; k < 4; ++k) {
+          chunk_stems[k].sample_rate = pass_in.sample_rate;
+          chunk_stems[k].left.assign(copy_len, 0.0f);
+          chunk_stems[k].right.assign(copy_len, 0.0f);
+        }
+
+        if (outs.size() >= 4 && outs[0].data.size() >= 2u * chunk_len &&
+            (outs[0].shape.empty() || outs[0].shape.size() <= 3)) {
+          for (int k = 0; k < 4; ++k) {
+            std::copy_n(outs[static_cast<std::size_t>(k)].data.data(), copy_len, chunk_stems[k].left.data());
+            std::copy_n(outs[static_cast<std::size_t>(k)].data.data() + chunk_len, copy_len, chunk_stems[k].right.data());
+          }
+          std::vector<TensorIO>().swap(outs);
+        } else {
+          // Pick time_output [1, 4, 2, chunk_len] and optional un-summed freq_output [1, 4, 4, f_dim, t_dim].
+          std::size_t wave_idx = outs.size() - 1u;
+          std::size_t freq_idx = outs.size();
+          for (std::size_t oi = 0; oi < outs.size(); ++oi) {
+            const auto& o = outs[oi];
+            if (o.shape.size() == 4 && o.shape[1] == 4 && o.shape[2] == 2) {
+              wave_idx = oi;
+            } else if (o.shape.size() == 5 && o.shape[1] == 4 && o.shape[2] == 4) {
+              freq_idx = oi;
             }
           }
-        }
-        ins.push_back(std::move(s_in));
-      }
-
-      std::vector<TensorIO> outs;
-      if (auto e = sess.run(ins, outs); !e.ok()) {
-        return e;
-      }
-      if (outs.empty()) {
-        return Error::make(ErrorCode::IoError, "HTDemucs produced no outputs");
-      }
-
-      std::array<StereoFloatBuffer, 4> chunk_stems;
-      for (int k = 0; k < 4; ++k) {
-        chunk_stems[k].sample_rate = pass_in.sample_rate;
-        chunk_stems[k].left.assign(copy_len, 0.0f);
-        chunk_stems[k].right.assign(copy_len, 0.0f);
-      }
-
-      if (outs.size() >= 4 && outs[0].data.size() >= 2u * chunk_len &&
-          (outs[0].shape.empty() || outs[0].shape.size() <= 3)) {
-        for (int k = 0; k < 4; ++k) {
-          std::copy_n(outs[static_cast<std::size_t>(k)].data.data(), copy_len, chunk_stems[k].left.data());
-          std::copy_n(outs[static_cast<std::size_t>(k)].data.data() + chunk_len, copy_len, chunk_stems[k].right.data());
-        }
-      } else {
-        // Pick time_output [1, 4, 2, chunk_len] and optional un-summed freq_output [1, 4, 4, f_dim, t_dim].
-        const TensorIO* wave_out = &outs.back();
-        const TensorIO* freq_out = nullptr;
-        for (const auto& o : outs) {
-          if (o.shape.size() == 4 && o.shape[1] == 4 && o.shape[2] == 2) {
-            wave_out = &o;
-          } else if (o.shape.size() == 5 && o.shape[1] == 4 && o.shape[2] == 4) {
-            freq_out = &o;
+          if (outs[wave_idx].data.size() < 4u * 2u * chunk_len) {
+            return Error::make(ErrorCode::IoError, "Unexpected HTDemucs output shape");
           }
-        }
-        if (wave_out->data.size() < 4u * 2u * chunk_len) {
-          return Error::make(ErrorCode::IoError, "Unexpected HTDemucs output shape");
-        }
-        for (int k = 0; k < 4; ++k) {
-          const std::size_t base_k = static_cast<std::size_t>(k) * 2u * chunk_len;
-          std::copy_n(wave_out->data.data() + base_k, copy_len, chunk_stems[k].left.data());
-          std::copy_n(wave_out->data.data() + base_k + chunk_len, copy_len, chunk_stems[k].right.data());
-        }
-        if (freq_out) {
-          const std::size_t f_dim = static_cast<std::size_t>(freq_out->shape[3]);
-          const std::size_t t_dim = static_cast<std::size_t>(freq_out->shape[4]);
+          for (int k = 0; k < 4; ++k) {
+            const std::size_t base_k = static_cast<std::size_t>(k) * 2u * chunk_len;
+            std::copy_n(outs[wave_idx].data.data() + base_k, copy_len, chunk_stems[k].left.data());
+            std::copy_n(outs[wave_idx].data.data() + base_k + chunk_len, copy_len, chunk_stems[k].right.data());
+          }
+          std::vector<float> freq_data;
+          std::size_t f_dim = 0;
+          std::size_t t_dim = 0;
+          if (freq_idx < outs.size()) {
+            f_dim = static_cast<std::size_t>(outs[freq_idx].shape[3]);
+            t_dim = static_cast<std::size_t>(outs[freq_idx].shape[4]);
+            freq_data = std::move(outs[freq_idx].data);
+          }
+          // Release wave_out and any other ORT output copies before running 4 iSTFT passes.
+          std::vector<TensorIO>().swap(outs);
+
           const std::size_t plane = f_dim * t_dim;
           const std::size_t stem_stride = 4u * plane;
-          if (f_dim > 0 && t_dim > 0 && freq_out->data.size() >= 4u * stem_stride) {
+          if (f_dim > 0 && t_dim > 0 && freq_data.size() >= 4u * stem_stride) {
             const std::size_t n_fft_ht = 4096u;
             const std::size_t hop_ht = 1024u;
             const std::size_t n_bins_ht = n_fft_ht / 2u + 1u;
             const std::size_t f_lim = std::min(f_dim, n_bins_ht);
+            StftComplexGrid fg;
+            fg.n_fft = n_fft_ht;
+            fg.hop_length = hop_ht;
+            fg.n_bins = n_bins_ht;
+            fg.n_frames = t_dim;
+            fg.orig_frames = chunk_len;
+            fg.normalized = true;
+            fg.left.resize(t_dim * n_bins_ht);
+            fg.right.resize(t_dim * n_bins_ht);
             for (int k = 0; k < 4; ++k) {
-              StftComplexGrid fg;
-              fg.n_fft = n_fft_ht;
-              fg.hop_length = hop_ht;
-              fg.n_bins = n_bins_ht;
-              fg.n_frames = t_dim;
-              fg.orig_frames = chunk_len;
-              fg.normalized = true;
-              fg.left.assign(t_dim * n_bins_ht, std::complex<float>(0.0f, 0.0f));
-              fg.right.assign(t_dim * n_bins_ht, std::complex<float>(0.0f, 0.0f));
+              std::fill(fg.left.begin(), fg.left.end(), std::complex<float>(0.0f, 0.0f));
+              std::fill(fg.right.begin(), fg.right.end(), std::complex<float>(0.0f, 0.0f));
               const std::size_t base_k = static_cast<std::size_t>(k) * stem_stride;
               for (std::size_t f = 0; f < f_lim; ++f) {
                 for (std::size_t t = 0; t < t_dim; ++t) {
                   const std::size_t p = f * t_dim + t;
                   const std::size_t gidx = t * n_bins_ht + f;
                   fg.left[gidx] = std::complex<float>(
-                      freq_out->data[base_k + 0u * plane + p],
-                      freq_out->data[base_k + 1u * plane + p]);
+                      freq_data[base_k + 0u * plane + p],
+                      freq_data[base_k + 1u * plane + p]);
                   fg.right[gidx] = std::complex<float>(
-                      freq_out->data[base_k + 2u * plane + p],
-                      freq_out->data[base_k + 3u * plane + p]);
+                      freq_data[base_k + 2u * plane + p],
+                      freq_data[base_k + 3u * plane + p]);
                 }
               }
               StereoFloatBuffer fw = reconstruct_istft_stereo(fg, pass_in.sample_rate);
@@ -1120,27 +1163,28 @@ Result<SeparationOutput> run_htdemucs_adapter(const StereoFloatBuffer& input,
                 chunk_stems[k].right[i] += fw.right[i];
               }
             }
+            std::vector<float>().swap(freq_data);
           }
         }
-      }
 
-      const std::size_t fade_len = std::min<std::size_t>(copy_len / 4u, 22050u);
-      const bool fade_l = (c > 0);
-      const bool fade_r = (start + chunk_len < n_frames_pass);
-      for (std::size_t i = 0; i < copy_len && (start + i) < n_frames_pass; ++i) {
-        double w = 1.0;
-        if (fade_l && fade_len > 0 && i < fade_len) {
-          w *= 0.5 * (1.0 - std::cos(kPi * static_cast<double>(i) / static_cast<double>(fade_len)));
+        const std::size_t fade_len = std::min<std::size_t>(copy_len / 4u, 22050u);
+        const bool fade_l = (c > 0);
+        const bool fade_r = (start + chunk_len < n_frames_pass);
+        for (std::size_t i = 0; i < copy_len && (start + i) < n_frames_pass; ++i) {
+          double w = 1.0;
+          if (fade_l && fade_len > 0 && i < fade_len) {
+            w *= 0.5 * (1.0 - std::cos(kPi * static_cast<double>(i) / static_cast<double>(fade_len)));
+          }
+          if (fade_r && fade_len > 0 && (copy_len - 1u - i) < fade_len) {
+            std::size_t rem = copy_len - 1u - i;
+            w *= 0.5 * (1.0 - std::cos(kPi * static_cast<double>(rem) / static_cast<double>(fade_len)));
+          }
+          for (int k = 0; k < 4; ++k) {
+            pass_out[k].left[start + i] += static_cast<float>(static_cast<double>(chunk_stems[k].left[i]) * w);
+            pass_out[k].right[start + i] += static_cast<float>(static_cast<double>(chunk_stems[k].right[i]) * w);
+          }
+          wsum[start + i] += w;
         }
-        if (fade_r && fade_len > 0 && (copy_len - 1u - i) < fade_len) {
-          std::size_t rem = copy_len - 1u - i;
-          w *= 0.5 * (1.0 - std::cos(kPi * static_cast<double>(rem) / static_cast<double>(fade_len)));
-        }
-        for (int k = 0; k < 4; ++k) {
-          pass_out[k].left[start + i] += static_cast<float>(static_cast<double>(chunk_stems[k].left[i]) * w);
-          pass_out[k].right[start + i] += static_cast<float>(static_cast<double>(chunk_stems[k].right[i]) * w);
-        }
-        wsum[start + i] += w;
       }
       if (start + chunk_len >= n_frames_pass) break;
     }
@@ -1245,7 +1289,7 @@ Result<SeparationOutput> run_mdx23c_adapter(const StereoFloatBuffer& input,
     ins[0].shape = {1, 4, static_cast<int64_t>(dim_f), static_cast<int64_t>(dim_t)};
     ins[0].data = std::move(in_tensor);
     std::vector<TensorIO> outs;
-    if (auto e = sess.run(ins, outs); !e.ok()) {
+    if (auto e = sess.run(std::move(ins), outs); !e.ok()) {
       return Result<SeparationOutput>::failure(e);
     }
     if (outs.empty() || outs[0].data.size() < n_stems * stem_elems) {
@@ -1529,7 +1573,7 @@ Result<SeparationOutput> run_spleeter4_multi_adapter(
       return Result<SeparationOutput>::failure(Error::make(ErrorCode::Cancelled, "Separation cancelled"));
     }
     OrtSessionWrap sub;
-    if (auto e = sub.open(ort, stem_paths[s], opts.threads); !e.ok()) {
+    if (auto e = sub.open(ort, stem_paths[s], compute_ort_session_policy(spec, opts.threads)); !e.ok()) {
       return Result<SeparationOutput>::failure(e);
     }
     StemModelSpec single = spec;
@@ -1681,13 +1725,8 @@ Result<SeparationOutput> separate_onnx_chunked(const StereoFloatBuffer& input,
         "ONNX Runtime shared library (libonnxruntime.so) not installed. Use Fast DSP or install ONNX Runtime from Stems -> Models."));
   }
 
-  // Protect live acvs session from OOM on 4 GB G2 hardware.
-  const std::uint64_t min_ram =
-      (spec.approx_bytes >= 350ull * 1024ull * 1024ull)
-          ? (512ull * 1024ull * 1024ull)
-          : ((spec.stem_count >= 4 || spec.approx_bytes >= 150ull * 1024ull * 1024ull)
-                 ? (384ull * 1024ull * 1024ull)
-                 : (192ull * 1024ull * 1024ull));
+  // Protect live acvs session from OOM on 4 GB G2 hardware (panic_on_oom=1).
+  const std::uint64_t min_ram = recommended_min_ram_bytes(spec);
   if (read_available_ram_bytes() < min_ram) {
     ::dlclose(handle);
     return Result<SeparationOutput>::failure(Error::make(
@@ -1728,8 +1767,10 @@ Result<SeparationOutput> separate_onnx_chunked(const StereoFloatBuffer& input,
     res = run_spleeter4_multi_adapter(input, spec, ort, model_path, options, progress);
   } else {
     OrtSessionWrap sess;
-    if (auto e = sess.open(ort, model_path, options.threads); !e.ok()) {
+    const OrtSessionPolicy policy = compute_ort_session_policy(spec, options.threads);
+    if (auto e = sess.open(ort, model_path, policy); !e.ok()) {
       ::dlclose(handle);
+      trim_heap_after_ort();
       return Result<SeparationOutput>::failure(e);
     }
     if (adapter == "mdx2stem") {
@@ -1743,6 +1784,7 @@ Result<SeparationOutput> separate_onnx_chunked(const StereoFloatBuffer& input,
     }
   }
   ::dlclose(handle);
+  trim_heap_after_ort();
   return res;
 #else
   ::dlclose(handle);
@@ -1751,6 +1793,27 @@ Result<SeparationOutput> separate_onnx_chunked(const StereoFloatBuffer& input,
       "Binary built without ONNX Runtime C API headers; use Fast DSP or an ONNX-enabled release build."));
 #endif
 #endif
+}
+
+std::uint64_t recommended_min_ram_bytes(const StemModelSpec& spec) {
+  if (is_heavy_drumsep_v2_spec(spec)) {
+    return 1800ull * 1024ull * 1024ull;
+  }
+  if (spec.approx_bytes >= 350ull * 1024ull * 1024ull) {
+    return 512ull * 1024ull * 1024ull;
+  }
+  if (spec.stem_count >= 4 || spec.approx_bytes >= 150ull * 1024ull * 1024ull) {
+    return 384ull * 1024ull * 1024ull;
+  }
+  return 192ull * 1024ull * 1024ull;
+}
+
+OrtSessionPolicy compute_ort_session_policy(const StemModelSpec& spec, int requested_threads) {
+  OrtSessionPolicy p;
+  p.disable_cpu_mem_arena = true;
+  p.disable_mem_pattern = true;
+  p.intra_op_threads = is_heavy_drumsep_v2_spec(spec) ? 1 : std::clamp(requested_threads, 1, 4);
+  return p;
 }
 
 }  // namespace cratebridge

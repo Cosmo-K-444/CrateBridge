@@ -9,11 +9,10 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
-#include <mutex>
 #include <set>
-#include <thread>
 #include <unordered_map>
 
+#include "core/http_fetch.hpp"
 #include "core/path_safety.hpp"
 
 #if CRATEBRIDGE_HAVE_NLOHMANN_JSON
@@ -28,11 +27,7 @@
 #include <io.h>
 #include <sys/stat.h>
 #else
-#include <csignal>
-#include <dlfcn.h>
 #include <sys/statvfs.h>
-#include <sys/types.h>
-#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -218,297 +213,6 @@ Error write_file_atomic(const fs::path& final_path, const std::string& content) 
   }
   return Error::success();
 }
-
-#ifndef _WIN32
-struct LibCurlRuntime {
-  void* so = nullptr;
-  int (*global_init)(long) = nullptr;
-  void* (*easy_init)() = nullptr;
-  void (*easy_cleanup)(void*) = nullptr;
-  int (*easy_setopt)(void*, int, ...) = nullptr;
-  int (*easy_perform)(void*) = nullptr;
-  const char* (*easy_strerror)(int) = nullptr;
-  bool loaded = false;
-};
-
-const LibCurlRuntime& get_libcurl_runtime() {
-  static LibCurlRuntime rt;
-  static std::once_flag once;
-  std::call_once(once, []() {
-    rt.so = ::dlopen("libcurl.so.4", RTLD_LAZY | RTLD_LOCAL);
-    if (!rt.so) rt.so = ::dlopen("libcurl.so", RTLD_LAZY | RTLD_LOCAL);
-    if (!rt.so) return;
-    rt.global_init = reinterpret_cast<int (*)(long)>(::dlsym(rt.so, "curl_global_init"));
-    rt.easy_init = reinterpret_cast<void* (*)()>(::dlsym(rt.so, "curl_easy_init"));
-    rt.easy_cleanup = reinterpret_cast<void (*)(void*)>(::dlsym(rt.so, "curl_easy_cleanup"));
-    rt.easy_setopt = reinterpret_cast<int (*)(void*, int, ...)>(::dlsym(rt.so, "curl_easy_setopt"));
-    rt.easy_perform = reinterpret_cast<int (*)(void*)>(::dlsym(rt.so, "curl_easy_perform"));
-    rt.easy_strerror = reinterpret_cast<const char* (*)(int)>(::dlsym(rt.so, "curl_easy_strerror"));
-    if (rt.easy_init && rt.easy_cleanup && rt.easy_setopt && rt.easy_perform) {
-      if (rt.global_init) (void)rt.global_init(3L);  // CURL_GLOBAL_DEFAULT
-      rt.loaded = true;
-    } else {
-      ::dlclose(rt.so);
-      rt.so = nullptr;
-    }
-  });
-  return rt;
-}
-
-const char* find_ca_bundle_path() {
-  static constexpr const char* kCaPaths[] = {
-      "/etc/ssl/certs/ca-certificates.crt",
-      "/etc/pki/tls/certs/ca-bundle.crt",
-      "/etc/ssl/cert.pem",
-  };
-  std::error_code ec;
-  for (const char* p : kCaPaths) {
-    if (fs::is_regular_file(p, ec)) return p;
-  }
-  return nullptr;
-}
-#endif
-
-Error run_system_curl_download(const std::string& url,
-                               const std::string& part_path,
-                               std::atomic<bool>& cancel_flag,
-                               std::uint64_t expected_bytes,
-                               ModelDownloadProgressCb on_progress) {
-#ifdef _WIN32
-  (void)url;
-  (void)part_path;
-  (void)cancel_flag;
-  (void)expected_bytes;
-  (void)on_progress;
-  return Error::make(ErrorCode::Unsupported, "Model HTTPS curl download runs on MPC Linux targets.");
-#else
-  if (const auto& lc = get_libcurl_runtime(); lc.loaded) {
-    struct FileDlCtx {
-      std::ofstream* ofs = nullptr;
-      std::atomic<bool>* cancel = nullptr;
-      std::uint64_t expected = 0;
-      std::uint64_t written = 0;
-      bool io_err = false;
-      ModelDownloadProgressCb* cb = nullptr;
-      std::chrono::steady_clock::time_point last_cb{};
-    };
-    auto write_cb = +[](char* ptr, std::size_t size, std::size_t nmemb, void* ud) -> std::size_t {
-      auto* ctx = static_cast<FileDlCtx*>(ud);
-      const std::size_t bytes = size * nmemb;
-      if (!ctx || !ctx->ofs || (ctx->cancel && ctx->cancel->load())) return 0;
-      ctx->ofs->write(ptr, static_cast<std::streamsize>(bytes));
-      if (!(*ctx->ofs)) {
-        ctx->io_err = true;
-        return 0;
-      }
-      ctx->written += bytes;
-      return bytes;
-    };
-    auto xfer_cb = +[](void* ud, std::int64_t dltotal, std::int64_t dlnow,
-                       std::int64_t /*ultotal*/, std::int64_t /*ulnow*/) -> int {
-      auto* ctx = static_cast<FileDlCtx*>(ud);
-      if (!ctx) return 0;
-      if (ctx->cancel && ctx->cancel->load()) return 1;
-      if (ctx->cb && *ctx->cb) {
-        auto now = std::chrono::steady_clock::now();
-        if (now - ctx->last_cb >= std::chrono::milliseconds(80)) {
-          ctx->last_cb = now;
-          const std::uint64_t cur = dlnow > 0 ? static_cast<std::uint64_t>(dlnow) : ctx->written;
-          const std::uint64_t tot =
-              (dltotal > 0) ? static_cast<std::uint64_t>(dltotal) : ctx->expected;
-          (*ctx->cb)(cur, tot);
-        }
-      }
-      return 0;
-    };
-
-    std::ofstream ofs(part_path, std::ios::binary | std::ios::trunc);
-    if (!ofs) {
-      return Error::make(ErrorCode::IoError, "Cannot open temp .part file for download");
-    }
-    void* curl = lc.easy_init();
-    if (!curl) {
-      return Error::make(ErrorCode::IoError, "curl_easy_init failed");
-    }
-    FileDlCtx ctx{&ofs, &cancel_flag, expected_bytes, 0, false,
-                  on_progress ? &on_progress : nullptr,
-                  std::chrono::steady_clock::time_point{}};
-
-    constexpr int kOptWriteData = 10001;
-    constexpr int kOptUrl = 10002;
-    constexpr int kOptLowSpeedLimit = 19;
-    constexpr int kOptLowSpeedTime = 20;
-    constexpr int kOptNoProgress = 43;
-    constexpr int kOptFailOnError = 45;
-    constexpr int kOptFollowLocation = 52;
-    constexpr int kOptSslVerifyPeer = 64;
-    constexpr int kOptCaInfo = 10065;
-    constexpr int kOptMaxRedirs = 68;
-    constexpr int kOptConnectTimeout = 78;
-    constexpr int kOptSslVerifyHost = 81;
-    constexpr int kOptXferInfoData = 10057;
-    constexpr int kOptProtocols = 181;
-    constexpr int kOptRedirProtocols = 182;
-    constexpr int kOptWriteFunction = 20011;
-    constexpr int kOptXferInfoFunction = 20219;
-    constexpr int kOptUserAgent = 10018;
-    constexpr long kProtoHttps = 2L;
-
-    (void)lc.easy_setopt(curl, kOptUrl, url.c_str());
-    (void)lc.easy_setopt(curl, kOptUserAgent, "CrateBridge/1.0");
-    (void)lc.easy_setopt(curl, kOptFollowLocation, 1L);
-    (void)lc.easy_setopt(curl, kOptMaxRedirs, 8L);
-    (void)lc.easy_setopt(curl, kOptFailOnError, 1L);
-    (void)lc.easy_setopt(curl, kOptSslVerifyPeer, 1L);
-    (void)lc.easy_setopt(curl, kOptSslVerifyHost, 2L);
-    if (const char* ca = find_ca_bundle_path()) {
-      (void)lc.easy_setopt(curl, kOptCaInfo, ca);
-    }
-    (void)lc.easy_setopt(curl, kOptProtocols, kProtoHttps);
-    (void)lc.easy_setopt(curl, kOptRedirProtocols, kProtoHttps);
-    (void)lc.easy_setopt(curl, kOptConnectTimeout, 15L);
-    (void)lc.easy_setopt(curl, kOptLowSpeedLimit, 1024L);
-    (void)lc.easy_setopt(curl, kOptLowSpeedTime, 30L);
-    (void)lc.easy_setopt(curl, kOptWriteFunction, write_cb);
-    (void)lc.easy_setopt(curl, kOptWriteData, &ctx);
-    (void)lc.easy_setopt(curl, kOptNoProgress, 0L);
-    (void)lc.easy_setopt(curl, kOptXferInfoFunction, xfer_cb);
-    (void)lc.easy_setopt(curl, kOptXferInfoData, &ctx);
-
-    const int rc = lc.easy_perform(curl);
-    lc.easy_cleanup(curl);
-    ofs.flush();
-    ofs.close();
-
-    if (cancel_flag.load() || rc == 42) {
-      return Error::make(ErrorCode::Cancelled, "Model download cancelled");
-    }
-    if (rc != 0 || ctx.io_err) {
-      const char* msg = (lc.easy_strerror && rc != 0) ? lc.easy_strerror(rc) : "write error";
-      return Error::make(ErrorCode::IoError, std::string("Download failed (") + msg + ")");
-    }
-    if (on_progress) {
-      on_progress(ctx.written, expected_bytes > 0 ? expected_bytes : ctx.written);
-    }
-    return Error::success();
-  }
-
-  pid_t pid = ::fork();
-  if (pid < 0) {
-    return Error::make(ErrorCode::IoError, "Failed to spawn curl process");
-  }
-  if (pid == 0) {
-    const char* argv[] = {
-        "curl",
-        "--fail",
-        "--location",
-        "--silent",
-        "--show-error",
-        "--connect-timeout",
-        "15",
-        "-o",
-        part_path.c_str(),
-        url.c_str(),
-        nullptr,
-    };
-    ::execvp("curl", const_cast<char* const*>(argv));
-    ::_exit(127);
-  }
-
-  for (;;) {
-    if (cancel_flag.load()) {
-      ::kill(pid, SIGTERM);
-      int status = 0;
-      ::waitpid(pid, &status, 0);
-      return Error::make(ErrorCode::Cancelled, "Model download cancelled");
-    }
-
-    std::error_code ec;
-    auto cur_size = fs::file_size(part_path, ec);
-    if (!ec && on_progress) {
-      on_progress(cur_size, expected_bytes);
-    }
-
-    int status = 0;
-    pid_t w = ::waitpid(pid, &status, WNOHANG);
-    if (w == pid) {
-      if (cancel_flag.load()) {
-        return Error::make(ErrorCode::Cancelled, "Model download cancelled");
-      }
-      if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
-        std::error_code ec2;
-        auto final_sz = fs::file_size(part_path, ec2);
-        if (!ec2 && on_progress) {
-          on_progress(final_sz, expected_bytes > 0 ? expected_bytes : final_sz);
-        }
-        return Error::success();
-      }
-      int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-      if (code == 127) {
-        return Error::make(ErrorCode::IoError, "Neither libcurl.so.4 nor curl binary available");
-      }
-      return Error::make(ErrorCode::IoError, "Download failed (curl exit " + std::to_string(code) + ")");
-    }
-    if (w < 0) {
-      return Error::make(ErrorCode::IoError, "waitpid failed during curl download");
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(80));
-  }
-#endif
-}
-
-#ifndef _WIN32
-Error fetch_https_text_via_libcurl(const char* url, int timeout_sec, std::string& out_text) {
-  out_text.clear();
-  const auto& lc = get_libcurl_runtime();
-  if (!lc.loaded) {
-    return Error::make(ErrorCode::Unsupported, "libcurl.so.4 unavailable");
-  }
-
-  struct TextCtx {
-    std::string* buf = nullptr;
-    std::size_t max_bytes = 1048576u;
-  } ctx{&out_text, 1048576u};
-  auto write_cb = +[](char* ptr, std::size_t size, std::size_t nmemb, void* ud) -> std::size_t {
-    auto* c = static_cast<TextCtx*>(ud);
-    const std::size_t bytes = size * nmemb;
-    if (!c || !c->buf || c->buf->size() + bytes > c->max_bytes) return 0;
-    c->buf->append(ptr, bytes);
-    return bytes;
-  };
-  void* curl = lc.easy_init();
-  if (!curl) {
-    return Error::make(ErrorCode::IoError, "curl_easy_init failed");
-  }
-  const char* ca_path = find_ca_bundle_path();
-  (void)lc.easy_setopt(curl, 10002, url);                       // CURLOPT_URL
-  (void)lc.easy_setopt(curl, 10018, "CrateBridge/1.0");         // CURLOPT_USERAGENT
-  (void)lc.easy_setopt(curl, 52, 1L);                           // CURLOPT_FOLLOWLOCATION
-  (void)lc.easy_setopt(curl, 68, 8L);                           // CURLOPT_MAXREDIRS
-  (void)lc.easy_setopt(curl, 45, 1L);                           // CURLOPT_FAILONERROR
-  (void)lc.easy_setopt(curl, 64, 1L);                           // CURLOPT_SSL_VERIFYPEER
-  (void)lc.easy_setopt(curl, 81, 2L);                           // CURLOPT_SSL_VERIFYHOST
-  if (ca_path) (void)lc.easy_setopt(curl, 10065, ca_path);      // CURLOPT_CAINFO
-  (void)lc.easy_setopt(curl, 181, 2L);                          // CURLOPT_PROTOCOLS = HTTPS
-  (void)lc.easy_setopt(curl, 182, 2L);                          // CURLOPT_REDIR_PROTOCOLS = HTTPS
-  (void)lc.easy_setopt(curl, 78, 5L);                           // CURLOPT_CONNECTTIMEOUT
-  (void)lc.easy_setopt(curl, 13, static_cast<long>(timeout_sec));  // CURLOPT_TIMEOUT
-  (void)lc.easy_setopt(curl, 43, 1L);                           // CURLOPT_NOPROGRESS
-  (void)lc.easy_setopt(curl, 20011, write_cb);                  // CURLOPT_WRITEFUNCTION
-  (void)lc.easy_setopt(curl, 10001, &ctx);                      // CURLOPT_WRITEDATA
-  const int rc = lc.easy_perform(curl);
-  lc.easy_cleanup(curl);
-  if (rc != 0) {
-    const char* msg = lc.easy_strerror ? lc.easy_strerror(rc) : "curl perform error";
-    out_text.clear();
-    return Error::make(ErrorCode::IoError, std::string("Manifest fetch failed (") + msg + ")");
-  }
-  if (out_text.empty()) {
-    return Error::make(ErrorCode::IoError, "Fetched empty manifest");
-  }
-  return Error::success();
-}
-#endif
 
 bool is_valid_sha256_hex(const std::string& hex) {
   if (hex.size() != 64) return false;
@@ -1051,73 +755,7 @@ Error StemModelManager::fetch_remote_manifest_json(std::string& out_json,
   if (runner) {
     return runner(kManifestUrl, clamped_timeout, out_json);
   }
-#ifdef _WIN32
-  (void)clamped_timeout;
-  return Error::make(ErrorCode::Unsupported, "Remote manifest curl fetch runs on MPC Linux targets.");
-#else
-  {
-    Error lerr = fetch_https_text_via_libcurl(kManifestUrl, clamped_timeout, out_json);
-    if (lerr.ok()) return lerr;
-    if (lerr.code != ErrorCode::Unsupported) {
-      return lerr;
-    }
-  }
-  std::error_code ec;
-  auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-  fs::path tmp = fs::temp_directory_path(ec) /
-                 ("cb_manifest_" + std::to_string(::getpid()) + "_" + std::to_string(stamp) + ".json");
-  if (ec) {
-    return Error::make(ErrorCode::IoError, "Temp path unavailable for manifest fetch");
-  }
-  const std::string tmo = std::to_string(clamped_timeout);
-  pid_t pid = ::fork();
-  if (pid < 0) {
-    return Error::make(ErrorCode::IoError, "Failed to spawn curl process");
-  }
-  if (pid == 0) {
-    const char* argv[] = {
-        "curl",
-        "--fail",
-        "--location",
-        "--silent",
-        "--show-error",
-        "--connect-timeout",
-        "5",
-        "--max-time",
-        tmo.c_str(),
-        "-o",
-        tmp.c_str(),
-        kManifestUrl,
-        nullptr,
-    };
-    ::execvp("curl", const_cast<char* const*>(argv));
-    ::_exit(127);
-  }
-
-  int status = 0;
-  if (::waitpid(pid, &status, 0) < 0) {
-    fs::remove(tmp, ec);
-    return Error::make(ErrorCode::IoError, "waitpid failed fetching manifest");
-  }
-  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-    fs::remove(tmp, ec);
-    int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-    return Error::make(ErrorCode::IoError, "Manifest fetch failed (exit " + std::to_string(code) + ")");
-  }
-  std::ifstream ifs(tmp, std::ios::binary);
-  if (!ifs) {
-    fs::remove(tmp, ec);
-    return Error::make(ErrorCode::IoError, "Failed reading fetched manifest");
-  }
-  out_json.assign((std::istreambuf_iterator<char>(ifs)),
-                  std::istreambuf_iterator<char>());
-  ifs.close();
-  fs::remove(tmp, ec);
-  if (out_json.empty()) {
-    return Error::make(ErrorCode::IoError, "Fetched empty manifest");
-  }
-  return Error::success();
-#endif
+  return fetch_https_text(kManifestUrl, clamped_timeout, out_json, 1048576u);
 }
 
 Error StemModelManager::save_manifest_cache(const std::string& json_text,
@@ -1461,8 +1099,8 @@ Error StemModelManager::download_model(const StemModelSpec& spec,
     if (runner) {
       dl_err = runner(f.url, part_path.string(), cancel_flag, file_prog);
     } else {
-      dl_err = run_system_curl_download(f.url, part_path.string(),
-                                        cancel_flag, f.size, file_prog);
+      dl_err = download_https_file(f.url, part_path.string(),
+                                   cancel_flag, f.size, file_prog);
     }
     if (!dl_err.ok()) {
       cleanup_parts();

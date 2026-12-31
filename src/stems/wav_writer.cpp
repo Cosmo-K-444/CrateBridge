@@ -255,6 +255,67 @@ std::string compute_unique_stem_filename_from_set(const std::vector<std::string>
   return prefix + "_export.wav";
 }
 
+std::string normalize_custom_wav_filename(const std::string& raw,
+                                          const std::string& fallback_stem) {
+  std::string trimmed = raw;
+  while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.front()))) {
+    trimmed.erase(trimmed.begin());
+  }
+  while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.back()))) {
+    trimmed.pop_back();
+  }
+  if (trimmed.size() >= 4u) {
+    std::string tail = lowercase_str(trimmed.substr(trimmed.size() - 4u));
+    if (tail == ".wav") {
+      trimmed.resize(trimmed.size() - 4u);
+    }
+  }
+  std::string stem = sanitize_stem_filename_part(trimmed);
+  if (stem.empty()) {
+    stem = sanitize_stem_filename_part(fallback_stem);
+  }
+  if (stem.empty()) stem = "sample";
+  return stem + ".wav";
+}
+
+std::string compute_unique_wav_filename(const std::string& local_dir,
+                                        const std::string& normalized_wav_name) {
+  std::string safe = normalize_custom_wav_filename(normalized_wav_name, "sample");
+  std::string prefix = safe.substr(0, safe.size() - 4u);
+  std::error_code ec;
+  if (!fs::exists(fs::path(local_dir) / safe, ec)) {
+    return safe;
+  }
+  for (int i = 2; i < 10000; ++i) {
+    std::string cand = prefix + "_" + std::to_string(i) + ".wav";
+    if (!fs::exists(fs::path(local_dir) / cand, ec)) {
+      return cand;
+    }
+  }
+  return prefix + "_export.wav";
+}
+
+std::string compute_unique_wav_filename_from_set(const std::vector<std::string>& existing_names,
+                                                 const std::string& normalized_wav_name) {
+  std::unordered_set<std::string> used;
+  used.reserve(existing_names.size());
+  for (const auto& n : existing_names) {
+    used.insert(lowercase_str(n));
+  }
+  std::string safe = normalize_custom_wav_filename(normalized_wav_name, "sample");
+  std::string prefix = safe.substr(0, safe.size() - 4u);
+  if (used.count(lowercase_str(safe)) == 0) {
+    return safe;
+  }
+  for (int i = 2; i < 10000; ++i) {
+    std::string cand = prefix + "_" + std::to_string(i) + ".wav";
+    if (used.count(lowercase_str(cand)) == 0) {
+      return cand;
+    }
+  }
+  return prefix + "_export.wav";
+}
+
 std::string compute_unique_baked_filename(const std::string& local_dir,
                                           const std::string& orig_filename) {
   return compute_unique_stem_filename(local_dir, orig_filename, "new");
