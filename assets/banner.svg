@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 360" width="1280" height="360" role="img" aria-label="CrateBridge — Overlay-first sample library and on-device stem separation for standalone MPC">
+  <defs>
+    <radialGradient id="cb-glow" cx="50%" cy="46%" r="46%" fx="50%" fy="46%">
+      <stop offset="0%" stop-color="#e11d48" stop-opacity="0.14" />
+      <stop offset="55%" stop-color="#e11d48" stop-opacity="0.04" />
+      <stop offset="100%" stop-color="#16171b" stop-opacity="0" />
+    </radialGradient>
+    <pattern id="cb-grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#262932" stroke-width="1" />
+    </pattern>
+    <linearGradient id="cb-rule" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#3a3d45" stop-opacity="0" />
+      <stop offset="20%" stop-color="#3a3d45" stop-opacity="0.8" />
+      <stop offset="50%" stop-color="#e11d48" stop-opacity="0.7" />
+      <stop offset="80%" stop-color="#3a3d45" stop-opacity="0.8" />
+      <stop offset="100%" stop-color="#3a3d45" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="cb-border" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3a3d45" stop-opacity="0.9" />
+      <stop offset="50%" stop-color="#262932" stop-opacity="0.6" />
+      <stop offset="100%" stop-color="#3a3d45" stop-opacity="0.9" />
+    </linearGradient>
+  </defs>
+
+  <!-- Base canvas & technical grid -->
+  <rect width="1280" height="360" rx="14" fill="#16171b" />
+  <rect width="1280" height="360" rx="14" fill="url(#cb-grid)" opacity="0.65" />
+  <rect width="1280" height="360" rx="14" fill="url(#cb-glow)" />
+  <rect x="0.75" y="0.75" width="1278.5" height="358.5" rx="13.5" fill="none" stroke="url(#cb-border)" stroke-width="1.5" />
+
+  <!-- Subtle outer Q-Link dial arc rings -->
+  <g fill="none" stroke-linecap="round">
+    <circle cx="132" cy="156" r="102" stroke="#3a3d45" stroke-width="1" stroke-dasharray="6 10" opacity="0.32" />
+    <path d="M 55 218 A 98 98 0 0 1 196 82" stroke="#e11d48" stroke-width="1.5" opacity="0.22" />
+    <circle cx="1148" cy="156" r="102" stroke="#3a3d45" stroke-width="1" stroke-dasharray="6 10" opacity="0.32" />
+    <path d="M 1084 82 A 98 98 0 0 1 1225 218" stroke="#e11d48" stroke-width="1.5" opacity="0.22" />
+  </g>
+
+  <!-- Symmetric waveform bars -->
+  <g>
+    <rect x="46" y="149.0" width="5" height="14" rx="2.5" fill="#3a3d45" opacity="0.45" />
+    <rect x="1229" y="149.0" width="5" height="14" rx="2.5" fill="#3a3d45" opacity="0.45" />
+    <rect x="58" y="143.0" width="5" height="26" rx="2.5" fill="#3a3d45" opacity="0.55" />
+    <rect x="1217" y="143.0" width="5" height="26" rx="2.5" fill="#3a3d45" opacity="0.55" />
+    <rect x="70" y="132.0" width="5" height="48" rx="2.5" fill="#c62f36" opacity="0.45" />
+    <rect x="1205" y="132.0" width="5" height="48" rx="2.5" fill="#c62f36" opacity="0.45" />
+    <rect x="82" y="140.0" width="5" height="32" rx="2.5" fill="#a11f26" opacity="0.5" />
+    <rect x="1193" y="140.0" width="5" height="32" rx="2.5" fill="#a11f26" opacity="0.5" />
+    <rect x="94" y="122.0" width="5" height="68" rx="2.5" fill="#c62f36" opacity="0.6" />
+    <rect x="1181" y="122.0" width="5" height="68" rx="2.5" fill="#c62f36" opacity="0.6" />
+    <rect x="106" y="108.0" width="5" height="96" rx="2.5" fill="#e11d48" opacity="0.72" />
+    <rect x="1169" y="108.0" width="5" height="96" rx="2.5" fill="#e11d48" opacity="0.72" />
+    <rect x="118" y="129.0" width="5" height="54" rx="2.5" fill="#c62f36" opacity="0.58" />
+    <rect x="1157" y="129.0" width="5" height="54" rx="2.5" fill="#c62f36" opacity="0.58" />
+    <rect x="130" y="97.0" width="5" height="118" rx="2.5" fill="#f02753" opacity="0.8" />
+    <rect x="1145" y="97.0" width="5" height="118" rx="2.5" fill="#f02753" opacity="0.8" />
+    <rect x="142" y="115.0" width="5" height="82" rx="2.5" fill="#e11d48" opacity="0.68" />
+    <rect x="1133" y="115.0" width="5" height="82" rx="2.5" fill="#e11d48" opacity="0.68" />
+    <rect x="154" y="134.0" width="5" height="44" rx="2.5" fill="#c62f36" opacity="0.52" />
+    <rect x="1121" y="134.0" width="5" height="44" rx="2.5" fill="#c62f36" opacity="0.52" />
+    <rect x="166" y="125.0" width="5" height="62" rx="2.5" fill="#e11d48" opacity="0.6" />
+    <rect x="1109" y="125.0" width="5" height="62" rx="2.5" fill="#e11d48" opacity="0.6" />
+    <rect x="178" y="139.0" width="5" height="34" rx="2.5" fill="#c62f36" opacity="0.48" />
+    <rect x="1097" y="139.0" width="5" height="34" rx="2.5" fill="#c62f36" opacity="0.48" />
+    <rect x="190" y="146.0" width="5" height="20" rx="2.5" fill="#3a3d45" opacity="0.45" />
+    <rect x="1085" y="146.0" width="5" height="20" rx="2.5" fill="#3a3d45" opacity="0.45" />
+    <rect x="202" y="150.0" width="5" height="12" rx="2.5" fill="#3a3d45" opacity="0.35" />
+    <rect x="1073" y="150.0" width="5" height="12" rx="2.5" fill="#3a3d45" opacity="0.35" />
+  </g>
+
+  <!-- Center baseline divider -->
+  <line x1="250" y1="212" x2="1030" y2="212" stroke="url(#cb-rule)" stroke-width="1" />
+
+  <!-- Hardware corner bracket ticks -->
+  <g fill="none" stroke-width="2" stroke-linecap="square">
+    <path d="M 22 44 L 22 22 L 44 22" stroke="#e11d48" opacity="0.85" />
+    <path d="M 1236 22 L 1258 22 L 1258 44" stroke="#3a3d45" opacity="0.9" />
+    <path d="M 22 316 L 22 338 L 44 338" stroke="#3a3d45" opacity="0.9" />
+    <path d="M 1236 338 L 1258 338 L 1258 316" stroke="#e11d48" opacity="0.85" />
+  </g>
+
+  <!-- Exact CrateBridge hollow crimson wordmark from src/platform/web_companion.cpp (500:42 ratio) -->
+  <image href="data:image/png;base64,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" x="240" y="122" width="800" height="67.2" preserveAspectRatio="xMidYMid meet" />
+
+  <!-- Tagline -->
+  <text x="640" y="246" text-anchor="middle" fill="#f2ead8" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="500" letter-spacing="0.015em">
+    Overlay-first sample library &amp; on-device stem separation for standalone MPC
+  </text>
+
+  <!-- Bottom feature pill bar -->
+  <g transform="translate(640, 298)">
+    <rect x="-320" y="-18" width="640" height="36" rx="18" fill="#1e2026" stroke="#3a3d45" stroke-width="1" />
+    <text x="0" y="5" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="13" font-weight="600" letter-spacing="0.1em">
+      <tspan fill="#a7a9ad">SMB2/3</tspan>
+      <tspan fill="#e11d48" dx="12">&#8226;</tspan>
+      <tspan fill="#a7a9ad" dx="12">AFP</tspan>
+      <tspan fill="#e11d48" dx="12">&#8226;</tspan>
+      <tspan fill="#a7a9ad" dx="12">ONNX STEMS</tspan>
+      <tspan fill="#e11d48" dx="12">&#8226;</tspan>
+      <tspan fill="#a7a9ad" dx="12">Q-LINK</tspan>
+      <tspan fill="#e11d48" dx="12">&#8226;</tspan>
+      <tspan fill="#a7a9ad" dx="12">WEB :8765</tspan>
+    </text>
+  </g>
+</svg>
