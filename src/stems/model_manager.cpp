@@ -30,6 +30,7 @@
 #else
 #include <csignal>
 #include <dlfcn.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -1278,6 +1279,26 @@ std::string StemModelManager::choose_writable_models_dir(
   return (fs::path(best->mount_path) / "CrateBridge" / "models").string();
 }
 
+std::string StemModelManager::choose_writable_runtime_dir(
+    const std::vector<LocalDriveInfo>& drives) {
+#ifndef _WIN32
+  const LocalDriveInfo* best_exec = nullptr;
+  for (const auto& drv : drives) {
+    if (drv.read_only || drv.mount_path.empty()) continue;
+    struct statvfs stv{};
+    if (::statvfs(drv.mount_path.c_str(), &stv) == 0 && (stv.f_flag & ST_NOEXEC) == 0) {
+      if (!best_exec || drv.free_bytes > best_exec->free_bytes) {
+        best_exec = &drv;
+      }
+    }
+  }
+  if (best_exec) {
+    return (fs::path(best_exec->mount_path) / "CrateBridge" / "models").string();
+  }
+#endif
+  return choose_writable_models_dir(drives);
+}
+
 Error StemModelManager::download_model(const StemModelSpec& spec,
                                        const std::vector<LocalDriveInfo>& drives,
                                        std::atomic<bool>& cancel_flag,
@@ -1310,7 +1331,10 @@ Error StemModelManager::download_model(const StemModelSpec& spec,
   }
   if (total_expected == 0) total_expected = spec.approx_bytes;
 
-  std::string dir = choose_writable_models_dir(drives);
+  const bool is_runtime_dl =
+      (spec.id == "onnxruntime" || spec.filename == "libonnxruntime.so");
+  std::string dir = is_runtime_dl ? choose_writable_runtime_dir(drives)
+                                  : choose_writable_models_dir(drives);
   if (dir.empty()) {
     return Error::make(ErrorCode::PermissionDenied, "No writable drive found for CrateBridge/models/");
   }

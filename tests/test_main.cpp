@@ -3177,6 +3177,67 @@ void test_vault_controls_ui_web_and_kit_builder() {
           f << "x";
         }
         CHECK(compute_unique_baked_filename(bake_dir.string(), "Kick_new.wav") == "Kick_new_2.wav");
+
+        // Zoomed waveform UX: seek delta scales by view_span and ensure_ratio_visible_in_view keeps playhead inside window.
+        float seek_full = 0.50f;
+        AppUi::apply_qlink_seek_delta(seek_full, false, 0.0, 2, 1.0f);
+        CHECK(std::abs(seek_full - (0.50f + 2.0f / 127.0f)) < 1e-4f);
+        float seek_zoomed = 0.50f;
+        AppUi::apply_qlink_seek_delta(seek_zoomed, false, 0.0, 2, 0.10f);
+        CHECK(std::abs(seek_zoomed - (0.50f + 2.0f * 0.10f / 127.0f)) < 1e-4f);
+        float vs = 0.20f;
+        float ve = 0.40f;
+        AppUi::ensure_ratio_visible_in_view(vs, ve, 0.45f);
+        CHECK(vs > 0.20f && ve > 0.45f && ve <= 1.0f);
+        CHECK(std::abs((ve - vs) - 0.20f) < 1e-4f);
+        AppUi::ensure_ratio_visible_in_view(vs, ve, 0.02f);
+        CHECK(vs >= 0.0f && vs <= 0.02f);
+        CHECK(std::abs((ve - vs) - 0.20f) < 1e-4f);
+
+        // AdjustPitchSemi non-detent guard: 1 tick stays at 0 st, 4 ticks advances +1 st.
+        br_state.settings.warp.bpm_warp_enabled = true;
+        CHECK(br_ui.pitch_override_semitones() == 0);
+        br_ui.handle_control_event(MappedEvent{ControlAction::AdjustPitchSemi, 1, false});
+        CHECK(br_ui.pitch_override_semitones() == 0);
+        br_ui.handle_control_event(MappedEvent{ControlAction::AdjustPitchSemi, 3, false});
+        CHECK(br_ui.pitch_override_semitones() == 1);
+
+        // ONNX Runtime availability check captures explicit error / resolved path without crash.
+        std::string ort_path;
+        std::string ort_err;
+        bool ort_ok = onnx_runtime_available(&ort_path, &ort_err);
+        if (ort_ok) {
+          CHECK(!ort_path.empty());
+        } else {
+#ifdef _WIN32
+          CHECK(ort_err.empty());
+#else
+          CHECK(!ort_err.empty());
+#endif
+        }
+
+        // StemModelManager::choose_writable_runtime_dir selects writable drive cleanly.
+        fs::create_directories(tmp / "rt_noexec");
+        fs::create_directories(tmp / "rt_exec");
+        std::vector<LocalDriveInfo> rt_drives;
+        {
+          LocalDriveInfo d1;
+          d1.label = "USBFlash";
+          d1.mount_path = (tmp / "rt_noexec").string();
+          d1.present = true;
+          d1.read_only = false;
+          d1.free_bytes = 20000000000ULL;
+          LocalDriveInfo d2;
+          d2.label = "Storage";
+          d2.mount_path = (tmp / "rt_exec").string();
+          d2.present = true;
+          d2.read_only = false;
+          d2.free_bytes = 10000000000ULL;
+          rt_drives.push_back(d1);
+          rt_drives.push_back(d2);
+        }
+        std::string chosen_rt = StemModelManager::choose_writable_runtime_dir(rt_drives);
+        CHECK(!chosen_rt.empty());
       }
 
       br_ui.shutdown();

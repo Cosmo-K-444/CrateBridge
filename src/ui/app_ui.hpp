@@ -90,6 +90,14 @@ class AppUi {
   void release_idle_preview_memory();
   void on_overlay_reentered();
 
+  struct TickProfile {
+    std::int64_t drain_ms = 0;
+    std::int64_t qlink_ms = 0;
+    std::int64_t seek_ms = 0;
+    std::int64_t playhead_ms = 0;
+    std::int64_t lvgl_ms = 0;
+  };
+  TickProfile last_tick_profile() const { return last_tick_profile_; }
   void set_screen(UiScreen screen);
   UiScreen active_screen() const { return active_screen_; }
 
@@ -120,7 +128,10 @@ class AppUi {
 
   // Pure Q-Link scaling/sync helpers (unit-testable without LVGL).
   static void apply_qlink_seek_delta(float& seek_ratio, bool can_seed_live,
-                                     double live_ratio, int delta);
+                                     double live_ratio, int delta,
+                                     float view_span = 1.0f);
+  static void ensure_ratio_visible_in_view(float& view_start, float& view_end,
+                                           float ratio);
   static void apply_qlink_pitch_delta(int& accum, int& pitch_semi, int delta);
   static void apply_qlink_bpm_delta(double& bpm, int delta);
   static std::string format_detected_key_readout(const SampleMusicalInfo& info, bool sample_active);
@@ -247,6 +258,7 @@ class AppUi {
 
  private:
   RemoteSource* current_browse_source() const;
+  std::shared_ptr<RemoteSource> current_browse_source_shared() const;
   std::string current_source_cache_key() const;
   std::string boot_launcher_dir() const;
   void probe_boot_persistence_state();
@@ -599,6 +611,14 @@ class AppUi {
   float stems_vis_peaks_vs_ = -1.0f;
   float stems_vis_peaks_ve_ = -1.0f;
   int stems_vis_peaks_bars_ = 0;
+  float browse_pan_start_vs_ = 0.0f;
+  int stems_press_x_ = 0;
+  float stems_pan_start_vs_ = 0.0f;
+  bool stems_pan_decided_ = false;
+  std::string wf_draw_ck_;
+  std::vector<WaveformPeak> wf_draw_peaks_;
+  float wf_draw_file_peak_ = 0.0f;
+  TickProfile last_tick_profile_{};
   bool stems_controls_dirty_ = false;
   bool stems_wave_dirty_ = false;
   bool stems_list_dirty_ = false;
@@ -691,6 +711,7 @@ class AppUi {
   // Separate audio_thread_ streams decoded RAM buffers to ALSA without blocking I/O.
   struct PeakJob {
     RemoteSource* source = nullptr;
+    std::shared_ptr<RemoteSource> source_hold;
     std::string source_key;
     Node node;
     std::uint64_t generation = 0;
@@ -739,6 +760,7 @@ class AppUi {
 
   // LVGL widget pointers (opaque in header so tests build without LVGL headers).
   std::vector<std::uint8_t> framebuffer_;
+  void* lv_disp_ = nullptr;
   void* ind_ctx_ = nullptr;
   void* side_drives_box_ = nullptr;
   void* side_mounts_box_ = nullptr;

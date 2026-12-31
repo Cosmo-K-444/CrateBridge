@@ -11,10 +11,13 @@
 #include <sstream>
 #include <vector>
 
+#include "core/logger.hpp"
 #include "local/local_source.hpp"
 
 #ifndef _WIN32
 #include <dlfcn.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 #endif
 
@@ -54,6 +57,17 @@ bool parse_kb_line(const std::string& line, const char* key, std::uint64_t& out_
 }
 
 #ifndef _WIN32
+bool is_noexec_path(const std::string& p) {
+  struct statvfs stv{};
+  std::string probe = p;
+  std::error_code ec;
+  fs::path fp(p);
+  if (!fs::is_directory(fp, ec) && fp.has_parent_path()) {
+    probe = fp.parent_path().string();
+  }
+  return (::statvfs(probe.c_str(), &stv) == 0) && ((stv.f_flag & ST_NOEXEC) != 0);
+}
+
 std::vector<std::string> candidate_ort_library_paths() {
   std::vector<std::string> cands;
   if (const char* env_p = std::getenv("CRATEBRIDGE_ONNXRUNTIME_LIB")) {
@@ -66,15 +80,166 @@ std::vector<std::string> candidate_ort_library_paths() {
     cands.push_back((dir / "lib" / "libonnxruntime.so").string());
     cands.push_back((dir / "libonnxruntime.so").string());
   }
+  cands.emplace_back("/tmp/cratebridge-ort/libonnxruntime.so");
   cands.emplace_back("/data/mpc-addins/cratebridge/lib/libonnxruntime.so");
+  std::vector<std::string> noexec_cands;
   for (const auto& drv : LocalSource::discover_drives()) {
     if (!drv.present || drv.mount_path.empty()) continue;
-    cands.push_back((fs::path(drv.mount_path) / "CrateBridge" / "models" / "libonnxruntime.so").string());
-    cands.push_back((fs::path(drv.mount_path) / "CrateBridge" / "lib" / "libonnxruntime.so").string());
+    std::string m_so = (fs::path(drv.mount_path) / "CrateBridge" / "models" / "libonnxruntime.so").string();
+    std::string l_so = (fs::path(drv.mount_path) / "CrateBridge" / "lib" / "libonnxruntime.so").string();
+    if (is_noexec_path(drv.mount_path)) {
+      noexec_cands.push_back(std::move(m_so));
+      noexec_cands.push_back(std::move(l_so));
+    } else {
+      cands.push_back(std::move(m_so));
+      cands.push_back(std::move(l_so));
+    }
   }
+  cands.insert(cands.end(),
+               std::make_move_iterator(noexec_cands.begin()),
+               std::make_move_iterator(noexec_cands.end()));
   cands.emplace_back("libonnxruntime.so");
   cands.emplace_back("libonnxruntime.so.1");
   return cands;
+}
+
+bool stage_executable_ort_copy(const std::string& src_path,
+                               std::string& out_stage_path,
+                               std::string& out_err) {
+  out_stage_path.clear();
+  std::error_code ec;
+  fs::path target;
+  fs::path exe = fs::read_symlink("/proc/self/exe", ec);
+  if (!ec && !exe.empty()) {
+    fs::path lib_dir = exe.parent_path() / "lib";
+    if (!is_noexec_path(exe.parent_path().string())) {
+      fs::create_directories(lib_dir, ec);
+      if (!ec) target = lib_dir / "libonnxruntime.so";
+    }
+  }
+  if (target.empty()) {
+    fs::path tmp_dir("/tmp/cratebridge-ort");
+    fs::create_directories(tmp_dir, ec);
+    if (ec) {
+      out_err = "Failed to create /tmp/cratebridge-ort: " + ec.message();
+      return false;
+    }
+    target = tmp_dir / "libonnxruntime.so";
+  }
+
+  auto src_sz = fs::file_size(src_path, ec);
+  if (ec || src_sz == 0) {
+    out_err = "Invalid source ORT library size";
+    return false;
+  }
+  bool need_copy = true;
+  std::error_code tec;
+  if (fs::is_regular_file(target, tec) && fs::file_size(target, tec) == src_sz) {
+    auto src_mt = fs::last_write_time(src_path, ec);
+    auto dst_mt = fs::last_write_time(target, tec);
+    if (!ec && !tec && dst_mt >= src_mt) {
+      need_copy = false;
+    }
+  }
+  if (need_copy) {
+    fs::path part = target.string() + ".part";
+    fs::copy_file(src_path, part, fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+      out_err = "Failed staging ORT library to " + target.string() + ": " + ec.message();
+      fs::remove(part, tec);
+      return false;
+    }
+    ::chmod(part.c_str(), 0755);
+    fs::rename(part, target, ec);
+    if (ec) {
+      out_err = "Failed finalizing staged ORT library: " + ec.message();
+      fs::remove(part, tec);
+      return false;
+    }
+  } else {
+    ::chmod(target.c_str(), 0755);
+  }
+  out_stage_path = target.string();
+  return true;
+}
+
+bool open_ort_library(std::string* out_resolved_path,
+                      std::string* out_error,
+                      void** out_handle) {
+  if (out_handle) *out_handle = nullptr;
+  std::string first_real_err;
+  for (const auto& cand : candidate_ort_library_paths()) {
+    const bool has_slash = (cand.find('/') != std::string::npos);
+    if (has_slash) {
+      std::error_code ec;
+      if (!fs::is_regular_file(cand, ec)) continue;
+    }
+
+    auto try_open = [&](const std::string& path, std::string& err_out) -> void* {
+      (void)::dlerror();
+      void* h = ::dlopen(path.c_str(), RTLD_LAZY | RTLD_LOCAL);
+      if (!h) {
+        const char* de = ::dlerror();
+        err_out = de ? std::string(de) : std::string("dlopen returned null");
+      }
+      return h;
+    };
+
+    std::string loaded_path = cand;
+    std::string dl_err;
+    void* handle = try_open(cand, dl_err);
+    if (!handle && has_slash &&
+        (is_noexec_path(cand) ||
+         dl_err.find("map segment") != std::string::npos ||
+         dl_err.find("Permission denied") != std::string::npos ||
+         dl_err.find("Operation not permitted") != std::string::npos)) {
+      Logger::instance().log(LogLevel::Warn, "stems",
+                             "dlopen(" + cand + ") failed on source drive (" + dl_err +
+                                 "); staging executable copy");
+      std::string staged_path;
+      std::string stage_err;
+      if (stage_executable_ort_copy(cand, staged_path, stage_err)) {
+        dl_err.clear();
+        handle = try_open(staged_path, dl_err);
+        if (handle) loaded_path = staged_path;
+      } else if (!stage_err.empty()) {
+        dl_err = stage_err;
+      }
+    }
+
+    if (!handle) {
+      if (has_slash) {
+        std::string msg = cand + ": " + dl_err;
+        Logger::instance().log(LogLevel::Warn, "stems", "ORT dlopen failed: " + msg);
+        if (first_real_err.empty()) first_real_err = std::move(msg);
+      } else if (first_real_err.empty() && !dl_err.empty()) {
+        first_real_err = cand + ": " + dl_err;
+      }
+      continue;
+    }
+
+    (void)::dlerror();
+    void* sym = ::dlsym(handle, "OrtGetApiBase");
+    if (!sym) {
+      const char* de = ::dlerror();
+      std::string msg = loaded_path + ": missing OrtGetApiBase" +
+                        (de ? (std::string(" (") + de + ")") : std::string{});
+      Logger::instance().log(LogLevel::Warn, "stems", "ORT symbol check failed: " + msg);
+      if (first_real_err.empty()) first_real_err = std::move(msg);
+      ::dlclose(handle);
+      continue;
+    }
+
+    if (out_resolved_path) *out_resolved_path = loaded_path;
+    if (out_handle) {
+      *out_handle = handle;
+    } else {
+      ::dlclose(handle);
+    }
+    return true;
+  }
+  if (out_error) *out_error = first_real_err;
+  return false;
 }
 #endif
 
@@ -439,26 +604,14 @@ std::uint64_t read_available_ram_bytes(std::uint64_t* out_total_bytes) {
   return 2ull * 1024ull * 1024ull * 1024ull;
 }
 
-bool onnx_runtime_available(std::string* out_resolved_path) {
+bool onnx_runtime_available(std::string* out_resolved_path,
+                            std::string* out_error) {
 #ifdef _WIN32
   (void)out_resolved_path;
+  if (out_error) out_error->clear();
   return false;
 #else
-  for (const auto& cand : candidate_ort_library_paths()) {
-    if (cand.find('/') != std::string::npos) {
-      std::error_code ec;
-      if (!fs::is_regular_file(cand, ec)) continue;
-    }
-    void* handle = ::dlopen(cand.c_str(), RTLD_LAZY | RTLD_LOCAL);
-    if (!handle) continue;
-    void* sym = ::dlsym(handle, "OrtGetApiBase");
-    ::dlclose(handle);
-    if (sym) {
-      if (out_resolved_path) *out_resolved_path = cand;
-      return true;
-    }
-  }
-  return false;
+  return open_ort_library(out_resolved_path, out_error, nullptr);
 #endif
 }
 
@@ -1259,8 +1412,20 @@ Result<SeparationOutput> separate_onnx_chunked(const StereoFloatBuffer& input,
         Error::make(ErrorCode::IoError, "Model weights not installed: " + spec.filename));
   }
 
+#ifdef _WIN32
+  return Result<SeparationOutput>::failure(Error::make(
+      ErrorCode::Unsupported,
+      "ONNX Runtime shared library (libonnxruntime.so) not installed. Use Fast DSP or install ONNX Runtime from Stems -> Models."));
+#else
   std::string ort_path;
-  if (!onnx_runtime_available(&ort_path)) {
+  std::string ort_err;
+  void* handle = nullptr;
+  if (!open_ort_library(&ort_path, &ort_err, &handle) || !handle) {
+    if (!ort_err.empty()) {
+      return Result<SeparationOutput>::failure(Error::make(
+          ErrorCode::Unsupported,
+          "ONNX Runtime failed to load (" + ort_err + "). Use Fast DSP or reinstall ONNX Runtime from Stems -> Models."));
+    }
     return Result<SeparationOutput>::failure(Error::make(
         ErrorCode::Unsupported,
         "ONNX Runtime shared library (libonnxruntime.so) not installed. Use Fast DSP or install ONNX Runtime from Stems -> Models."));
@@ -1271,21 +1436,18 @@ Result<SeparationOutput> separate_onnx_chunked(const StereoFloatBuffer& input,
                                     ? (384ull * 1024ull * 1024ull)
                                     : (192ull * 1024ull * 1024ull);
   if (read_available_ram_bytes() < min_ram) {
+    ::dlclose(handle);
     return Result<SeparationOutput>::failure(Error::make(
         ErrorCode::IoError,
         "Insufficient free RAM for ONNX stem model; trim [S, E] shorter or use Fast DSP."));
   }
 
   if (progress && !progress(0.05f, "Loading ONNX model")) {
+    ::dlclose(handle);
     return Result<SeparationOutput>::failure(Error::make(ErrorCode::Cancelled, "Separation cancelled"));
   }
 
-#if CRATEBRIDGE_HAS_ORT_HEADER && !defined(_WIN32)
-  void* handle = ::dlopen(ort_path.c_str(), RTLD_LAZY | RTLD_LOCAL);
-  if (!handle) {
-    return Result<SeparationOutput>::failure(
-        Error::make(ErrorCode::Unsupported, "Failed to open libonnxruntime.so"));
-  }
+#if CRATEBRIDGE_HAS_ORT_HEADER
   using GetApiBaseFn = const OrtApiBase* (*)(void);
   auto get_api_base = reinterpret_cast<GetApiBaseFn>(::dlsym(handle, "OrtGetApiBase"));
   const OrtApi* ort = (get_api_base && get_api_base())
@@ -1327,9 +1489,11 @@ Result<SeparationOutput> separate_onnx_chunked(const StereoFloatBuffer& input,
   ::dlclose(handle);
   return res;
 #else
+  ::dlclose(handle);
   return Result<SeparationOutput>::failure(Error::make(
       ErrorCode::Unsupported,
       "Binary built without ONNX Runtime C API headers; use Fast DSP or an ONNX-enabled release build."));
+#endif
 #endif
 }
 

@@ -141,6 +141,10 @@ class StemModelManager {
   static std::string choose_writable_models_dir(
       const std::vector<LocalDriveInfo>& drives = LocalSource::discover_drives());
 
+  // Prefers executable (non-ST_NOEXEC) writable drives for shared libraries like libonnxruntime.so.
+  static std::string choose_writable_runtime_dir(
+      const std::vector<LocalDriveInfo>& drives = LocalSource::discover_drives());
+
   static Error download_model(
       const StemModelSpec& spec,
       const std::vector<LocalDriveInfo>& drives,

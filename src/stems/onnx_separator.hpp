@@ -20,8 +20,9 @@ bool parse_proc_meminfo_bytes(const std::string& meminfo_text,
 // Reads available RAM in bytes (Linux /proc/meminfo; conservative fallback elsewhere).
 std::uint64_t read_available_ram_bytes(std::uint64_t* out_total_bytes = nullptr);
 
-// Checks if libonnxruntime.so is discoverable on target system / CrateBridge lib dir.
-bool onnx_runtime_available(std::string* out_resolved_path = nullptr);
+// Checks if libonnxruntime.so is discoverable and loadable; populates out_error with dlerror() on load failures.
+bool onnx_runtime_available(std::string* out_resolved_path = nullptr,
+                            std::string* out_error = nullptr);
 
 // Pure C++ mixed-radix FFT / STFT / iSTFT utilities used by ONNX tensor adapters (and tests).
 void fft_complex_inplace(std::vector<std::complex<float>>& buf, bool inverse);

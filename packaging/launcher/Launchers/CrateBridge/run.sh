@@ -250,6 +250,7 @@ fi
 if [ "${SHIM_OK}" -eq 1 ]; then
   log "mode=overlay_dispswap (acvs not stopped)"
   printf 'state=running\nmode=addin\n' > "${STATUS_FILE}" 2>/dev/null || true
+  if command -v renice >/dev/null 2>&1; then renice 0 $$ >/dev/null 2>&1 || true; fi
   "${APP_BIN}" --mode overlay --log "${LOG_FILE}" >> "${LOG_FILE}" 2>&1 &
   APP_PID=$!
   echo "${APP_PID}" > "${PID_FILE}" 2>/dev/null || true

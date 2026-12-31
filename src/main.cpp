@@ -448,10 +448,15 @@ int main(int argc, char** argv) {
     const std::int64_t work_ms = t1 - loop_t0;
     if (work_ms > 25 || drain_ms > 25 || midi_ms > 25 || ctrl_ms > 25 ||
         tick_ms > 25 || sleep_ms > 41) {
-      log_tmp_stall("stall work=%lld drain=%lld midi=%lld ctrl=%lld tick=%lld sleep=%lld chunks=%zu evs=%zu",
+      const auto tp = ui.last_tick_profile();
+      log_tmp_stall("stall work=%lld drain=%lld midi=%lld ctrl=%lld tick=%lld sleep=%lld "
+                    "tp_d=%lld tp_q=%lld tp_s=%lld tp_p=%lld tp_lv=%lld chunks=%zu evs=%zu",
                     static_cast<long long>(work_ms), static_cast<long long>(drain_ms),
                     static_cast<long long>(midi_ms), static_cast<long long>(ctrl_ms),
                     static_cast<long long>(tick_ms), static_cast<long long>(sleep_ms),
+                    static_cast<long long>(tp.drain_ms), static_cast<long long>(tp.qlink_ms),
+                    static_cast<long long>(tp.seek_ms), static_cast<long long>(tp.playhead_ms),
+                    static_cast<long long>(tp.lvgl_ms),
                     chunk_cnt, ev_cnt);
     }
 #endif
