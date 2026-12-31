@@ -73,6 +73,8 @@ struct AppSettings {
   std::map<std::string, BrowseSpot> browse_spots;
   std::map<std::string, SampleTrimSpot> sample_trims;
 
+  std::string to_json_string() const;
+  static Result<AppSettings> from_json_string(const std::string& json_text);
   Error save_to_file(const std::string& path) const;
   static Result<AppSettings> load_from_file(const std::string& path);
 };
@@ -140,6 +142,7 @@ struct AppState {
   std::string settings_path;
   std::string launcher_dir;
   std::string tags_path;
+  std::string vault_path;
   std::string current_node_id;
   std::string status_banner;
 };

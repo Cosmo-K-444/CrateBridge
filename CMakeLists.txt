@@ -43,6 +43,7 @@ add_library(cratebridge_core STATIC
   src/core/path_safety.cpp
   src/core/source_registry.cpp
   src/core/settings.cpp
+  src/core/settings_bundle.cpp
   src/core/tag_store.cpp
   src/core/fake_source.cpp
   src/local/local_source.cpp

@@ -14,6 +14,7 @@
 #include "core/fake_source.hpp"
 #include "core/logger.hpp"
 #include "core/path_safety.hpp"
+#include "core/settings_bundle.hpp"
 #include "core/source_registry.hpp"
 #include "core/tag_store.hpp"
 #include "kit-builder/kit_builder.hpp"
@@ -3644,6 +3645,145 @@ void test_vault_controls_ui_web_and_kit_builder() {
   fs::remove_all(tmp);
 }
 
+void test_settings_bundle_export_import() {
+  namespace fs = std::filesystem;
+  const fs::path tmp = fs::temp_directory_path() / "cratebridge_test_settings_bundle";
+  fs::remove_all(tmp);
+  fs::create_directories(tmp);
+
+  // 1. Filename normalization & extension preservation.
+  CHECK(normalize_custom_json_filename("") == "cratebridge-backup.json");
+  CHECK(normalize_custom_json_filename("my_backup") == "my_backup.json");
+  CHECK(normalize_custom_json_filename("my_backup.JSON") == "my_backup.json");
+  CHECK(normalize_custom_json_filename("foo/bar:baz?.wav") == "foo_bar_baz_.wav.json");
+  CHECK(normalize_custom_json_filename("..") == "cratebridge-backup.json");
+
+  // 2. Wrapped bundle export/parse round-trip (settings + tags, no vault).
+  AppSettings src_settings;
+  src_settings.preview_volume = 0.42f;
+  src_settings.cache_max_bytes = 192ull * 1024ull * 1024ull;
+  src_settings.browse_spots["src_a"] = BrowseSpot{"dir_x", 3, 120};
+  TagStore src_tags;
+  src_tags.resolve_or_register_source("src_a", true, "", "", "DriveA", "", "");
+  CHECK(src_tags.set_sample_tag("src_a", "a/kick.wav", "Kick", true, "kick.wav", false, 1234, 0, 100)
+            .ok());
+
+  auto exp_no_vault = export_settings_bundle_json(src_settings, src_tags, "", false);
+  CHECK(exp_no_vault.ok());
+  auto parsed_no_vault = parse_settings_bundle_json(exp_no_vault.value);
+  CHECK(parsed_no_vault.ok());
+  CHECK(parsed_no_vault.value.has_tags);
+  CHECK(!parsed_no_vault.value.has_vault);
+  CHECK(std::abs(parsed_no_vault.value.settings.preview_volume - 0.42f) < 0.001f);
+  CHECK(parsed_no_vault.value.settings.cache_max_bytes == 192ull * 1024ull * 1024ull);
+  CHECK(parsed_no_vault.value.settings.browse_spots["src_a"].dir_id == "dir_x");
+  CHECK(parsed_no_vault.value.tags.sample_has_tag("src_a", "a/kick.wav", "Kick"));
+
+  // 3. Optional vault_cbv1_b64 round-trip & strict autounlock exclusion.
+  const fs::path src_vault_path = tmp / "src.vault";
+  const fs::path src_auto_path = tmp / "src.autounlock";
+  {
+    CredentialVault vault(src_vault_path.string(), src_auto_path.string());
+    CHECK(vault.create_or_unlock("pin-9876").ok());
+    CHECK(vault.set_secret("smb_pw", "s3cr3t").ok());
+    CHECK(vault.set_dont_ask_again(true, "pin-9876").ok());
+    CHECK(fs::exists(src_vault_path));
+    CHECK(fs::exists(src_auto_path));
+  }
+  std::string auto_hex;
+  {
+    std::ifstream ifs(src_auto_path);
+    std::getline(ifs, auto_hex);
+  }
+  CHECK(!auto_hex.empty());
+
+  auto exp_with_vault =
+      export_settings_bundle_json(src_settings, src_tags, src_vault_path.string(), true);
+  CHECK(exp_with_vault.ok());
+  CHECK(exp_with_vault.value.find("vault_cbv1_b64") != std::string::npos);
+  CHECK(exp_with_vault.value.find("autounlock") == std::string::npos);
+  CHECK(exp_with_vault.value.find(auto_hex) == std::string::npos);
+
+  auto parsed_with_vault = parse_settings_bundle_json(exp_with_vault.value);
+  CHECK(parsed_with_vault.ok());
+  CHECK(parsed_with_vault.value.has_vault);
+  CHECK(is_valid_cbvault_blob(parsed_with_vault.value.vault_bytes));
+
+  // Wrong header / truncated base64 inside vault_cbv1_b64 must fail validation.
+  CHECK(!parse_settings_bundle_json(
+             "{\"cratebridge_backup_version\":1,\"settings\":{},\"vault_cbv1_b64\":\"bm90YXZhdWx0\"}")
+             .ok());
+
+  // 4. Standalone cratebridge-settings.json fallback & invalid JSON rejection.
+  AppSettings standalone_s;
+  standalone_s.preview_volume = 0.77f;
+  standalone_s.cache_max_bytes = 64ull * 1024ull * 1024ull;
+  auto parsed_standalone = parse_settings_bundle_json(standalone_s.to_json_string());
+  CHECK(parsed_standalone.ok());
+  CHECK(!parsed_standalone.value.has_tags);
+  CHECK(!parsed_standalone.value.has_vault);
+  CHECK(std::abs(parsed_standalone.value.settings.preview_volume - 0.77f) < 0.001f);
+  CHECK(!parse_settings_bundle_json("not json").ok());
+  CHECK(!parse_settings_bundle_json("{\"unrelated\": 123}").ok());
+  CHECK(!parse_settings_bundle_json("{\"cratebridge_backup_version\": 99, \"settings\": {}}").ok());
+
+  // 5. apply_settings_bundle_to_disk creates .bak backups & leaves tags intact on standalone import.
+  const fs::path dst_settings = tmp / "cratebridge-settings.json";
+  const fs::path dst_tags = tmp / "cratebridge-tags.json";
+  const fs::path dst_vault = tmp / "cratebridge.vault";
+  {
+    AppSettings old_s;
+    old_s.preview_volume = 0.15f;
+    CHECK(old_s.save_to_file(dst_settings.string()).ok());
+    TagStore old_tags;
+    old_tags.resolve_or_register_source("src_old", true, "", "", "OldDrive", "", "");
+    CHECK(old_tags.set_sample_tag("src_old", "old.wav", "OldTag", true, "old.wav", false, 10, 0, 50)
+              .ok());
+    CHECK(old_tags.save_to_file(dst_tags.string()).ok());
+    std::ofstream vfs(dst_vault, std::ios::binary);
+    vfs << "OLDVAULT";
+  }
+
+  // Standalone import must not touch dst_tags, while still backing up & updating dst_settings.
+  CHECK(apply_settings_bundle_to_disk(parsed_standalone.value,
+                                      dst_settings.string(),
+                                      dst_tags.string(),
+                                      dst_vault.string())
+            .ok());
+  CHECK(fs::exists(dst_settings.string() + ".bak"));
+  {
+    auto check_tags = TagStore::load_from_file(dst_tags.string());
+    CHECK(check_tags.ok());
+    CHECK(check_tags.value.sample_has_tag("src_old", "old.wav", "OldTag"));
+  }
+
+  // Full wrapped bundle with vault creates .bak for settings/tags/vault and imports unlocked vault.
+  CHECK(apply_settings_bundle_to_disk(parsed_with_vault.value,
+                                      dst_settings.string(),
+                                      dst_tags.string(),
+                                      dst_vault.string())
+            .ok());
+  CHECK(fs::exists(dst_tags.string() + ".bak"));
+  CHECK(fs::exists(dst_vault.string() + ".bak"));
+
+  auto reloaded_s = AppSettings::load_from_file(dst_settings.string());
+  CHECK(reloaded_s.ok());
+  CHECK(std::abs(reloaded_s.value.preview_volume - 0.42f) < 0.001f);
+  {
+    auto check_tags = TagStore::load_from_file(dst_tags.string());
+    CHECK(check_tags.ok());
+    CHECK(check_tags.value.sample_has_tag("src_a", "a/kick.wav", "Kick"));
+  }
+  {
+    CredentialVault check_vault(dst_vault.string(), (tmp / "unused.autounlock").string());
+    CHECK(check_vault.create_or_unlock("pin-9876").ok());
+    auto sec = check_vault.get_secret("smb_pw");
+    CHECK(sec.ok() && sec.value == "s3cr3t");
+  }
+
+  fs::remove_all(tmp);
+}
+
 }  // namespace
 
 int main() {
@@ -3656,6 +3796,7 @@ int main() {
   test_warp_and_setting_sources();
   test_mpc_inspector_and_deps();
   test_vault_controls_ui_web_and_kit_builder();
+  test_settings_bundle_export_import();
 
   std::cout << "CrateBridge tests: " << g_checks << " checks, "
             << g_failures << " failures\n";

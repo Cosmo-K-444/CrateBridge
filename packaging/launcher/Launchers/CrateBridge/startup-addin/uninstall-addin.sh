@@ -22,19 +22,23 @@ ADDINS_INMUSIC="${RUN_SYSTEMD_DIR}/inmusic-mpc.service.d/90-mpc-addins.conf"
 BEGIN_MARK="# BEGIN CrateBridge"
 END_MARK="# END CrateBridge"
 AUTORUN_PATH=""
+PURGE_DATA=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --autorun)
       if [ "$#" -lt 2 ]; then
-        echo "Usage: $0 [--autorun <path>]" >&2
+        echo "Usage: $0 [--autorun <path>] [--purge-data]" >&2
         exit 2
       fi
       AUTORUN_PATH="$2"
       shift
       ;;
+    --purge-data)
+      PURGE_DATA=1
+      ;;
     -h|--help)
-      echo "Usage: $0 [--autorun <path>]" >&2
+      echo "Usage: $0 [--autorun <path>] [--purge-data]" >&2
       exit 0
       ;;
     *)
@@ -202,6 +206,24 @@ rm -rf "/storage/MPC Documents/Devices/CrateBridge Restore"
 rm -f /data/cratebridge-launcher.path /data/cratebridge-places.readonly
 rm -f /tmp/cratebridge-addin.active /tmp/cratebridge-addin.boundary-checked \
       /tmp/cratebridge-daemon.sock /tmp/cratebridge-boot-restarted
+rm -rf /tmp/cratebridge-runtime /tmp/cratebridge-vfs-cache /tmp/cratebridge-ort /tmp/cratebridge-stems*
+rm -f /tmp/cratebridge.pid /tmp/cratebridge.bin-stamp /tmp/cratebridge.heartbeat \
+      /tmp/cratebridge.status /tmp/cratebridge.wd-stop /tmp/cratebridge.restored* \
+      /tmp/cratebridge.reboot-mpc-required /tmp/cratebridge.update-rolled-back \
+      /tmp/cb-vfs.log /tmp/cb-dispswap.log /tmp/cb-stall.log
+
+if [ "${PURGE_DATA}" -eq 1 ]; then
+  rm -rf /storage/CrateBridge/models /storage/CrateBridge/screenshots 2>/dev/null || true
+  rmdir /storage/CrateBridge 2>/dev/null || true
+  for ROOT_BASE in /media /mnt; do
+    [ -d "${ROOT_BASE}" ] || continue
+    for DRV in "${ROOT_BASE}"/*; do
+      [ -d "${DRV}" ] || continue
+      rm -rf "${DRV}/CrateBridge/models" "${DRV}/CrateBridge/screenshots" 2>/dev/null || true
+      rmdir "${DRV}/CrateBridge" 2>/dev/null || true
+    done
+  done
+fi
 
 echo "Cratebridge Places removed (runtime units, add-in, Device Script, and ${VFS_RUNTIME_DIR})."
 exit 0

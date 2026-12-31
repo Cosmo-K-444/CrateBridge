@@ -19,7 +19,7 @@ SourceKind kind_from_json(const std::string& s) {
 }
 }  // namespace
 
-Error AppSettings::save_to_file(const std::string& path) const {
+std::string AppSettings::to_json_string() const {
   json j;
   j["show_hidden"] = show_hidden;
   j["follow_external_symlinks"] = follow_external_symlinks;
@@ -103,7 +103,11 @@ Error AppSettings::save_to_file(const std::string& path) const {
     if (++trim_written >= 512) break;
   }
 
-  return atomic_write_text_file(path, j.dump(2) + '\n');
+  return j.dump(2) + '\n';
+}
+
+Error AppSettings::save_to_file(const std::string& path) const {
+  return atomic_write_text_file(path, to_json_string());
 }
 
 Result<AppSettings> AppSettings::load_from_file(const std::string& path) {
@@ -112,12 +116,22 @@ Result<AppSettings> AppSettings::load_from_file(const std::string& path) {
     return Result<AppSettings>::failure(
         Error::make(ErrorCode::NotFound, "Settings file not found"));
   }
+  std::string body((std::istreambuf_iterator<char>(ifs)),
+                   std::istreambuf_iterator<char>());
+  return from_json_string(body);
+}
+
+Result<AppSettings> AppSettings::from_json_string(const std::string& json_text) {
   json j;
   try {
-    ifs >> j;
+    j = json::parse(json_text);
   } catch (const std::exception& ex) {
     return Result<AppSettings>::failure(
         Error::make(ErrorCode::ProtocolError, std::string("Invalid settings JSON: ") + ex.what()));
+  }
+  if (!j.is_object()) {
+    return Result<AppSettings>::failure(
+        Error::make(ErrorCode::ProtocolError, "Settings JSON must be an object"));
   }
 
   AppSettings s;

@@ -108,6 +108,7 @@ class AppUi {
   void force_exit();
   bool exit_requested() const { return exit_requested_; }
   bool update_exit_requested() const { return update_exit_requested_; }
+  bool uninstall_exit_requested() const { return uninstall_exit_requested_; }
   bool is_copy_dest_modal_open() const;
   bool is_virtual_keyboard_open() const;
   int copy_dest_focus_index() const { return copy_dest_focus_idx_; }
@@ -118,6 +119,19 @@ class AppUi {
   void start_background_update_check();
   void trigger_manual_update_check();
   void start_update_download_or_apply();
+  void show_uninstall_modal();
+  void hide_uninstall_modal();
+  void request_uninstall(bool purge_data);
+  void open_settings_export_picker();
+  void open_settings_import_picker();
+  void export_settings_to_dest(bool is_local, const std::string& dest_id,
+                               const std::string& dest_label, const std::string& dest_subpath,
+                               const std::string& custom_filename, bool include_vault);
+  void import_settings_from_node(std::shared_ptr<RemoteSource> src,
+                                 bool is_local,
+                                 const std::string& local_root,
+                                 const std::string& profile_id,
+                                 const Node& file_node);
   bool hide_requested() const { return hide_requested_; }
   void clear_hide_request() { hide_requested_ = false; }
   void set_overlay_mode(bool overlay_mode) { overlay_mode_ = overlay_mode; }
@@ -397,6 +411,11 @@ class AppUi {
     StemsSaveSingle = 1,
     StemsSaveAll = 2,
     BrowseSaveBaked = 3,
+    SettingsExport = 4,
+  };
+  enum class PickerFilter {
+    AudioSamples = 0,
+    JsonFilesOnly = 1,
   };
   enum class StemsGuardAction {
     None = 0,
@@ -489,6 +508,8 @@ class AppUi {
   bool initialized_ = false;
   bool exit_requested_ = false;
   bool update_exit_requested_ = false;
+  bool uninstall_exit_requested_ = false;
+  bool uninstall_purge_ = false;
   bool overlay_mode_ = false;
   bool hide_requested_ = false;
 
@@ -777,6 +798,7 @@ class AppUi {
 
   StemsPickMode stems_pick_mode_ = StemsPickMode::RootList;
   StemsPickMode stems_pick_return_mode_ = StemsPickMode::RootList;
+  PickerFilter picker_filter_ = PickerFilter::AudioSamples;
   std::string stems_pick_entry_dir_;
   bool stems_pick_folders_ = false;
   bool stems_pick_is_local_ = true;
@@ -917,6 +939,7 @@ class AppUi {
   void* settings_apply_btn_label_ = nullptr;
   void* settings_notif_sw_ = nullptr;
   void* settings_auto_sw_ = nullptr;
+  void* modal_uninstall_ = nullptr;
   void* play_btn_ = nullptr;
   void* play_btn_label_ = nullptr;
   void* loop_btn_ = nullptr;
@@ -944,6 +967,7 @@ class AppUi {
   void* modal_copy_here_btn_ = nullptr;
   void* modal_copy_dest_list_ = nullptr;
   void* modal_copy_name_ta_ = nullptr;
+  void* modal_copy_vault_chk_ = nullptr;
   void* modal_copy_overwrite_ = nullptr;
   void* modal_copy_overwrite_label_ = nullptr;
   void* modal_exit_copy_guard_ = nullptr;
@@ -993,6 +1017,7 @@ class AppUi {
   void* modal_stems_models_status_ = nullptr;
   void* modal_stems_models_bar_ = nullptr;
   void* modal_stems_picker_ = nullptr;
+  void* modal_stems_picker_title_ = nullptr;
   void* modal_stems_picker_path_ = nullptr;
   void* modal_stems_picker_back_btn_ = nullptr;
   void* modal_stems_picker_list_ = nullptr;

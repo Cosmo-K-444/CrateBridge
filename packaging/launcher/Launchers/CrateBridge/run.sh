@@ -251,6 +251,48 @@ apply_staged_update() {
   return 0
 }
 
+perform_uninstall() {
+  REQ_FILE="/tmp/cratebridge.uninstall-request"
+  UN_MODE="keep"
+  SHOT_DIR=""
+  if [ -f "${REQ_FILE}" ]; then
+    UN_MODE="$(sed -n 's/^mode=//p' "${REQ_FILE}" 2>/dev/null | head -n 1 || true)"
+    SHOT_DIR="$(sed -n 's/^shot_dir=//p' "${REQ_FILE}" 2>/dev/null | head -n 1 || true)"
+    rm -f "${REQ_FILE}" 2>/dev/null || true
+  fi
+  [ "${UN_MODE}" = "purge" ] || UN_MODE="keep"
+
+  DRIVE_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+  TMP_UNINSTALL="/tmp/cb-uninstall.sh"
+  LOG_FILE="/dev/null"
+  cd /tmp 2>/dev/null || true
+
+  if [ -f "${SCRIPT_DIR}/startup-addin/uninstall-addin.sh" ]; then
+    cp -f "${SCRIPT_DIR}/startup-addin/uninstall-addin.sh" "${TMP_UNINSTALL}" 2>/dev/null || true
+    chmod +x "${TMP_UNINSTALL}" 2>/dev/null || true
+    if [ "${UN_MODE}" = "purge" ]; then
+      sh "${TMP_UNINSTALL}" --autorun "${DRIVE_ROOT}/autorun.sh" --purge-data >/dev/null 2>&1 || true
+    else
+      sh "${TMP_UNINSTALL}" --autorun "${DRIVE_ROOT}/autorun.sh" >/dev/null 2>&1 || true
+    fi
+    rm -f "${TMP_UNINSTALL}" 2>/dev/null || true
+  fi
+
+  if [ "${UN_MODE}" = "purge" ]; then
+    if [ -n "${SHOT_DIR}" ] && [ "$(basename "${SHOT_DIR}" 2>/dev/null || true)" = "screenshots" ] && [ -d "${SHOT_DIR}" ]; then
+      rm -rf "${SHOT_DIR}" 2>/dev/null || true
+    fi
+    rm -rf "${SCRIPT_DIR}" 2>/dev/null || true
+  else
+    rm -rf "${SCRIPT_DIR}/lib" "${SCRIPT_DIR}/startup-addin" "${SCRIPT_DIR}/.update" 2>/dev/null || true
+    rm -f "${SCRIPT_DIR}/cratebridge" "${SCRIPT_DIR}/cratebridge-daemon" \
+          "${SCRIPT_DIR}/run.sh" "${SCRIPT_DIR}/watchdog.sh" \
+          "${SCRIPT_DIR}/VERSION" "${SCRIPT_DIR}/button.png" \
+          "${SCRIPT_DIR}/launcher.json" "${SCRIPT_DIR}/cratebridge.log" 2>/dev/null || true
+  fi
+  return 0
+}
+
 if [ "${1:-}" = "--apply-update" ]; then
   apply_staged_update
   exit $?
@@ -397,6 +439,10 @@ if [ "${SHIM_OK}" -eq 1 ]; then
       exec sh "${SCRIPT_DIR}/run.sh"
     fi
   fi
+  if [ "${RC}" -eq 43 ]; then
+    perform_uninstall
+    exit 0
+  fi
   printf 'state=stopped\nmode=addin\nrc=%s\n' "${RC}" > "${STATUS_FILE}" 2>/dev/null || true
   exit "${RC}"
 fi
@@ -466,4 +512,8 @@ wait "${APP_PID}"
 RC=$?
 cleanup_standalone "${RC}"
 trap - INT TERM HUP
+if [ "${RC}" -eq 43 ]; then
+  perform_uninstall
+  exit 0
+fi
 exit "${RC}"

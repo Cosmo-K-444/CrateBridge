@@ -153,6 +153,7 @@ int main(int argc, char** argv) {
                                              : (settings_parent / "cratebridge-tags.json")).string();
   const std::string vault_path =
       (std::filesystem::path(persist_dir) / "cratebridge.vault").string();
+  state.vault_path = vault_path;
   const std::string autounlock_path =
       (std::filesystem::path(persist_dir) / "cratebridge.autounlock").string();
 
@@ -343,7 +344,8 @@ int main(int argc, char** argv) {
   }
   write_heartbeat(kHeartbeatPath);
 
-  while (!g_stop_requested && !ui.exit_requested() && !ui.update_exit_requested()) {
+  while (!g_stop_requested && !ui.exit_requested() &&
+         !ui.update_exit_requested() && !ui.uninstall_exit_requested()) {
     if (g_show_requested) {
       g_show_requested = 0;
       if (overlay_mode) {
@@ -463,11 +465,13 @@ int main(int argc, char** argv) {
   }
 
   const bool restart_for_update = ui.update_exit_requested();
+  const bool uninstall_exit = ui.uninstall_exit_requested();
   ui.shutdown();
   web.stop();
   rawmidi.close();
   if (overlay_audio) overlay_audio->shutdown_shm();
   audio->close();
   active_display->shutdown();
+  if (uninstall_exit) return 43;
   return restart_for_update ? 42 : 0;
 }

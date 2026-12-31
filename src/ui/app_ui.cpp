@@ -18,6 +18,7 @@
 #include "core/file_atomic.hpp"
 #include "core/logger.hpp"
 #include "core/path_safety.hpp"
+#include "core/settings_bundle.hpp"
 #include "core/source_registry.hpp"
 #include "core/tag_store.hpp"
 #include "kit-builder/kit_builder.hpp"
@@ -2082,7 +2083,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_align(shdr, LV_ALIGN_TOP_LEFT, 0, 0);
 
   lv_obj_t* scard = lv_obj_create(pset);
-  lv_obj_set_size(scard, kMainW2 - 24, 340);
+  lv_obj_set_size(scard, kMainW2 - 24, 292);
   lv_obj_align(scard, LV_ALIGN_TOP_LEFT, 0, 44);
   lv_obj_set_style_bg_color(scard, lv_color_hex(kColCardHi), 0);
   lv_obj_set_style_bg_grad_color(scard, lv_color_hex(kColCard), 0);
@@ -2103,7 +2104,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_style_text_font(sstat, &lv_font_montserrat_18, 0);
   lv_obj_set_width(sstat, kMainW2 - 64);
   lv_label_set_long_mode(sstat, LV_LABEL_LONG_MODE_WRAP);
-  lv_obj_align(sstat, LV_ALIGN_TOP_LEFT, 0, 40);
+  lv_obj_align(sstat, LV_ALIGN_TOP_LEFT, 0, 36);
   settings_status_label_ = sstat;
 
   lv_obj_t* sbar = lv_bar_create(scard);
@@ -2116,33 +2117,33 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_style_bg_opa(sbar, LV_OPA_COVER, LV_PART_INDICATOR);
   lv_obj_set_style_radius(sbar, 4, LV_PART_MAIN);
   lv_obj_set_style_radius(sbar, 4, LV_PART_INDICATOR);
-  lv_obj_align(sbar, LV_ALIGN_TOP_LEFT, 0, 82);
+  lv_obj_align(sbar, LV_ALIGN_TOP_LEFT, 0, 74);
   lv_obj_set_hidden(sbar, true);
   settings_prog_bar_ = sbar;
 
   lv_obj_t* scheck = make_btn(scard, "Check Now", 160, 44, kColBtn, [](lv_event_t* e) {
     static_cast<AppUi*>(lv_event_get_user_data(e))->trigger_manual_update_check();
   }, this);
-  lv_obj_align(scheck, LV_ALIGN_TOP_LEFT, 0, 108);
+  lv_obj_align(scheck, LV_ALIGN_TOP_LEFT, 0, 96);
   settings_check_btn_ = scheck;
 
   lv_obj_t* sapply = make_btn(scard, "Update Now", 200, 44, kColAccent, [](lv_event_t* e) {
     static_cast<AppUi*>(lv_event_get_user_data(e))->start_update_download_or_apply();
   }, this);
-  lv_obj_align(sapply, LV_ALIGN_TOP_LEFT, 174, 108);
+  lv_obj_align(sapply, LV_ALIGN_TOP_LEFT, 174, 96);
   lv_obj_set_hidden(sapply, true);
   settings_apply_btn_ = sapply;
   settings_apply_btn_label_ = lv_obj_get_child(sapply, 0);
 
   lv_obj_t* sn_lbl = make_lbl(scard, "Update Notifications", kColText);
   lv_obj_set_style_text_font(sn_lbl, &lv_font_montserrat_18, 0);
-  lv_obj_align(sn_lbl, LV_ALIGN_TOP_LEFT, 0, 186);
+  lv_obj_align(sn_lbl, LV_ALIGN_TOP_LEFT, 0, 166);
 
   lv_obj_t* sn_sw = lv_switch_create(scard);
   style_switch_crimson(sn_sw);
   if (state_.settings.update_notifications) lv_obj_add_state(sn_sw, LV_STATE_CHECKED);
   else lv_obj_remove_state(sn_sw, LV_STATE_CHECKED);
-  lv_obj_align(sn_sw, LV_ALIGN_TOP_LEFT, 260, 182);
+  lv_obj_align(sn_sw, LV_ALIGN_TOP_LEFT, 260, 162);
   lv_obj_add_event_cb(sn_sw, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     self->state_.settings.update_notifications =
@@ -2153,13 +2154,13 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
 
   lv_obj_t* sa_lbl = make_lbl(scard, "Auto-Update", kColText);
   lv_obj_set_style_text_font(sa_lbl, &lv_font_montserrat_18, 0);
-  lv_obj_align(sa_lbl, LV_ALIGN_TOP_LEFT, 0, 242);
+  lv_obj_align(sa_lbl, LV_ALIGN_TOP_LEFT, 0, 218);
 
   lv_obj_t* sa_sw = lv_switch_create(scard);
   style_switch_crimson(sa_sw);
   if (state_.settings.auto_update) lv_obj_add_state(sa_sw, LV_STATE_CHECKED);
   else lv_obj_remove_state(sa_sw, LV_STATE_CHECKED);
-  lv_obj_align(sa_sw, LV_ALIGN_TOP_LEFT, 260, 238);
+  lv_obj_align(sa_sw, LV_ALIGN_TOP_LEFT, 260, 214);
   lv_obj_add_event_cb(sa_sw, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     self->state_.settings.auto_update =
@@ -2167,6 +2168,63 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     self->persist_settings_async();
   }, LV_EVENT_VALUE_CHANGED, this);
   settings_auto_sw_ = sa_sw;
+
+  lv_obj_t* exp_btn = make_btn(pset, "Export Settings", 190, 44, kColBtn, [](lv_event_t* e) {
+    static_cast<AppUi*>(lv_event_get_user_data(e))->open_settings_export_picker();
+  }, this);
+  lv_obj_align(exp_btn, LV_ALIGN_TOP_LEFT, 0, 352);
+
+  lv_obj_t* imp_btn = make_btn(pset, "Import Settings", 190, 44, kColBtn, [](lv_event_t* e) {
+    static_cast<AppUi*>(lv_event_get_user_data(e))->open_settings_import_picker();
+  }, this);
+  lv_obj_align(imp_btn, LV_ALIGN_TOP_LEFT, 202, 352);
+
+  lv_obj_t* un_btn = make_btn(pset, "Uninstall", 160, 44, kColDanger, [](lv_event_t* e) {
+    static_cast<AppUi*>(lv_event_get_user_data(e))->show_uninstall_modal();
+  }, this);
+  lv_obj_align(un_btn, LV_ALIGN_TOP_RIGHT, -24, 352);
+
+  // ---------------- UNINSTALL CONFIRMATION MODAL ----------------
+  lv_obj_t* umod = lv_obj_create(scr);
+  lv_obj_set_size(umod, 560, 236);
+  lv_obj_center(umod);
+  lv_obj_set_style_bg_color(umod, lv_color_hex(kColCard), 0);
+  lv_obj_set_style_border_width(umod, 2, 0);
+  lv_obj_set_style_border_color(umod, lv_color_hex(kColDanger), 0);
+  lv_obj_set_style_radius(umod, 6, 0);
+  lv_obj_set_style_pad_all(umod, 16, 0);
+  lv_obj_set_scrollable(umod, false);
+  lv_obj_set_hidden(umod, true);
+  modal_uninstall_ = umod;
+
+  lv_obj_t* u_hdr = make_lbl(umod, "Uninstall CrateBridge", kColText);
+  lv_obj_set_style_text_font(u_hdr, &lv_font_montserrat_20, 0);
+  lv_obj_align(u_hdr, LV_ALIGN_TOP_LEFT, 0, 0);
+
+  lv_obj_t* u_msg = make_lbl(
+      umod,
+      "Remove CrateBridge add-ins and launcher files?\n"
+      "Active add-ins remain in MPC memory until MPC is rebooted.",
+      kColMuted);
+  lv_obj_set_style_text_font(u_msg, &lv_font_montserrat_16, 0);
+  lv_obj_set_width(u_msg, 524);
+  lv_label_set_long_mode(u_msg, LV_LABEL_LONG_MODE_WRAP);
+  lv_obj_align(u_msg, LV_ALIGN_TOP_LEFT, 0, 36);
+
+  lv_obj_t* u_keep = make_btn(umod, "Keep data & models", 196, 44, kColPanel, [](lv_event_t* e) {
+    static_cast<AppUi*>(lv_event_get_user_data(e))->request_uninstall(false);
+  }, this);
+  lv_obj_align(u_keep, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+
+  lv_obj_t* u_purge = make_btn(umod, "Delete all data", 172, 44, kColDanger, [](lv_event_t* e) {
+    static_cast<AppUi*>(lv_event_get_user_data(e))->request_uninstall(true);
+  }, this);
+  lv_obj_align(u_purge, LV_ALIGN_BOTTOM_LEFT, 206, 0);
+
+  lv_obj_t* u_can = make_btn(umod, "Cancel", 124, 44, kColBtn, [](lv_event_t* e) {
+    static_cast<AppUi*>(lv_event_get_user_data(e))->hide_uninstall_modal();
+  }, this);
+  lv_obj_align(u_can, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
 
   // 5) STEMS PANEL
   lv_obj_t* ps = make_center();
@@ -2196,7 +2254,9 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   stems_sample_label_ = s_name;
 
   lv_obj_t* s_chg = make_btn(ps, "Change", 120, 36, kColBtn, [](lv_event_t* e) {
-    static_cast<AppUi*>(lv_event_get_user_data(e))->show_stems_picker_modal();
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    self->picker_filter_ = PickerFilter::AudioSamples;
+    self->show_stems_picker_modal();
   }, this);
   lv_obj_align(s_chg, LV_ALIGN_TOP_RIGHT, 0, 2);
   stems_change_btn_ = s_chg;
@@ -2910,6 +2970,16 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   }, this);
   lv_obj_align(cd_cancel, LV_ALIGN_BOTTOM_LEFT, 0, 0);
 
+  lv_obj_t* cd_vchk = lv_checkbox_create(cd);
+  lv_checkbox_set_text(cd_vchk, "Include Vault");
+  lv_obj_set_style_text_color(cd_vchk, lv_color_hex(kColText), 0);
+  lv_obj_set_style_text_font(cd_vchk, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_bg_color(cd_vchk, lv_color_hex(kColAccent), LV_PART_INDICATOR | LV_STATE_CHECKED);
+  lv_obj_set_style_border_color(cd_vchk, lv_color_hex(kColAccent), LV_PART_INDICATOR | LV_STATE_CHECKED);
+  lv_obj_align(cd_vchk, LV_ALIGN_BOTTOM_MID, -6, -10);
+  lv_obj_set_hidden(cd_vchk, true);
+  modal_copy_vault_chk_ = cd_vchk;
+
   lv_obj_t* cd_here = make_btn(cd, "Copy here", 160, 44, kColAccent, [](lv_event_t* e) {
     static_cast<AppUi*>(lv_event_get_user_data(e))->commit_copy_here();
   }, this);
@@ -3196,6 +3266,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_t* pk_hdr = make_lbl(spk, "Select Sample", kColText);
   lv_obj_set_style_text_font(pk_hdr, &lv_font_montserrat_20, 0);
   lv_obj_align(pk_hdr, LV_ALIGN_TOP_LEFT, 0, 2);
+  modal_stems_picker_title_ = pk_hdr;
 
   lv_obj_t* pk_back = make_btn(spk, LV_SYMBOL_LEFT " Back", 104, 34, kColPanel, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
@@ -4972,20 +5043,35 @@ void AppUi::show_copy_dest_modal() {
                                ? "Save Stem"
                                : (copy_dest_purpose_ == CopyDestPurpose::BrowseSaveBaked
                                       ? "Save"
-                                      : "Copy"));
+                                      : (copy_dest_purpose_ == CopyDestPurpose::SettingsExport
+                                             ? "Export Settings"
+                                             : "Copy")));
     lv_label_set_text(static_cast<lv_obj_t*>(modal_copy_title_), t);
   }
   if (modal_copy_here_btn_) {
     lv_obj_t* lbl = lv_obj_get_child(static_cast<lv_obj_t*>(modal_copy_here_btn_), 0);
     if (lbl) {
       lv_label_set_text(lbl,
-                        (copy_dest_purpose_ == CopyDestPurpose::CopyFile) ? "Copy here"
-                                                                          : "Save here");
+                        (copy_dest_purpose_ == CopyDestPurpose::CopyFile)
+                            ? "Copy here"
+                            : (copy_dest_purpose_ == CopyDestPurpose::SettingsExport
+                                   ? "Export here"
+                                   : "Save here"));
     }
+  }
+  if (modal_copy_vault_chk_) {
+    lv_obj_t* chk = static_cast<lv_obj_t*>(modal_copy_vault_chk_);
+    const bool is_exp = (copy_dest_purpose_ == CopyDestPurpose::SettingsExport);
+    lv_obj_set_hidden(chk, !is_exp);
+    lv_obj_remove_state(chk, LV_STATE_CHECKED);
+    const bool has_v = (svc_.vault && svc_.vault->has_vault_file());
+    lv_obj_set_disabled(chk, !has_v);
+    lv_obj_set_style_opa(chk, has_v ? LV_OPA_COVER : LV_OPA_40, 0);
   }
   if (modal_copy_name_ta_) {
     const bool show_name = (copy_dest_purpose_ == CopyDestPurpose::StemsSaveSingle ||
-                            copy_dest_purpose_ == CopyDestPurpose::BrowseSaveBaked);
+                            copy_dest_purpose_ == CopyDestPurpose::BrowseSaveBaked ||
+                            copy_dest_purpose_ == CopyDestPurpose::SettingsExport);
     lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_name_ta_), !show_name);
     if (modal_copy_dest_list_) {
       lv_obj_set_height(static_cast<lv_obj_t*>(modal_copy_dest_list_), show_name ? 240 : 292);
@@ -5006,6 +5092,8 @@ void AppUi::show_copy_dest_modal() {
       const std::string stem_lbl = stems_outputs_[stems_save_target_idx_].label;
       std::string def_name = compute_unique_stem_filename_from_set({}, base, stem_lbl);
       lv_textarea_set_text(static_cast<lv_obj_t*>(modal_copy_name_ta_), def_name.c_str());
+    } else if (copy_dest_purpose_ == CopyDestPurpose::SettingsExport) {
+      lv_textarea_set_text(static_cast<lv_obj_t*>(modal_copy_name_ta_), "cratebridge-backup.json");
     } else {
       lv_textarea_set_text(static_cast<lv_obj_t*>(modal_copy_name_ta_), "");
     }
@@ -5326,11 +5414,17 @@ void AppUi::commit_copy_here() {
                            (copy_dest_cur_dir_.empty() ? "" : (" / " + copy_dest_cur_dir_));
   std::string dest_sub = is_local ? std::string{} : copy_dest_cur_dir_;
   std::string custom_name;
+  bool include_vault = false;
 #if CRATEBRIDGE_HAVE_LVGL
   if (modal_copy_name_ta_ &&
       (copy_dest_purpose_ == CopyDestPurpose::StemsSaveSingle ||
-       copy_dest_purpose_ == CopyDestPurpose::BrowseSaveBaked)) {
+       copy_dest_purpose_ == CopyDestPurpose::BrowseSaveBaked ||
+       copy_dest_purpose_ == CopyDestPurpose::SettingsExport)) {
     custom_name = ta_text(modal_copy_name_ta_);
+  }
+  if (modal_copy_vault_chk_ && copy_dest_purpose_ == CopyDestPurpose::SettingsExport) {
+    include_vault =
+        lv_obj_has_state(static_cast<lv_obj_t*>(modal_copy_vault_chk_), LV_STATE_CHECKED);
   }
 #endif
   CopyDestPurpose purpose = copy_dest_purpose_;
@@ -5346,6 +5440,8 @@ void AppUi::commit_copy_here() {
     save_baked_sample_to_dest(is_local, dest_id, dest_label,
                               copy_dest_cur_dir_, copy_dest_root_id_, copy_dest_label_,
                               custom_name);
+  } else if (purpose == CopyDestPurpose::SettingsExport) {
+    export_settings_to_dest(is_local, dest_id, dest_label, dest_sub, custom_name, include_vault);
   } else {
     start_copy_to_destination(is_local, dest_id, dest_label, false, dest_sub);
   }
@@ -5358,6 +5454,9 @@ void AppUi::hide_copy_dest_modal() {
   copy_dest_purpose_ = CopyDestPurpose::CopyFile;
   hide_keyboard();
 #if CRATEBRIDGE_HAVE_LVGL
+  if (modal_copy_vault_chk_) {
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_vault_chk_), true);
+  }
   if (modal_copy_dest_) {
     lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_dest_), true);
   }
@@ -9224,7 +9323,9 @@ void AppUi::shutdown() {
     save_current_browse_spot();
     state_.settings.preview_volume = preview_volume_;
     preview_vol_save_pending_ = false;
-    persist_settings();
+    if (!uninstall_purge_) {
+      persist_settings();
+    }
     if (svc_.display) svc_.display->set_qlink_bank_led(1);
     if (svc_.rawmidi) svc_.rawmidi->restore_qlink_bank_leds();
   }
@@ -9303,6 +9404,7 @@ void AppUi::shutdown() {
   settings_apply_btn_label_ = nullptr;
   settings_notif_sw_ = nullptr;
   settings_auto_sw_ = nullptr;
+  modal_uninstall_ = nullptr;
   play_btn_ = nullptr;
   play_btn_label_ = nullptr;
   loop_btn_ = nullptr;
@@ -9330,6 +9432,7 @@ void AppUi::shutdown() {
   modal_copy_here_btn_ = nullptr;
   modal_copy_dest_list_ = nullptr;
   modal_copy_name_ta_ = nullptr;
+  modal_copy_vault_chk_ = nullptr;
   modal_copy_overwrite_ = nullptr;
   modal_copy_overwrite_label_ = nullptr;
   modal_exit_copy_guard_ = nullptr;
@@ -9380,6 +9483,7 @@ void AppUi::shutdown() {
   modal_stems_models_status_ = nullptr;
   modal_stems_models_bar_ = nullptr;
   modal_stems_picker_ = nullptr;
+  modal_stems_picker_title_ = nullptr;
   modal_stems_picker_path_ = nullptr;
   modal_stems_picker_back_btn_ = nullptr;
   modal_stems_picker_list_ = nullptr;
@@ -11106,6 +11210,11 @@ void AppUi::rebuild_stems_picker_contents() {
   if (modal_stems_picker_back_btn_) {
     lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_stems_picker_back_btn_), !in_sub);
   }
+  if (modal_stems_picker_title_) {
+    lv_label_set_text(static_cast<lv_obj_t*>(modal_stems_picker_title_),
+                      (picker_filter_ == PickerFilter::JsonFilesOnly) ? "Import Settings"
+                                                                       : "Select Sample");
+  }
   if (modal_stems_picker_path_) {
     std::string ptxt = "Select source";
     if (stems_pick_mode_ == StemsPickMode::Favorites) ptxt = "Favorites";
@@ -11139,10 +11248,11 @@ void AppUi::rebuild_stems_picker_contents() {
   };
 
   if (stems_pick_mode_ == StemsPickMode::RootList) {
-    // 1. Favorites entry
-    {
-      std::string fav_disp = "Favorites (" + std::to_string(state_.settings.favorites.size()) + ")";
-      make_picker_row("", fav_disp, kColAccent, true, [](lv_event_t* e) {
+    if (picker_filter_ == PickerFilter::AudioSamples) {
+      // 1. Favorites entry
+      {
+        std::string fav_disp = "Favorites (" + std::to_string(state_.settings.favorites.size()) + ")";
+        make_picker_row("", fav_disp, kColAccent, true, [](lv_event_t* e) {
         auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
         if (!self) return;
         self->stems_pick_mode_ = StemsPickMode::Favorites;
@@ -11168,6 +11278,7 @@ void AppUi::rebuild_stems_picker_contents() {
         self->stems_pick_gen_++;
         self->rebuild_stems_picker_contents();
       }, this);
+    }
     }
 
     struct PickSrc { bool is_local; std::string root_id; std::string label; };
@@ -11389,11 +11500,17 @@ void AppUi::rebuild_stems_picker_contents() {
 
   for (const auto& e : stems_pick_entries_) {
     const bool is_dir = (e.kind == NodeKind::Directory || e.kind == NodeKind::Root);
-    if (!is_dir && !is_audio_node(e)) continue;
+    const bool is_json = (!is_dir && lowercase_ascii(lowercase_extension(e.name)) == ".json");
+    if (picker_filter_ == PickerFilter::JsonFilesOnly) {
+      if (!is_dir && !is_json) continue;
+    } else if (!is_dir && !is_audio_node(e)) {
+      continue;
+    }
     const std::string dir_key = is_dir ? clean_subpath(e.id) : std::string{};
     const bool is_sel = (is_dir && !dir_key.empty() && dir_key == stems_pick_selected_id_);
-    lv_obj_t* b = make_picker_row(is_dir ? LV_SYMBOL_DIRECTORY : LV_SYMBOL_AUDIO,
-                                  e.name, is_dir ? kColFolder : kColAccent, false,
+    const char* row_sym = is_dir ? LV_SYMBOL_DIRECTORY
+                                 : (is_json ? LV_SYMBOL_FILE : LV_SYMBOL_AUDIO);
+    lv_obj_t* b = make_picker_row(row_sym, e.name, is_dir ? kColFolder : kColAccent, false,
                                   [](lv_event_t* ev) {
       auto* self = static_cast<AppUi*>(lv_event_get_user_data(ev));
       auto* target = static_cast<lv_obj_t*>(lv_event_get_target(ev));
@@ -11432,17 +11549,22 @@ void AppUi::rebuild_stems_picker_contents() {
         }
       }
       self->hide_stems_picker_modal();
-      if (src_hold) {
-        self->confirm_unsaved_stems_before(
-            StemsGuardAction::ChangeSample,
-            [self, src_hold, skey, chosen]() {
-              self->load_stems_source_node(src_hold, skey, self->stems_pick_label_,
-                                           self->stems_pick_is_local_,
-                                           self->stems_pick_is_local_ ? std::string{} : self->stems_pick_root_id_,
-                                           self->stems_pick_is_local_ ? self->stems_pick_root_id_ : std::string{},
-                                           chosen);
-            });
+      if (!src_hold) return;
+      if (self->picker_filter_ == PickerFilter::JsonFilesOnly) {
+        self->import_settings_from_node(src_hold, self->stems_pick_is_local_,
+                                        self->stems_pick_root_id_,
+                                        self->stems_pick_root_id_, chosen);
+        return;
       }
+      self->confirm_unsaved_stems_before(
+          StemsGuardAction::ChangeSample,
+          [self, src_hold, skey, chosen]() {
+            self->load_stems_source_node(src_hold, skey, self->stems_pick_label_,
+                                         self->stems_pick_is_local_,
+                                         self->stems_pick_is_local_ ? std::string{} : self->stems_pick_root_id_,
+                                         self->stems_pick_is_local_ ? self->stems_pick_root_id_ : std::string{},
+                                         chosen);
+          });
     }, this);
     lv_obj_set_user_data(b, new Node(e));
     set_modal_row_selected(b, is_sel, kColBtnHi, kColBtn);
@@ -12034,6 +12156,227 @@ void AppUi::start_update_download_or_apply() {
       if (!has_active_or_queued_copies()) {
         update_exit_requested_ = true;
       }
+    });
+  });
+}
+
+void AppUi::show_uninstall_modal() {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (!modal_uninstall_) return;
+  lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_uninstall_), false);
+  lv_obj_move_foreground(static_cast<lv_obj_t*>(modal_uninstall_));
+#endif
+}
+
+void AppUi::hide_uninstall_modal() {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (modal_uninstall_) {
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_uninstall_), true);
+  }
+#endif
+}
+
+void AppUi::request_uninstall(bool purge_data) {
+  if (has_active_or_queued_copies()) {
+    hide_uninstall_modal();
+    show_transient_status("Finish copies before uninstalling", 3000u);
+    return;
+  }
+  stop_audio_playback();
+  hide_uninstall_modal();
+  std::string ldir = !state_.launcher_dir.empty() ? state_.launcher_dir : boot_launcher_dir();
+  std::string payload = std::string("mode=") + (purge_data ? "purge" : "keep") +
+                        "\nlauncher_dir=" + ldir + "\n";
+  if (!state_.settings.screenshot_dir.empty()) {
+    payload += "shot_dir=" + state_.settings.screenshot_dir + "\n";
+  }
+  Error werr = atomic_write_text_file("/tmp/cratebridge.uninstall-request", payload);
+  if (!werr.ok()) {
+    show_error_status("Uninstall request failed: " + werr.message);
+    return;
+  }
+  uninstall_purge_ = purge_data;
+  uninstall_exit_requested_ = true;
+}
+
+void AppUi::open_settings_export_picker() {
+  copy_dest_purpose_ = CopyDestPurpose::SettingsExport;
+  show_copy_dest_modal();
+}
+
+void AppUi::open_settings_import_picker() {
+  picker_filter_ = PickerFilter::JsonFilesOnly;
+  show_stems_picker_modal();
+}
+
+void AppUi::export_settings_to_dest(bool is_local, const std::string& dest_id,
+                                    const std::string& dest_label,
+                                    const std::string& dest_subpath,
+                                    const std::string& custom_filename,
+                                    bool include_vault) {
+  AppSettings cfg_snap = state_.settings;
+  TagStore tags_snap;
+  if (state_.tags_mutex) {
+    std::lock_guard<std::mutex> lock(*state_.tags_mutex);
+    tags_snap = state_.tags;
+  } else {
+    tags_snap = state_.tags;
+  }
+  std::string vault_path = state_.vault_path;
+  std::string fname = normalize_custom_json_filename(custom_filename, "cratebridge-backup");
+
+  std::shared_ptr<RemoteSource> dst_src;
+  if (!is_local) {
+    auto mit = mounted_sources_.find(dest_id);
+    if (mit == mounted_sources_.end() || !mit->second) {
+      show_error_status("Export destination is disconnected.");
+      return;
+    }
+    dst_src = mit->second;
+  }
+
+  set_status_text("Exporting settings...");
+  enqueue_worker_task([this, is_local, dest_id, dest_label, dest_subpath, dst_src,
+                       cfg_snap, tags_snap, vault_path, fname, include_vault]() {
+    auto bres = export_settings_bundle_json(cfg_snap, tags_snap, vault_path, include_vault);
+    if (!bres.ok()) {
+      post_ui_update([this, msg = bres.error.message]() {
+        show_error_status("Export failed: " + msg);
+      });
+      return;
+    }
+    Error err;
+    if (is_local) {
+      std::string out_p = (fs::path(dest_id) / fname).string();
+      err = atomic_write_text_file(out_p, bres.value);
+    } else {
+      std::string sub = clean_subpath(dest_subpath);
+      std::error_code ec;
+      auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+      fs::path tmp_out = fs::temp_directory_path(ec) /
+                         ("cb_cfg_exp_" + std::to_string(stamp) + ".json");
+      err = atomic_write_text_file(tmp_out.string(), bres.value);
+      if (err.ok()) {
+        err = dst_src->upload_from_file(
+            Node{sub, sub, "", NodeKind::Directory}, fname, tmp_out.string(), true);
+      }
+      fs::remove(tmp_out, ec);
+    }
+    post_ui_update([this, err, fname, dest_label]() {
+      if (!err.ok()) {
+        show_error_status("Export failed: " + err.message);
+      } else {
+        show_transient_status("Exported " + fname + " -> " + dest_label, 4000u);
+      }
+    });
+  });
+}
+
+void AppUi::import_settings_from_node(std::shared_ptr<RemoteSource> src,
+                                      bool is_local,
+                                      const std::string& local_root,
+                                      const std::string& profile_id,
+                                      const Node& file_node) {
+  (void)local_root;
+  (void)profile_id;
+  if (!src) return;
+  if (file_node.size > 8ull * 1024ull * 1024ull) {
+    show_error_status("Import file exceeds 8 MB limit.");
+    return;
+  }
+  const std::string settings_path = state_.settings_path;
+  const std::string tags_path = state_.tags_path;
+  const std::string vault_path = state_.vault_path;
+  set_status_text("Importing " + file_node.name + "...");
+
+  enqueue_worker_task([this, src, is_local, file_node, settings_path, tags_path, vault_path]() {
+    std::string raw;
+    Error rerr;
+    if (is_local) {
+      std::ifstream ifs(file_node.id, std::ios::binary);
+      if (!ifs) {
+        rerr = Error::make(ErrorCode::IoError, "Cannot open local file");
+      } else {
+        raw.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+      }
+    } else {
+      std::error_code ec;
+      auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+      fs::path tmp_in = fs::temp_directory_path(ec) /
+                        ("cb_cfg_imp_" + std::to_string(stamp) + ".json");
+      rerr = src->read_to_file(file_node, tmp_in.string(), file_node.size);
+      if (rerr.ok()) {
+        std::ifstream ifs(tmp_in, std::ios::binary);
+        if (!ifs) {
+          rerr = Error::make(ErrorCode::IoError, "Cannot read downloaded settings file");
+        } else {
+          raw.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        }
+      }
+      fs::remove(tmp_in, ec);
+    }
+
+    if (!rerr.ok()) {
+      post_ui_update([this, msg = rerr.message]() {
+        show_error_status("Import failed: " + msg);
+      });
+      return;
+    }
+
+    auto parsed = parse_settings_bundle_json(raw);
+    if (!parsed.ok()) {
+      post_ui_update([this, msg = parsed.error.message]() {
+        show_error_status("Invalid settings file: " + msg);
+      });
+      return;
+    }
+
+    Error aerr = apply_settings_bundle_to_disk(parsed.value, settings_path, tags_path, vault_path);
+    if (!aerr.ok()) {
+      post_ui_update([this, msg = aerr.message]() {
+        show_error_status("Import write failed: " + msg);
+      });
+      return;
+    }
+
+    post_ui_update([this, bundle = std::move(parsed.value), fname = file_node.name]() mutable {
+      state_.settings = std::move(bundle.settings);
+      if (bundle.has_tags) {
+        if (state_.tags_mutex) {
+          std::lock_guard<std::mutex> lock(*state_.tags_mutex);
+          state_.tags = std::move(bundle.tags);
+        } else {
+          state_.tags = std::move(bundle.tags);
+        }
+      }
+      preview_volume_ = std::clamp(state_.settings.preview_volume, 0.0f, 1.0f);
+      if (svc_.player) {
+        svc_.player->set_volume(preview_volume_);
+        svc_.player->set_loop(state_.settings.preview_loop);
+      }
+#if CRATEBRIDGE_HAVE_LVGL
+      if (settings_notif_sw_) {
+        auto* sw = static_cast<lv_obj_t*>(settings_notif_sw_);
+        if (state_.settings.update_notifications) lv_obj_add_state(sw, LV_STATE_CHECKED);
+        else lv_obj_remove_state(sw, LV_STATE_CHECKED);
+      }
+      if (settings_auto_sw_) {
+        auto* sw = static_cast<lv_obj_t*>(settings_auto_sw_);
+        if (state_.settings.auto_update) lv_obj_add_state(sw, LV_STATE_CHECKED);
+        else lv_obj_remove_state(sw, LV_STATE_CHECKED);
+      }
+#endif
+      update_favorites_sidebar_visibility();
+      rebuild_sidebar_drives();
+      rebuild_sidebar_mounts();
+      rebuild_mount_list();
+      update_transport_labels();
+      update_settings_ui();
+      if (viewing_favorites_) rebuild_favorites_entries();
+      else if (viewing_tags_) rebuild_tags_entries();
+      show_transient_status(bundle.has_vault ? ("Imported " + fname + " (+ Vault)")
+                                             : ("Imported " + fname),
+                            4000u);
     });
   });
 }
