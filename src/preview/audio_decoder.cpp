@@ -183,6 +183,23 @@ void parse_id3v2_tags(const std::uint8_t* p, std::size_t len, AudioMetadata* out
     if (fsz == 0 || pos + 10 + fsz > end) break;
     if (std::memcmp(p + pos, "TKEY", 4) == 0) {
       maybe_set_key_tag(out_meta, decode_id3_text_payload(p + pos + 10, fsz));
+    } else if (std::memcmp(p + pos, "TXXX", 4) == 0 && fsz > 2) {
+      const std::uint8_t* fd = p + pos + 10;
+      const std::uint8_t enc = fd[0];
+      if (enc == 0 || enc == 3) {
+        const std::uint8_t* sep = static_cast<const std::uint8_t*>(
+            std::memchr(fd + 1, 0, fsz - 1));
+        if (sep && sep > fd + 1) {
+          std::string desc(reinterpret_cast<const char*>(fd + 1),
+                           static_cast<std::size_t>(sep - (fd + 1)));
+          std::string dlow = to_lower_meta(trim_meta_copy(desc));
+          if (dlow == "initialkey" || dlow == "key") {
+            std::size_t vlen = static_cast<std::size_t>((fd + fsz) - (sep + 1));
+            std::string val(reinterpret_cast<const char*>(sep + 1), vlen);
+            maybe_set_key_tag(out_meta, val);
+          }
+        }
+      }
     } else if (std::memcmp(p + pos, "TBPM", 4) == 0) {
       maybe_set_bpm_str(out_meta, decode_id3_text_payload(p + pos + 10, fsz));
     }

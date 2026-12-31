@@ -480,67 +480,35 @@ struct DaemonContext {
       by_mount[pf.group_key].push_back(std::move(pf));
     }
 
-    // Pre-count single-item mount base names to detect flattening collisions.
-    std::map<std::string, std::size_t> single_name_counts;
+    // Flatten ALL favorited items directly at Favorites/<item> (prefixing
+    // "<mount_label> - <item>" on name collisions). Tag folders remain grouped below.
+    std::map<std::string, int> name_counts;
     for (const auto& gkey : group_order) {
-      const auto& list = by_mount[gkey];
-      if (list.size() == 1) {
-        std::string base = cratebridge::vfs::sanitize_favorites_segment(list[0].entry.name);
+      for (const auto& pf : by_mount[gkey]) {
+        std::string base = cratebridge::vfs::sanitize_favorites_segment(pf.entry.name);
         if (base.empty()) base = "item";
-        ++single_name_counts[base];
+        ++name_counts[base];
       }
     }
 
     std::vector<std::string> used_top_names;
-
-    // 1. Mounts with 2+ favorites stay inside Favorites/<mount_name>/<item>.
     for (const auto& gkey : group_order) {
-      const auto& list = by_mount[gkey];
-      if (list.size() < 2) continue;
-      std::string gfolder = cratebridge::vfs::make_unique_favorites_name(
-          list[0].mount_label, used_top_names, false);
-      used_top_names.push_back(gfolder);
-      FavoriteGroup fg;
-      fg.folder_name = gfolder;
-      std::vector<std::string> existing_names;
-      existing_names.reserve(list.size());
-      for (const auto& pf : list) {
+      for (const auto& pf : by_mount[gkey]) {
+        std::string base = cratebridge::vfs::sanitize_favorites_segment(pf.entry.name);
+        if (base.empty()) base = "item";
+        const bool collides = (name_counts[base] > 1);
+        std::string raw_flat = collides ? (pf.mount_label + " - " + base) : base;
         std::string dname = cratebridge::vfs::make_unique_favorites_name(
-            pf.entry.name, existing_names, !pf.entry.is_dir);
-        existing_names.push_back(dname);
+            raw_flat, used_top_names, !pf.entry.is_dir);
+        used_top_names.push_back(dname);
         FavoriteItem fi;
         fi.display_name = dname;
         fi.entry = pf.entry;
         fi.smb_mount_idx = pf.smb_idx;
         fi.is_local = pf.is_local;
-        fg.by_item[dname] = fg.items.size();
-        fg.items.push_back(std::move(fi));
+        fav_flat_by_name[dname] = favorite_flat_items.size();
+        favorite_flat_items.push_back(std::move(fi));
       }
-      fav_group_by_folder[gfolder] = favorite_groups.size();
-      favorite_groups.push_back(std::move(fg));
-    }
-
-    // 2. Single-item mounts flatten directly to Favorites/<item> (prefixing
-    //    "<mount_label> - <item>" on collision between flattened items or groups).
-    for (const auto& gkey : group_order) {
-      const auto& list = by_mount[gkey];
-      if (list.size() != 1) continue;
-      const auto& pf = list[0];
-      std::string base = cratebridge::vfs::sanitize_favorites_segment(pf.entry.name);
-      if (base.empty()) base = "item";
-      bool collides = (single_name_counts[base] > 1) ||
-                      (fav_group_by_folder.find(base) != fav_group_by_folder.end());
-      std::string raw_flat = collides ? (pf.mount_label + " - " + base) : base;
-      std::string dname = cratebridge::vfs::make_unique_favorites_name(
-          raw_flat, used_top_names, !pf.entry.is_dir);
-      used_top_names.push_back(dname);
-      FavoriteItem fi;
-      fi.display_name = dname;
-      fi.entry = pf.entry;
-      fi.smb_mount_idx = pf.smb_idx;
-      fi.is_local = pf.is_local;
-      fav_flat_by_name[dname] = favorite_flat_items.size();
-      favorite_flat_items.push_back(std::move(fi));
     }
 
     // 3. Non-empty tag folders: Favorites/#<TagName>/<Sample> (hide empty tag folders).

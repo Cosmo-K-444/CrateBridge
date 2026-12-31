@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <regex>
 #include <unordered_set>
 
 #ifdef _WIN32
@@ -35,6 +36,73 @@ void put_le32(std::uint8_t* dst, std::uint32_t v) {
   dst[1] = static_cast<std::uint8_t>((v >> 8) & 0xFFu);
   dst[2] = static_cast<std::uint8_t>((v >> 16) & 0xFFu);
   dst[3] = static_cast<std::uint8_t>((v >> 24) & 0xFFu);
+}
+
+void put_be32(std::uint8_t* dst, std::uint32_t v) {
+  dst[0] = static_cast<std::uint8_t>((v >> 24) & 0xFFu);
+  dst[1] = static_cast<std::uint8_t>((v >> 16) & 0xFFu);
+  dst[2] = static_cast<std::uint8_t>((v >> 8) & 0xFFu);
+  dst[3] = static_cast<std::uint8_t>(v & 0xFFu);
+}
+
+void put_syncsafe32(std::uint8_t* dst, std::uint32_t v) {
+  dst[0] = static_cast<std::uint8_t>((v >> 21) & 0x7Fu);
+  dst[1] = static_cast<std::uint8_t>((v >> 14) & 0x7Fu);
+  dst[2] = static_cast<std::uint8_t>((v >> 7) & 0x7Fu);
+  dst[3] = static_cast<std::uint8_t>(v & 0x7Fu);
+}
+
+void append_id3v23_frame(std::vector<std::uint8_t>& out,
+                         const char id[4],
+                         const std::vector<std::uint8_t>& payload) {
+  if (payload.empty()) return;
+  const std::size_t off = out.size();
+  out.resize(off + 10u + payload.size());
+  std::memcpy(out.data() + off, id, 4);
+  put_be32(out.data() + off + 4, static_cast<std::uint32_t>(payload.size()));
+  out[off + 8] = 0;
+  out[off + 9] = 0;
+  std::memcpy(out.data() + off + 10, payload.data(), payload.size());
+}
+
+std::vector<std::uint8_t> build_id3_subchunk_payload(const WavExportMetadata* meta) {
+  if (!meta) return {};
+  if (meta->tkey.empty() && meta->bpm <= 0.0) return {};
+  std::vector<std::uint8_t> frames;
+  if (!meta->tkey.empty()) {
+    std::vector<std::uint8_t> tkey_pay;
+    tkey_pay.push_back(0x03u);  // UTF-8
+    tkey_pay.insert(tkey_pay.end(), meta->tkey.begin(), meta->tkey.end());
+    append_id3v23_frame(frames, "TKEY", tkey_pay);
+
+    std::vector<std::uint8_t> txxx_pay;
+    txxx_pay.push_back(0x03u);  // UTF-8
+    const std::string desc = "INITIALKEY";
+    txxx_pay.insert(txxx_pay.end(), desc.begin(), desc.end());
+    txxx_pay.push_back(0x00u);
+    txxx_pay.insert(txxx_pay.end(), meta->tkey.begin(), meta->tkey.end());
+    append_id3v23_frame(frames, "TXXX", txxx_pay);
+  }
+  if (meta->bpm > 0.0) {
+    char bpm_buf[32];
+    std::snprintf(bpm_buf, sizeof(bpm_buf), "%.2f", meta->bpm);
+    std::string bpm_str(bpm_buf);
+    std::vector<std::uint8_t> tbpm_pay;
+    tbpm_pay.push_back(0x03u);
+    tbpm_pay.insert(tbpm_pay.end(), bpm_str.begin(), bpm_str.end());
+    append_id3v23_frame(frames, "TBPM", tbpm_pay);
+  }
+  if (frames.empty()) return {};
+  std::vector<std::uint8_t> tag(10u + frames.size(), 0u);
+  tag[0] = 'I';
+  tag[1] = 'D';
+  tag[2] = '3';
+  tag[3] = 0x03u;  // ID3v2.3
+  tag[4] = 0x00u;
+  tag[5] = 0x00u;
+  put_syncsafe32(tag.data() + 6, static_cast<std::uint32_t>(frames.size()));
+  std::memcpy(tag.data() + 10, frames.data(), frames.size());
+  return tag;
 }
 
 void pack_s24(std::uint8_t* dst, float sample) {
@@ -100,6 +168,34 @@ std::string sanitize_stem_filename_part(const std::string& raw) {
   return out;
 }
 
+std::string rewrite_filename_stem_for_key(const std::string& orig_filename,
+                                          const std::string& target_key) {
+  std::string stem = sanitize_stem_filename_part(fs::path(orig_filename).stem().string());
+  if (stem.empty()) stem = "sample";
+  if (target_key.empty()) return stem;
+
+  // Match explicit standalone key tokens bounded by string ends or separators (_, -, space, (, [, .),
+  // avoiding words like Amp_Loop.
+  static const std::regex re_key(
+      R"((^|[_\-\s(\[])(([A-G])([#b]?)(?:[ \t]*([Mm][Aa][Jj](?:[Oo][Rr])?|[Mm][Ii][Nn](?:[Oo][Rr])?|m|M)(?:[79])?)?|([a-g])(?:([#b])(?:[ \t]*([Mm][Aa][Jj](?:[Oo][Rr])?|[Mm][Ii][Nn](?:[Oo][Rr])?|m)(?:[79])?)?|[ \t]*([Mm][Aa][Jj](?:[Oo][Rr])?|[Mm][Ii][Nn](?:[Oo][Rr])?|m)(?:[79])?))(?=$|[_\-\s.)\]]))");
+
+  std::string out;
+  std::size_t last = 0;
+  bool replaced = false;
+  for (std::sregex_iterator it(stem.begin(), stem.end(), re_key), end; it != end; ++it) {
+    const std::smatch& m = *it;
+    const std::size_t m_pos = static_cast<std::size_t>(m.position(0));
+    const std::size_t delim_len = static_cast<std::size_t>(m.length(1));
+    const std::size_t m_end = m_pos + static_cast<std::size_t>(m.length(0));
+    out.append(stem, last, m_pos + delim_len - last);
+    out += target_key;
+    last = m_end;
+    replaced = true;
+  }
+  out.append(stem, last, stem.size() - last);
+  return replaced ? out : stem;
+}
+
 std::string compute_unique_stem_filename(const std::string& local_dir,
                                          const std::string& base_name,
                                          const std::string& stem_label) {
@@ -142,17 +238,18 @@ std::string compute_unique_stem_filename_from_set(const std::vector<std::string>
 
 std::string compute_unique_baked_filename(const std::string& local_dir,
                                           const std::string& orig_filename) {
-  return compute_unique_stem_filename(local_dir, orig_filename, "baked");
+  return compute_unique_stem_filename(local_dir, orig_filename, "new");
 }
 
 std::string compute_unique_baked_filename_from_set(const std::vector<std::string>& existing_names,
                                                    const std::string& orig_filename) {
-  return compute_unique_stem_filename_from_set(existing_names, orig_filename, "baked");
+  return compute_unique_stem_filename_from_set(existing_names, orig_filename, "new");
 }
 
 Error encode_wav_24bit_pcm(const StereoFloatBuffer& buf,
                            std::vector<std::uint8_t>& out_bytes,
-                           std::uint16_t out_channels) {
+                           std::uint16_t out_channels,
+                           const WavExportMetadata* meta) {
   out_bytes.clear();
   if (buf.empty() || buf.sample_rate == 0) {
     return Error::make(ErrorCode::InvalidPath, "Cannot encode empty audio buffer to WAV");
@@ -163,13 +260,16 @@ Error encode_wav_24bit_pcm(const StereoFloatBuffer& buf,
   const std::uint16_t block_align = static_cast<std::uint16_t>(channels * (bits / 8u));
   const std::uint64_t data_bytes_u64 =
       static_cast<std::uint64_t>(frames) * static_cast<std::uint64_t>(block_align);
-  if (data_bytes_u64 > 0x7FFFFFF0ull) {
+  const std::vector<std::uint8_t> id3_payload = build_id3_subchunk_payload(meta);
+  const std::size_t id3_chunk_bytes =
+      id3_payload.empty() ? 0u : (8u + id3_payload.size() + (id3_payload.size() & 1u));
+  if (data_bytes_u64 + id3_chunk_bytes > 0x7FFFFFF0ull) {
     return Error::make(ErrorCode::IoError, "WAV payload exceeds 2 GB RIFF limit");
   }
   const std::uint32_t data_bytes = static_cast<std::uint32_t>(data_bytes_u64);
-  const std::uint32_t riff_size = 36u + data_bytes;
+  const std::uint32_t riff_size = static_cast<std::uint32_t>(36u + data_bytes + id3_chunk_bytes);
 
-  out_bytes.resize(44u + static_cast<std::size_t>(data_bytes));
+  out_bytes.resize(44u + static_cast<std::size_t>(data_bytes) + id3_chunk_bytes, 0u);
   std::uint8_t* h = out_bytes.data();
   std::memcpy(h + 0, "RIFF", 4);
   put_le32(h + 4, riff_size);
@@ -197,14 +297,22 @@ Error encode_wav_24bit_pcm(const StereoFloatBuffer& buf,
       pack_s24(pcm + i * 6u + 3u, buf.right[i]);
     }
   }
+
+  if (!id3_payload.empty()) {
+    std::uint8_t* id3_ptr = h + 44u + data_bytes;
+    std::memcpy(id3_ptr, "id3 ", 4);
+    put_le32(id3_ptr + 4, static_cast<std::uint32_t>(id3_payload.size()));
+    std::memcpy(id3_ptr + 8, id3_payload.data(), id3_payload.size());
+  }
   return Error::success();
 }
 
 Error write_wav_24bit_pcm_atomic(const std::string& final_path,
                                  const StereoFloatBuffer& buf,
-                                 std::uint16_t out_channels) {
+                                 std::uint16_t out_channels,
+                                 const WavExportMetadata* meta) {
   std::vector<std::uint8_t> bytes;
-  Error enc = encode_wav_24bit_pcm(buf, bytes, out_channels);
+  Error enc = encode_wav_24bit_pcm(buf, bytes, out_channels, meta);
   if (!enc.ok()) return enc;
 
   fs::path target(final_path);

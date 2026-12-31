@@ -83,6 +83,7 @@ endif()
 target_include_directories(cratebridge_core
   PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CRATEBRIDGE_ORT_INCLUDE_DIR}
   PRIVATE
     ${CRATEBRIDGE_EXTRA_INCLUDE_DIRS}
 )

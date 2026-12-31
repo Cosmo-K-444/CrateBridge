@@ -117,3 +117,30 @@ if(CRATEBRIDGE_ENABLE_LVGL)
   )
   FetchContent_MakeAvailable(lvgl)
 endif()
+
+# ONNX Runtime C API header (MIT, pinned v1.17.3 -> ORT_API_VERSION 17 ABI compatible with >=1.17)
+set(CRATEBRIDGE_ORT_INCLUDE_DIR "")
+find_path(SYSTEM_ORT_INCLUDE_DIR NAMES onnxruntime_c_api.h)
+if(SYSTEM_ORT_INCLUDE_DIR)
+  set(CRATEBRIDGE_ORT_INCLUDE_DIR "${SYSTEM_ORT_INCLUDE_DIR}")
+else()
+  set(_ort_hdr_dir "${CMAKE_BINARY_DIR}/_deps/onnxruntime-inc")
+  set(_ort_hdr_file "${_ort_hdr_dir}/onnxruntime_c_api.h")
+  if(NOT EXISTS "${_ort_hdr_file}")
+    file(MAKE_DIRECTORY "${_ort_hdr_dir}")
+    file(DOWNLOAD
+      "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.17.3/include/onnxruntime/core/session/onnxruntime_c_api.h"
+      "${_ort_hdr_file}"
+      TIMEOUT 15
+      TLS_VERIFY ON
+      STATUS _ort_dl_status
+    )
+    list(GET _ort_dl_status 0 _ort_dl_code)
+    if(NOT _ort_dl_code EQUAL 0)
+      file(REMOVE "${_ort_hdr_file}")
+    endif()
+  endif()
+  if(EXISTS "${_ort_hdr_file}")
+    set(CRATEBRIDGE_ORT_INCLUDE_DIR "${_ort_hdr_dir}")
+  endif()
+endif()

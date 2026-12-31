@@ -125,6 +125,7 @@ class AppUi {
   static std::string format_detected_key_readout(const SampleMusicalInfo& info, bool sample_active);
   static std::string format_time_ms(double sec);
   static std::string format_time_msd(double sec);
+  static int hit_test_trim_marker(int tap_x, int sx, int ex, int radius = 24);
 
   // Pure Stems Bank 2 marker / zoom math (unit-testable without LVGL).
   static void apply_stems_start_delta(float& s_ratio, float e_ratio,
@@ -313,6 +314,8 @@ class AppUi {
   void refresh_copy_dest_folders();
   void commit_copy_here();
   void stop_preview_for_navigation();
+  void fallback_to_user_drive_or_favorites(const std::string& reason);
+  void refresh_stems_manifest_async(bool silent_if_offline = true);
   void rebuild_file_list();
   void update_file_selection_visuals();
   void rebuild_breadcrumb_bar();
@@ -623,15 +626,22 @@ class AppUi {
   float stems_view_end_ = 1.0f;
   int stems_wave_drag_mode_ = 0;  // 0=none, 1=S, 2=E, 3=scrub
   std::vector<StemModelStatus> stems_model_catalog_;
+  std::vector<StemModelSpec> stems_catalog_specs_;
+  RuntimeLibrarySpec stems_runtime_spec_;
+  StemModelStatus stems_runtime_status_;
   std::vector<std::string> stems_algo_ids_;
   std::vector<StagedStem> stems_outputs_;
+  std::vector<void*> stems_wf_widgets_;
   float stems_progress_ = 0.0f;
   std::string stems_progress_stage_;
   std::string stems_footer_status_;
   std::thread stem_worker_thread_;
   std::thread model_dl_thread_;
+  std::thread manifest_fetch_thread_;
   std::atomic<bool> model_dl_active_{false};
   std::atomic<bool> model_dl_cancel_{false};
+  std::atomic<bool> manifest_fetch_active_{false};
+  std::atomic<bool> manifest_fetch_cancel_{false};
   std::string model_dl_active_id_;
   float model_dl_progress_ = 0.0f;
   std::string model_dl_status_;

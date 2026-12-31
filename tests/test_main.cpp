@@ -2772,7 +2772,8 @@ void test_vault_controls_ui_web_and_kit_builder() {
       StemModelSpec dl_spec{};
       dl_spec.id = "htdemucs";
       dl_spec.filename = "htdemucs.onnx";
-      dl_spec.download_url = "https://example.invalid/htdemucs.onnx";
+      dl_spec.download_url =
+          "https://github.com/Cosmo-K-444/CrateBridge/releases/download/models-v1/htdemucs.onnx";
       dl_spec.backend = StemBackendKind::Onnx;
       dl_spec.approx_bytes = 12;
       const std::string payload = "hello-weights";
@@ -2791,6 +2792,15 @@ void test_vault_controls_ui_web_and_kit_builder() {
       CHECK(mock_ok.ok() && fs::exists(inst_path));
       CHECK(StemModelManager::delete_model(dl_spec, {drv_info}).ok());
       CHECK(!fs::exists(inst_path));
+
+      // Untrusted download URL outside Cosmo-K-444/CrateBridge/releases/download/ must be rejected.
+      StemModelSpec bad_url_spec = dl_spec;
+      bad_url_spec.download_url = "https://example.invalid/htdemucs.onnx";
+      CHECK(!StemModelManager::download_model(
+                 bad_url_spec, {drv_info}, dl_cancel, nullptr, nullptr,
+                 [&](const std::string&, const std::string&, std::atomic<bool>&,
+                     ModelDownloadProgressCb) { return Error::success(); })
+                 .ok());
 
       dl_spec.expected_sha256 = std::string(64, '0');
       auto mock_bad = StemModelManager::download_model(
@@ -2849,17 +2859,21 @@ void test_vault_controls_ui_web_and_kit_builder() {
       CHECK(st_ui.qlink_bank() == QLinkBank::Bank1);
       st_ui.shutdown();
 
-      // 8) Baked WAV filename auto-suffix + mono/stereo 24-bit encoding + sample_trims persistence.
+      // 8) Saved WAV filename (<name>_new.wav) auto-suffix + Key-to-C metadata & stem rewrite
+      //    + mono/stereo 24-bit encoding + sample_trims persistence.
       fs::path bake_dir = tmp / "bake_out";
       fs::create_directories(bake_dir);
-      CHECK(compute_unique_baked_filename(bake_dir.string(), "Kick01.wav") == "Kick01_baked.wav");
+      CHECK(compute_unique_baked_filename(bake_dir.string(), "Kick01.wav") == "Kick01_new.wav");
       {
-        std::ofstream bf((bake_dir / "Kick01_baked.wav").string(), std::ios::binary);
+        std::ofstream bf((bake_dir / "Kick01_new.wav").string(), std::ios::binary);
         bf << "x";
       }
-      CHECK(compute_unique_baked_filename(bake_dir.string(), "Kick01.wav") == "Kick01_baked_2.wav");
+      CHECK(compute_unique_baked_filename(bake_dir.string(), "Kick01.wav") == "Kick01_new_2.wav");
       CHECK(compute_unique_baked_filename_from_set(
-                {"Bass.wav", "Bass_baked.wav", "Bass_baked_2.wav"}, "Bass.wav") == "Bass_baked_3.wav");
+                {"Bass.wav", "Bass_new.wav", "Bass_new_2.wav"}, "Bass.wav") == "Bass_new_3.wav");
+      CHECK(rewrite_filename_stem_for_key("Piano_Dm_120.wav", "C") == "Piano_C_120");
+      CHECK(rewrite_filename_stem_for_key("F#m_Lead.wav", "C") == "C_Lead");
+      CHECK(rewrite_filename_stem_for_key("Amp_Loop.wav", "C") == "Amp_Loop");
 
       StereoFloatBuffer mono_src;
       mono_src.sample_rate = 48000;
@@ -2869,6 +2883,17 @@ void test_vault_controls_ui_web_and_kit_builder() {
       CHECK(encode_wav_24bit_pcm(mono_src, mono_wav, 1u).ok());
       CHECK(mono_wav.size() == 44u + 480u * 3u);
       CHECK(mono_wav[22] == 1u && mono_wav[23] == 0u);  // 1 channel preserved
+
+      WavExportMetadata key_meta;
+      key_meta.tkey = "C";
+      key_meta.bpm = 124.0;
+      std::vector<std::uint8_t> tagged_wav;
+      CHECK(encode_wav_24bit_pcm(mono_src, tagged_wav, 2u, &key_meta).ok());
+      AudioMetadata key_dec_meta{};
+      auto dec_res = AudioDecoder::decode(tagged_wav, &key_dec_meta);
+      CHECK(dec_res.ok());
+      CHECK(key_dec_meta.has_key_tag && key_dec_meta.key_tag == "C");
+      CHECK(key_dec_meta.has_bpm_tag && std::fabs(key_dec_meta.bpm_tag - 124.0) < 0.1);
 
       AppSettings trim_s;
       trim_s.sample_trims["local:/drv|A.wav"] = SampleTrimSpot{0.12f, 0.84f};
@@ -2925,11 +2950,16 @@ void test_vault_controls_ui_web_and_kit_builder() {
       for (int i = 0; i < 40; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(15));
         br_ui.tick(16);
-        if (fs::exists(baked_dest / "A_Loop_baked.wav")) break;
+        if (fs::exists(baked_dest / "A_Loop_new.wav")) break;
       }
-      CHECK(fs::exists(baked_dest / "A_Loop_baked.wav"));
+      CHECK(fs::exists(baked_dest / "A_Loop_new.wav"));
       // Trims/settings stay intact after Save so user can tweak & save another variation.
       CHECK(std::fabs(br_ui.browse_trim_markers().first - 0.20f) < 0.005f);
+
+      // Larger S/E touch marker hit-test box (~48 px).
+      CHECK(AppUi::hit_test_trim_marker(120, 100, 300, 24) == 1);
+      CHECK(AppUi::hit_test_trim_marker(278, 100, 300, 24) == 2);
+      CHECK(AppUi::hit_test_trim_marker(200, 100, 300, 24) == 0);
 
       // Overlay re-entry recovery refreshes when browser entries are empty.
       br_ui.open_stems_screen();
@@ -2948,6 +2978,137 @@ void test_vault_controls_ui_web_and_kit_builder() {
       br_ui.handle_control_event(MappedEvent{ControlAction::AdjustSeekOffset, 10, false});
       br_ui.handle_control_event(MappedEvent{ControlAction::StopAudition, 1, false});
       CHECK(!br_ui.is_playback_or_loading());
+
+      // Dynamic Model Manifest parsing, trust boundaries, multi-file download, update & cache fallback.
+      {
+        const std::string p1 = "stem-part-1";
+        const std::string p2 = "stem-part-2";
+        const std::string h1 = sha256_bytes_hex(p1.data(), p1.size());
+        const std::string h2 = sha256_bytes_hex(p2.data(), p2.size());
+        const std::string base_u = "https://github.com/Cosmo-K-444/CrateBridge/releases/download/models-v1/";
+        const std::string man_json =
+            std::string("{\"schema_version\":1,\"runtime\":{\"id\":\"onnxruntime\",\"name\":\"ORT\",\"version\":\"1.32.0\",") +
+            "\"files\":[{\"filename\":\"libonnxruntime.so\",\"url\":\"" + base_u + "libonnxruntime.so\",\"size\":10,\"sha256\":\"" + h1 + "\"}]}," +
+            "\"models\":[" +
+            "{\"id\":\"m_multi\",\"name\":\"Multi Test\",\"version\":\"1.0.0\",\"adapter\":\"spleeter4_multi\",\"stems\":[\"vocals\",\"drums\"]," +
+            "\"files\":[{\"filename\":\"m_v.onnx\",\"url\":\"" + base_u + "m_v.onnx\",\"size\":11,\"sha256\":\"" + h1 + "\"}," +
+            "{\"filename\":\"m_d.onnx\",\"url\":\"" + base_u + "m_d.onnx\",\"size\":11,\"sha256\":\"" + h2 + "\"}]}," +
+            "{\"id\":\"m_future\",\"name\":\"Future Adapter\",\"version\":\"2.0.0\",\"adapter\":\"demucs_v9\",\"stems\":[\"drums\"]," +
+            "\"files\":[{\"filename\":\"fut.onnx\",\"url\":\"" + base_u + "fut.onnx\",\"size\":10,\"sha256\":\"" + h1 + "\"}]}," +
+            "{\"id\":\"m_minrt\",\"name\":\"Newer RT\",\"version\":\"1.0.0\",\"adapter\":\"htdemucs\",\"min_runtime_version\":\"2.0.0\",\"stems\":[\"drums\"]," +
+            "\"files\":[{\"filename\":\"mrt.onnx\",\"url\":\"" + base_u + "mrt.onnx\",\"size\":10,\"sha256\":\"" + h1 + "\"}]}" +
+            "]}";
+        auto mp = StemModelManager::parse_manifest_json(man_json);
+        CHECK(mp.ok());
+        CHECK(StemModelManager::save_manifest_cache(man_json, {drv_info}).ok());
+        auto cached_cat = StemModelManager::load_best_cached_catalog({drv_info});
+        CHECK(StemModelManager::find_spec(cached_cat.models, "m_multi") != nullptr);
+
+        const auto* ms_multi = StemModelManager::find_spec(mp.value.models, "m_multi");
+        CHECK(ms_multi != nullptr && ms_multi->files.size() == 2);
+        std::atomic<bool> mc{false};
+        std::string mpath;
+        Error m_ok = StemModelManager::download_model(
+            *ms_multi, {drv_info}, mc, nullptr, &mpath,
+            [&](const std::string& url, const std::string& part, std::atomic<bool>&,
+                ModelDownloadProgressCb) {
+              std::ofstream ofs(part, std::ios::binary);
+              ofs << (url.find("m_v.onnx") != std::string::npos ? p1 : p2);
+              return Error::success();
+            });
+        CHECK(m_ok.ok());
+        auto st1 = StemModelManager::scan_models(mp.value.models, {drv_info}, mp.value.runtime);
+        bool saw_installed = false, saw_future_incompat = false, saw_minrt_incompat = false;
+        for (const auto& s : st1) {
+          if (s.spec.id == "m_multi") saw_installed = s.installed && !s.update_available && s.compatible;
+          if (s.spec.id == "m_future") saw_future_incompat = !s.compatible && s.compat == ModelCompatibility::UnsupportedAdapter;
+          if (s.spec.id == "m_minrt") saw_minrt_incompat = !s.compatible && s.compat == ModelCompatibility::RuntimeTooOld;
+        }
+        CHECK(saw_installed && saw_future_incompat && saw_minrt_incompat);
+
+        // Version bump surfaces update_available without deleting installed files.
+        auto updated_models = mp.value.models;
+        for (auto& s : updated_models) {
+          if (s.id == "m_multi") s.version = "1.1.0";
+        }
+        auto st_upd = StemModelManager::scan_models(updated_models, {drv_info}, mp.value.runtime);
+        bool saw_upd = false;
+        for (const auto& s : st_upd) {
+          if (s.spec.id == "m_multi") saw_upd = s.installed && s.update_available;
+        }
+        CHECK(saw_upd);
+
+        // Removed model from catalog remains usable + deletable via installed receipt.
+        auto st_rem = StemModelManager::scan_models({mp.value.models.front()}, {drv_info}, mp.value.runtime);
+        bool saw_orphan = false;
+        for (const auto& s : st_rem) {
+          if (s.spec.id == "m_multi") saw_orphan = s.installed && s.removed_from_catalog;
+        }
+        CHECK(saw_orphan);
+        CHECK(StemModelManager::delete_model(*ms_multi, {drv_info}).ok());
+
+        // Reject untrusted manifest URL.
+        const std::string bad_man =
+            "{\"schema_version\":1,\"models\":[{\"id\":\"x\",\"name\":\"X\",\"version\":\"1.0.0\",\"adapter\":\"htdemucs\",\"stems\":[\"drums\"],\"files\":[{\"filename\":\"x.onnx\",\"url\":\"https://evil.example/x.onnx\",\"size\":1,\"sha256\":\"" + h1 + "\"}]}]}";
+        CHECK(!StemModelManager::parse_manifest_json(bad_man).ok());
+      }
+
+      // ONNX tensor adapter pure math: mixed-radix STFT/iSTFT round-trip (4096 & 6144), MDX pack/unpack, Wiener.
+      {
+        StereoFloatBuffer sine;
+        sine.sample_rate = 44100;
+        sine.left.resize(8192);
+        sine.right.resize(8192);
+        for (std::size_t i = 0; i < 8192; ++i) {
+          sine.left[i] = 0.4f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(i) / 44100.0f);
+          sine.right[i] = 0.3f * std::sin(2.0f * 3.14159265f * 660.0f * static_cast<float>(i) / 44100.0f);
+        }
+        for (std::size_t nfft : {std::size_t{4096}, std::size_t{6144}}) {
+          auto stft = compute_stft_stereo(sine, nfft, 1024, true, false);
+          auto rec = reconstruct_istft_stereo(stft, 44100);
+          double max_err = 0.0;
+          for (std::size_t i = 512; i + 512 < 8192; ++i) {
+            max_err = std::max(max_err, static_cast<double>(std::fabs(sine.left[i] - rec.left[i])));
+            max_err = std::max(max_err, static_cast<double>(std::fabs(sine.right[i] - rec.right[i])));
+          }
+          CHECK(max_err < 1e-4);
+        }
+        auto mdx_stft = compute_stft_stereo(sine, 4096, 1024, true, false);
+        std::vector<float> mdx_pack;
+        pack_mdx_stft_chunk(mdx_stft, 0, 2048, mdx_stft.n_frames, mdx_pack);
+        StftComplexGrid mdx_unpacked;
+        unpack_mdx_stft_chunk(mdx_pack, 2048, mdx_stft.n_frames, 4096, 1024, mdx_stft.n_frames, mdx_unpacked);
+        CHECK(mdx_unpacked.n_frames == mdx_stft.n_frames);
+        CHECK(std::fabs(mdx_unpacked.left[10].real() - mdx_stft.left[10].real()) < 1e-5f);
+
+        std::vector<std::vector<float>> ml(2, std::vector<float>(mdx_stft.n_frames * 1024, 0.5f));
+        std::vector<std::vector<float>> mr(2, std::vector<float>(mdx_stft.n_frames * 1024, 0.5f));
+        std::vector<StftComplexGrid> wgrids;
+        apply_wiener_masks(mdx_stft, ml, mr, 1024, wgrids);
+        CHECK(wgrids.size() == 2 && wgrids[0].left.size() == mdx_stft.left.size());
+      }
+
+      // Missing saved folder walks up cleanly to nearest parent; missing drive falls back cleanly.
+      {
+        fs::path keep_sub = br_drv / "SubKeep";
+        fs::create_directories(keep_sub);
+        br_ui.open_local_drive(br_drv.string(), "Local: Test");
+        br_ui.navigate_to_dir("SubKeep/MissingDeep/NoFolder");
+        for (int i = 0; i < 25; ++i) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+          br_ui.tick(10);
+        }
+        // Should have walked up to existing "SubKeep" rather than leaving blank error.
+        CHECK(br_ui.status_text().find("List error") == std::string::npos);
+
+        br_ui.open_local_drive((tmp / "nonexistent_drive_xyz").string(), "Local: Ghost");
+        for (int i = 0; i < 25; ++i) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+          br_ui.tick(10);
+        }
+        CHECK(br_ui.status_text().find("Local open failed") == std::string::npos);
+      }
+
       br_ui.shutdown();
     }
   }

@@ -96,7 +96,6 @@ export function BrowseTab({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [anchorIndex, setAnchorIndex] = useState<number>(-1);
   const [dropActive, setDropActive] = useState(false);
-  const [dragMovePaths, setDragMovePaths] = useState<string[]>([]);
   const [hoverCrumb, setHoverCrumb] = useState<string | null>(null);
   const [hoverRowId, setHoverRowId] = useState<string | null>(null);
   const [uploadJobs, setUploadJobs] = useState<UploadJob[]>([]);
@@ -111,6 +110,7 @@ export function BrowseTab({
 
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const dragGhostRef = useRef<HTMLDivElement | null>(null);
+  const dragMoveRef = useRef<string[]>([]);
   const prevNavRef = useRef({ driveId: '', relPath: '' });
   const nextJobIdRef = useRef(1);
   const activeContextRef = useRef({ driveId: drive.id, relPath });
@@ -398,6 +398,18 @@ export function BrowseTab({
           </button>
           <button
             type="button"
+            disabled={selEntries.length < 2}
+            onClick={() => {
+              if (selEntries.length < 2) return;
+              const zp = new URLSearchParams({ drive: drive.id });
+              for (const s of selEntries) zp.append('path', s.id);
+              window.location.href = `/api/drives/download-zip?${zp.toString()}`;
+            }}
+          >
+            Download ZIP
+          </button>
+          <button
+            type="button"
             disabled={drive.read_only || selEntries.length === 0}
             onClick={() =>
               openMoveModal(
@@ -449,18 +461,20 @@ export function BrowseTab({
               className={`crumb-btn${hoverCrumb === c.path ? ' drop-hover' : ''}`}
               onClick={() => void onOpenFolder(drive.id, c.path)}
               onDragOver={(ev) => {
-                if (dragMovePaths.length > 0 && isValidMoveTarget(dragMovePaths, c.path)) {
+                const mv = dragMoveRef.current;
+                if (mv.length > 0 && isValidMoveTarget(mv, c.path)) {
                   ev.preventDefault();
+                  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
                   setHoverCrumb(c.path);
                 }
               }}
               onDragLeave={() => setHoverCrumb((prev) => (prev === c.path ? null : prev))}
               onDrop={(ev) => {
                 setHoverCrumb(null);
-                if (dragMovePaths.length > 0 && isValidMoveTarget(dragMovePaths, c.path)) {
+                const mv = dragMoveRef.current.slice();
+                if (mv.length > 0 && isValidMoveTarget(mv, c.path)) {
                   ev.preventDefault();
-                  const mv = dragMovePaths.slice();
-                  setDragMovePaths([]);
+                  dragMoveRef.current = [];
                   openMoveModal(mv, c.path, false);
                 }
               }}
@@ -613,7 +627,7 @@ export function BrowseTab({
                       }
                       window.getSelection()?.removeAllRanges();
                       const mv = canDragMove ? dragIds : [];
-                      if (mv.length > 0) setDragMovePaths(mv);
+                      dragMoveRef.current = mv;
                       if (ev.dataTransfer) {
                         ev.dataTransfer.effectAllowed = canDragMove ? 'copyMove' : 'copy';
                         if (dragGhostRef.current) {
@@ -651,31 +665,33 @@ export function BrowseTab({
                       }
                     }}
                     onDragEnd={() => {
-                      setDragMovePaths([]);
+                      dragMoveRef.current = [];
                       setHoverCrumb(null);
                       setHoverRowId(null);
                     }}
                     onDragOver={(ev) => {
+                      const mv = dragMoveRef.current;
                       if (
                         entry.is_dir &&
-                        dragMovePaths.length > 0 &&
-                        isValidMoveTarget(dragMovePaths, entry.id)
+                        mv.length > 0 &&
+                        isValidMoveTarget(mv, entry.id)
                       ) {
                         ev.preventDefault();
+                        if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
                         setHoverRowId(entry.id);
                       }
                     }}
                     onDragLeave={() => setHoverRowId((prev) => (prev === entry.id ? null : prev))}
                     onDrop={(ev) => {
                       setHoverRowId(null);
+                      const mv = dragMoveRef.current.slice();
                       if (
                         entry.is_dir &&
-                        dragMovePaths.length > 0 &&
-                        isValidMoveTarget(dragMovePaths, entry.id)
+                        mv.length > 0 &&
+                        isValidMoveTarget(mv, entry.id)
                       ) {
                         ev.preventDefault();
-                        const mv = dragMovePaths.slice();
-                        setDragMovePaths([]);
+                        dragMoveRef.current = [];
                         openMoveModal(mv, entry.id, false);
                       }
                     }}

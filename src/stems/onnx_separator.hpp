@@ -1,7 +1,9 @@
 #pragma once
 
+#include <complex>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "core/error.hpp"
 #include "preview/audio_buffer.hpp"
@@ -10,19 +12,63 @@
 
 namespace cratebridge {
 
-// Reads available system RAM in bytes (/proc/meminfo MemAvailable on Linux).
-std::uint64_t read_available_ram_bytes(std::uint64_t* out_total_bytes = nullptr);
-
-// Parses MemAvailable / MemTotal from /proc/meminfo-formatted text (for tests).
+// Parses Linux /proc/meminfo text; returns true when MemAvailable or MemFree is found.
 bool parse_proc_meminfo_bytes(const std::string& meminfo_text,
                               std::uint64_t& out_avail_bytes,
                               std::uint64_t* out_total_bytes = nullptr);
 
-// Returns true when libonnxruntime.so can be located/opened at runtime.
+// Reads available RAM in bytes (Linux /proc/meminfo; conservative fallback elsewhere).
+std::uint64_t read_available_ram_bytes(std::uint64_t* out_total_bytes = nullptr);
+
+// Checks if libonnxruntime.so is discoverable on target system / CrateBridge lib dir.
 bool onnx_runtime_available(std::string* out_resolved_path = nullptr);
 
-// Runs memory-bounded overlap-add ONNX stem inference via runtime-loaded
-// libonnxruntime.so (intra_op <= 2, inter_op = 1, allow_spinning = 0).
+// Pure C++ mixed-radix FFT / STFT / iSTFT utilities used by ONNX tensor adapters (and tests).
+void fft_complex_inplace(std::vector<std::complex<float>>& buf, bool inverse);
+
+struct StftComplexGrid {
+  std::size_t n_fft = 4096;
+  std::size_t hop_length = 1024;
+  std::size_t n_bins = 2049;
+  std::size_t n_frames = 0;
+  std::size_t orig_frames = 0;
+  bool normalized = false;
+  // Row-major [frame * n_bins + bin]
+  std::vector<std::complex<float>> left;
+  std::vector<std::complex<float>> right;
+};
+
+StftComplexGrid compute_stft_stereo(const StereoFloatBuffer& audio,
+                                    std::size_t n_fft,
+                                    std::size_t hop_length,
+                                    bool center = true,
+                                    bool normalized = false);
+
+StereoFloatBuffer reconstruct_istft_stereo(const StftComplexGrid& grid,
+                                           std::uint32_t sample_rate);
+
+// Pure tensor packing & Wiener masking helpers for unit verification without ORT weights.
+void pack_mdx_stft_chunk(const StftComplexGrid& grid,
+                         std::size_t start_frame,
+                         std::size_t dim_f,
+                         std::size_t dim_t,
+                         std::vector<float>& out_tensor);
+
+void unpack_mdx_stft_chunk(const std::vector<float>& tensor,
+                           std::size_t dim_f,
+                           std::size_t dim_t,
+                           std::size_t n_fft,
+                           std::size_t hop_length,
+                           std::size_t valid_frames,
+                           StftComplexGrid& out_grid);
+
+void apply_wiener_masks(const StftComplexGrid& mix,
+                        const std::vector<std::vector<float>>& stem_mags_l,
+                        const std::vector<std::vector<float>>& stem_mags_r,
+                        std::size_t model_bins,
+                        std::vector<StftComplexGrid>& out_grids);
+
+// Runs ONNX stem separation via dlopen("libonnxruntime.so") + per-model tensor adapters.
 Result<SeparationOutput> separate_onnx_chunked(const StereoFloatBuffer& input,
                                                const StemModelSpec& spec,
                                                const std::string& model_path,

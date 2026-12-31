@@ -9,9 +9,15 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <thread>
+#include <unordered_map>
 
 #include "core/path_safety.hpp"
+
+#if CRATEBRIDGE_HAVE_NLOHMANN_JSON
+#include <nlohmann/json.hpp>
+#endif
 
 #if CRATEBRIDGE_HAVE_LIBSODIUM
 #include <sodium.h>
@@ -162,6 +168,54 @@ std::string to_hex_lower(const std::uint8_t* digest, std::size_t len) {
   return out;
 }
 
+bool fsync_file_path(const fs::path& p) {
+#ifdef _WIN32
+  int fd = ::_wopen(p.wstring().c_str(), _O_RDWR | _O_BINARY);
+  if (fd < 0) return false;
+  int rc = ::_commit(fd);
+  ::_close(fd);
+  return rc == 0;
+#else
+  int fd = ::open(p.c_str(), O_RDWR);
+  if (fd < 0) fd = ::open(p.c_str(), O_RDONLY);
+  if (fd < 0) return false;
+  int rc = ::fsync(fd);
+  ::close(fd);
+  return rc == 0;
+#endif
+}
+
+Error write_file_atomic(const fs::path& final_path, const std::string& content) {
+  std::error_code ec;
+  if (final_path.has_parent_path()) {
+    fs::create_directories(final_path.parent_path(), ec);
+    if (ec) {
+      return Error::make(ErrorCode::IoError, "Cannot create directory: " + ec.message());
+    }
+  }
+  fs::path part = final_path.string() + ".part";
+  {
+    std::ofstream ofs(part, std::ios::binary | std::ios::trunc);
+    if (!ofs) {
+      return Error::make(ErrorCode::IoError, "Cannot open temp file for writing");
+    }
+    ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
+    ofs.flush();
+    if (!ofs) {
+      ofs.close();
+      fs::remove(part, ec);
+      return Error::make(ErrorCode::IoError, "Failed writing file payload");
+    }
+  }
+  (void)fsync_file_path(part);
+  fs::rename(part, final_path, ec);
+  if (ec) {
+    fs::remove(part, ec);
+    return Error::make(ErrorCode::IoError, "Failed finalizing file: " + ec.message());
+  }
+  return Error::success();
+}
+
 Error run_system_curl_download(const std::string& url,
                                const std::string& part_path,
                                std::atomic<bool>& cancel_flag,
@@ -249,6 +303,149 @@ bool is_valid_sha256_hex(const std::string& hex) {
   return true;
 }
 
+std::string format_stems_summary(const std::vector<std::string>& stems) {
+  auto title_case = [](std::string s) {
+    if (!s.empty()) {
+      s[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(s[0])));
+    }
+    return s;
+  };
+  std::string out;
+  for (std::size_t i = 0; i < stems.size(); ++i) {
+    if (i > 0) out += ", ";
+    out += title_case(stems[i]);
+  }
+  return out;
+}
+
+std::vector<ModelFileSpec> effective_files(const StemModelSpec& spec) {
+  if (!spec.files.empty()) return spec.files;
+  if (!spec.filename.empty()) {
+    return {ModelFileSpec{spec.filename, spec.download_url, spec.approx_bytes, spec.expected_sha256}};
+  }
+  return {};
+}
+
+std::array<int, 3> parse_semver_tuple(const std::string& s) {
+  std::array<int, 3> out{0, 0, 0};
+  std::size_t idx = 0;
+  std::size_t pos = 0;
+  while (pos < s.size() && idx < 3) {
+    if (!std::isdigit(static_cast<unsigned char>(s[pos]))) {
+      if (s[pos] == 'v' || s[pos] == 'V') {
+        ++pos;
+        continue;
+      }
+      break;
+    }
+    int v = 0;
+    while (pos < s.size() && std::isdigit(static_cast<unsigned char>(s[pos]))) {
+      v = v * 10 + (s[pos] - '0');
+      ++pos;
+    }
+    out[idx++] = v;
+    if (pos < s.size() && s[pos] == '.') ++pos;
+  }
+  return out;
+}
+
+std::string receipt_path_for(const fs::path& models_dir, const std::string& id) {
+  return (models_dir / (id + ".installed.json")).string();
+}
+
+void write_installed_receipt(const fs::path& models_dir, const StemModelSpec& spec) {
+#if CRATEBRIDGE_HAVE_NLOHMANN_JSON
+  nlohmann::json j;
+  j["id"] = spec.id;
+  j["name"] = spec.display_name;
+  j["version"] = spec.version;
+  j["adapter"] = spec.adapter;
+  j["stems"] = spec.stem_ids;
+  j["stem_count"] = spec.stem_count;
+  j["expected_sample_rate"] = spec.expected_sample_rate;
+  nlohmann::json files_arr = nlohmann::json::array();
+  for (const auto& f : effective_files(spec)) {
+    files_arr.push_back({
+        {"filename", f.filename},
+        {"size", f.size},
+        {"sha256", lowercase_ascii(f.sha256)},
+    });
+  }
+  j["files"] = std::move(files_arr);
+  (void)write_file_atomic(receipt_path_for(models_dir, spec.id), j.dump(2) + "\n");
+#else
+  (void)models_dir;
+  (void)spec;
+#endif
+}
+
+struct InstalledReceipt {
+  bool valid = false;
+  std::string id;
+  std::string display_name;
+  std::string version;
+  std::string adapter;
+  std::vector<std::string> stem_ids;
+  int stem_count = 0;
+  std::uint32_t expected_sample_rate = 44100;
+  std::vector<ModelFileSpec> files;
+};
+
+InstalledReceipt read_installed_receipt(const std::string& path) {
+  InstalledReceipt r;
+#if CRATEBRIDGE_HAVE_NLOHMANN_JSON
+  std::ifstream ifs(path, std::ios::binary);
+  if (!ifs) return r;
+  std::string body((std::istreambuf_iterator<char>(ifs)),
+                   std::istreambuf_iterator<char>());
+  auto j = nlohmann::json::parse(body, nullptr, false);
+  if (j.is_discarded() || !j.is_object()) return r;
+  r.id = j.value("id", std::string{});
+  r.display_name = j.value("name", r.id);
+  r.version = j.value("version", std::string{});
+  r.adapter = j.value("adapter", std::string{});
+  if (j.contains("stems") && j["stems"].is_array()) {
+    for (const auto& s : j["stems"]) {
+      if (s.is_string()) r.stem_ids.push_back(s.get<std::string>());
+    }
+  }
+  r.stem_count = j.value("stem_count", static_cast<int>(r.stem_ids.size()));
+  r.expected_sample_rate = j.value("expected_sample_rate", 44100u);
+  if (j.contains("files") && j["files"].is_array()) {
+    for (const auto& f : j["files"]) {
+      if (!f.is_object()) continue;
+      ModelFileSpec mf;
+      mf.filename = f.value("filename", std::string{});
+      mf.size = f.value("size", std::uint64_t{0});
+      mf.sha256 = lowercase_ascii(f.value("sha256", std::string{}));
+      if (!mf.filename.empty()) r.files.push_back(std::move(mf));
+    }
+  }
+  r.valid = !r.id.empty() && !r.files.empty();
+#else
+  (void)path;
+#endif
+  return r;
+}
+
+bool check_receipt_update_needed(const fs::path& models_dir, const StemModelSpec& spec) {
+  InstalledReceipt r = read_installed_receipt(receipt_path_for(models_dir, spec.id));
+  if (!r.valid) return false;
+  if (!spec.version.empty() && !r.version.empty() && r.version != spec.version) {
+    return true;
+  }
+  auto spec_files = effective_files(spec);
+  if (r.files.size() != spec_files.size()) return true;
+  for (std::size_t i = 0; i < spec_files.size(); ++i) {
+    if (r.files[i].filename != spec_files[i].filename) return true;
+    const std::string want_sha = lowercase_ascii(spec_files[i].sha256);
+    if (!want_sha.empty() && lowercase_ascii(r.files[i].sha256) != want_sha) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 std::string sha256_bytes_hex(const void* data, std::size_t len) {
@@ -300,32 +497,157 @@ Error sha256_file_hex(const std::string& path, std::string& out_hex) {
 #endif
 }
 
-std::vector<StemModelSpec> StemModelManager::builtin_catalog() {
-  const std::string base =
-      "https://github.com/Cosmo-K-444/CrateBridge/releases/download/stems-models-v1/";
-  return {
-      {"fast_dsp", "", "Fast DSP (2-Stem)", "Vocals, Inst", "", "", 0,
-       StemBackendKind::FastDsp, 2, 0},
-      {"2stem", "2stem.onnx", "2-Stem ONNX", "Vocals, Inst",
-       base + "2stem.onnx", "", 98ull * 1024ull * 1024ull,
-       StemBackendKind::Onnx, 2, 44100},
-      {"htdemucs", "htdemucs.onnx", "HTDemucs (4-Stem)", "Drums, Bass, Other, Vocals",
-       base + "htdemucs.onnx", "", 85ull * 1024ull * 1024ull,
-       StemBackendKind::Onnx, 4, 44100},
-      {"htdemucs_ft", "htdemucs_ft.onnx", "HTDemucs Fine-Tuned", "Drums, Bass, Other, Vocals",
-       base + "htdemucs_ft.onnx", "", 340ull * 1024ull * 1024ull,
-       StemBackendKind::Onnx, 4, 44100},
-      {"spleeter_2stems", "spleeter_2stems.onnx", "Spleeter 2-Stem", "Vocals, Accompaniment",
-       base + "spleeter_2stems.onnx", "", 76ull * 1024ull * 1024ull,
-       StemBackendKind::Onnx, 2, 44100},
-      {"spleeter_4stems", "spleeter_4stems.onnx", "Spleeter 4-Stem", "Vocals, Drums, Bass, Other",
-       base + "spleeter_4stems.onnx", "", 112ull * 1024ull * 1024ull,
-       StemBackendKind::Onnx, 4, 44100},
-      {"spleeter_5stems", "spleeter_5stems.onnx", "Spleeter 5-Stem",
-       "Vocals, Drums, Bass, Piano, Other",
-       base + "spleeter_5stems.onnx", "", 136ull * 1024ull * 1024ull,
-       StemBackendKind::Onnx, 5, 44100},
+bool StemModelManager::is_trusted_download_url(const std::string& url) {
+  const std::string prefix(kTrustedDownloadPrefix);
+  if (url.size() <= prefix.size()) return false;
+  if (url.compare(0, prefix.size(), prefix) != 0) return false;
+  if (url.find("..") != std::string::npos) return false;
+  for (unsigned char ch : url) {
+    if (ch <= 0x20 || ch == 0x7F || ch == '"' || ch == '\'' || ch == '\\') {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool StemModelManager::is_supported_adapter(const std::string& adapter) {
+  return adapter.empty() || adapter == "mdx2stem" || adapter == "htdemucs" ||
+         adapter == "spleeter2" || adapter == "spleeter4_multi" || adapter == "spleeter5";
+}
+
+int StemModelManager::compare_semver(const std::string& a, const std::string& b) {
+  auto va = parse_semver_tuple(a);
+  auto vb = parse_semver_tuple(b);
+  for (std::size_t i = 0; i < 3; ++i) {
+    if (va[i] < vb[i]) return -1;
+    if (va[i] > vb[i]) return 1;
+  }
+  return 0;
+}
+
+ModelCompatibility StemModelManager::check_compatibility(const StemModelSpec& spec,
+                                                           const RuntimeLibrarySpec& runtime) {
+  if (spec.backend == StemBackendKind::FastDsp) return ModelCompatibility::Supported;
+  if (!is_supported_adapter(spec.adapter)) {
+    return ModelCompatibility::UnsupportedAdapter;
+  }
+  if (!spec.min_runtime_version.empty() && !runtime.version.empty() &&
+      compare_semver(runtime.version, spec.min_runtime_version) < 0) {
+    return ModelCompatibility::RuntimeTooOld;
+  }
+  return ModelCompatibility::Supported;
+}
+
+ModelCatalog StemModelManager::builtin_manifest_catalog() {
+  const std::string base = std::string(kTrustedDownloadPrefix) + "models-v1/";
+
+  auto make_single = [&](const std::string& id,
+                         const std::string& name,
+                         const std::string& version,
+                         const std::string& adapter,
+                         std::vector<std::string> stems,
+                         const std::string& filename,
+                         std::uint64_t bytes,
+                         const std::string& sha256) {
+    StemModelSpec s;
+    s.id = id;
+    s.filename = filename;
+    s.display_name = name;
+    s.stems_summary = format_stems_summary(stems);
+    s.download_url = base + filename;
+    s.expected_sha256 = sha256;
+    s.approx_bytes = bytes;
+    s.backend = StemBackendKind::Onnx;
+    s.stem_count = static_cast<int>(stems.size());
+    s.expected_sample_rate = 44100;
+    s.version = version;
+    s.adapter = adapter;
+    s.stem_ids = std::move(stems);
+    s.files = {ModelFileSpec{filename, base + filename, bytes, sha256}};
+    return s;
   };
+
+  ModelCatalog cat;
+  cat.schema_version = 1;
+  cat.runtime.id = "onnxruntime";
+  cat.runtime.name = "ONNX Runtime";
+  cat.runtime.version = "1.32.0";
+  cat.runtime.min_glibc = "2.28";
+  cat.runtime.files = {
+      ModelFileSpec{"libonnxruntime.so",
+                    base + "libonnxruntime.so",
+                    27165936ull,
+                    "fd1db07c49cb1ad11370ef4393a405eef959fa9622fb5b2880f85d025757e719"},
+  };
+
+  StemModelSpec fast;
+  fast.id = "fast_dsp";
+  fast.display_name = "Fast DSP (2-Stem)";
+  fast.stems_summary = "Vocals, Inst";
+  fast.backend = StemBackendKind::FastDsp;
+  fast.stem_count = 2;
+  fast.expected_sample_rate = 0;
+  fast.stem_ids = {"vocals", "inst"};
+  cat.models.push_back(std::move(fast));
+
+  cat.models.push_back(make_single(
+      "2stem", "2-Stem (UVR-MDX-NET-Voc_FT)", "1.0.0", "mdx2stem",
+      {"vocals", "accompaniment"}, "2stem.onnx", 66762490ull,
+      "534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111"));
+
+  cat.models.push_back(make_single(
+      "htdemucs", "HTDemucs (4-Stem)", "1.0.0", "htdemucs",
+      {"drums", "bass", "other", "vocals"}, "htdemucs.onnx", 304321552ull,
+      "d2b401f322558cd57d67a752ed7be3fa55178a0626011eda8ac7bb74e17280c0"));
+
+  cat.models.push_back(make_single(
+      "htdemucs_ft", "HTDemucs Fine-Tuned (4-Stem)", "1.0.0", "htdemucs",
+      {"drums", "bass", "other", "vocals"}, "htdemucs_ft.onnx", 810972210ull,
+      "f44c3550b1c78a7fab905cad1cccedcf1f149a4cd2ce17e3eb0b7841e31ffca3"));
+
+  cat.models.push_back(make_single(
+      "spleeter_2stems", "Spleeter 2-Stem", "1.0.0", "spleeter2",
+      {"vocals", "accompaniment"}, "spleeter_2stems.onnx", 78647052ull,
+      "0dd595bdf104c4b6ec67b29cbf901cf8e891f2d3f2aaf763c028a2334d37ba43"));
+
+  {
+    StemModelSpec sp4;
+    sp4.id = "spleeter_4stems";
+    sp4.filename = "spleeter_4stems_vocals.onnx";
+    sp4.display_name = "Spleeter 4-Stem";
+    sp4.stem_ids = {"vocals", "drums", "bass", "other"};
+    sp4.stems_summary = format_stems_summary(sp4.stem_ids);
+    sp4.backend = StemBackendKind::Onnx;
+    sp4.stem_count = 4;
+    sp4.expected_sample_rate = 44100;
+    sp4.version = "1.0.0";
+    sp4.adapter = "spleeter4_multi";
+    sp4.files = {
+        {"spleeter_4stems_vocals.onnx", base + "spleeter_4stems_vocals.onnx", 39307068ull,
+         "636b3dc39c8b6658a66c1b04c89a998612383de10db8177a3f9554efd806b733"},
+        {"spleeter_4stems_drums.onnx", base + "spleeter_4stems_drums.onnx", 39307306ull,
+         "00e1d8bf1c6dbc899c5753bbc1cd1fc0c2f21606fa52abdc1bc6b5b8b068ec76"},
+        {"spleeter_4stems_bass.onnx", base + "spleeter_4stems_bass.onnx", 39307387ull,
+         "58ceb47772981d2c50391618565b9abf37a5896533b10cc573c3a1ef7115a64f"},
+        {"spleeter_4stems_other.onnx", base + "spleeter_4stems_other.onnx", 39307381ull,
+         "c917dbb6dbd935a9bbf8ec160d3c6cc5cf00c8215781152067d3199a3747f8bc"},
+    };
+    sp4.download_url = sp4.files.front().url;
+    sp4.expected_sha256 = sp4.files.front().sha256;
+    for (const auto& f : sp4.files) sp4.approx_bytes += f.size;
+    cat.models.push_back(std::move(sp4));
+  }
+
+  cat.models.push_back(make_single(
+      "spleeter_5stems", "Spleeter 5-Stem", "1.0.0", "spleeter5",
+      {"vocals", "piano", "drums", "bass", "other"}, "spleeter_5stems.onnx", 196647290ull,
+      "533f0f260e6bfd14f55027594ba443e9d5c1cd8a1507a67000fa312d5b2374cf"));
+
+  return cat;
+}
+
+std::vector<StemModelSpec> StemModelManager::builtin_catalog() {
+  return builtin_manifest_catalog().models;
 }
 
 const StemModelSpec* StemModelManager::find_spec(const std::vector<StemModelSpec>& catalog,
@@ -336,42 +658,388 @@ const StemModelSpec* StemModelManager::find_spec(const std::vector<StemModelSpec
   return nullptr;
 }
 
+Result<ModelCatalog> StemModelManager::parse_manifest_json(const std::string& json_text) {
+#if !CRATEBRIDGE_HAVE_NLOHMANN_JSON
+  (void)json_text;
+  return Result<ModelCatalog>::failure(
+      Error::make(ErrorCode::Unsupported, "JSON parser unavailable"));
+#else
+  auto j = nlohmann::json::parse(json_text, nullptr, false);
+  if (j.is_discarded() || !j.is_object()) {
+    return Result<ModelCatalog>::failure(
+        Error::make(ErrorCode::InvalidPath, "Invalid manifest JSON payload"));
+  }
+  const int schema_ver = j.value("schema_version", 0);
+  if (schema_ver != 1) {
+    return Result<ModelCatalog>::failure(
+        Error::make(ErrorCode::Unsupported, "Unsupported manifest schema_version"));
+  }
+
+  auto parse_files = [](const nlohmann::json& arr,
+                        std::vector<ModelFileSpec>& out_files) -> Error {
+    if (!arr.is_array() || arr.empty()) {
+      return Error::make(ErrorCode::InvalidPath, "Manifest entry missing files[]");
+    }
+    for (const auto& f : arr) {
+      if (!f.is_object()) {
+        return Error::make(ErrorCode::InvalidPath, "Invalid file object in manifest");
+      }
+      ModelFileSpec mf;
+      mf.filename = f.value("filename", std::string{});
+      mf.url = f.value("url", std::string{});
+      mf.size = f.value("size", std::uint64_t{0});
+      mf.sha256 = lowercase_ascii(f.value("sha256", std::string{}));
+      if (!validate_single_filename(mf.filename).ok()) {
+        return Error::make(ErrorCode::InvalidPath, "Unsafe filename in manifest: " + mf.filename);
+      }
+      if (!is_trusted_download_url(mf.url)) {
+        return Error::make(ErrorCode::PermissionDenied,
+                           "Untrusted download URL in manifest: " + mf.url);
+      }
+      if (!is_valid_sha256_hex(mf.sha256)) {
+        return Error::make(ErrorCode::InvalidPath,
+                           "Invalid SHA-256 in manifest for " + mf.filename);
+      }
+      out_files.push_back(std::move(mf));
+    }
+    return Error::success();
+  };
+
+  ModelCatalog cat;
+  cat.schema_version = schema_ver;
+  cat.runtime = builtin_manifest_catalog().runtime;
+
+  if (j.contains("runtime") && j["runtime"].is_object()) {
+    const auto& rt = j["runtime"];
+    RuntimeLibrarySpec rspec;
+    rspec.id = rt.value("id", std::string("onnxruntime"));
+    rspec.name = rt.value("name", std::string("ONNX Runtime"));
+    rspec.version = rt.value("version", std::string("1.32.0"));
+    rspec.min_glibc = rt.value("min_glibc", std::string("2.28"));
+    if (rt.contains("files")) {
+      Error fe = parse_files(rt["files"], rspec.files);
+      if (!fe.ok()) return Result<ModelCatalog>::failure(fe);
+    }
+    if (!rspec.files.empty()) cat.runtime = std::move(rspec);
+  }
+
+  // Always include Fast DSP first so offline mode never loses built-in separation.
+  {
+    auto def = builtin_manifest_catalog();
+    if (!def.models.empty() && def.models.front().backend == StemBackendKind::FastDsp) {
+      cat.models.push_back(def.models.front());
+    }
+  }
+
+  if (!j.contains("models") || !j["models"].is_array()) {
+    return Result<ModelCatalog>::failure(
+        Error::make(ErrorCode::InvalidPath, "Manifest missing models array"));
+  }
+  for (const auto& m : j["models"]) {
+    if (!m.is_object()) continue;
+    StemModelSpec spec;
+    spec.id = m.value("id", std::string{});
+    if (spec.id.empty() || spec.id == "fast_dsp") continue;
+    spec.display_name = m.value("name", spec.id);
+    spec.version = m.value("version", std::string("1.0.0"));
+    spec.adapter = m.value("adapter", std::string{});
+    spec.min_runtime_version = m.value("min_runtime_version", std::string{});
+    spec.backend = StemBackendKind::Onnx;
+    spec.expected_sample_rate = m.value("sample_rate", 44100u);
+    if (m.contains("stems") && m["stems"].is_array()) {
+      for (const auto& s : m["stems"]) {
+        if (s.is_string()) spec.stem_ids.push_back(s.get<std::string>());
+      }
+    }
+    spec.stem_count = static_cast<int>(spec.stem_ids.size());
+    spec.stems_summary = format_stems_summary(spec.stem_ids);
+    if (m.contains("files")) {
+      Error fe = parse_files(m["files"], spec.files);
+      if (!fe.ok()) return Result<ModelCatalog>::failure(fe);
+    } else {
+      return Result<ModelCatalog>::failure(
+          Error::make(ErrorCode::InvalidPath, "Manifest model missing files[]: " + spec.id));
+    }
+    spec.filename = spec.files.front().filename;
+    spec.download_url = spec.files.front().url;
+    spec.expected_sha256 = spec.files.front().sha256;
+    for (const auto& f : spec.files) spec.approx_bytes += f.size;
+    cat.models.push_back(std::move(spec));
+  }
+
+  return Result<ModelCatalog>::success(std::move(cat));
+#endif
+}
+
+Error StemModelManager::fetch_remote_manifest_json(std::string& out_json,
+                                                   int timeout_sec,
+                                                   ManifestFetchRunner runner) {
+  out_json.clear();
+  const int clamped_timeout = std::clamp(timeout_sec, 2, 15);
+  if (runner) {
+    return runner(kManifestUrl, clamped_timeout, out_json);
+  }
+#ifdef _WIN32
+  (void)clamped_timeout;
+  return Error::make(ErrorCode::Unsupported, "Remote manifest curl fetch runs on MPC Linux targets.");
+#else
+  std::error_code ec;
+  auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  fs::path tmp = fs::temp_directory_path(ec) /
+                 ("cb_manifest_" + std::to_string(::getpid()) + "_" + std::to_string(stamp) + ".json");
+  if (ec) {
+    return Error::make(ErrorCode::IoError, "Temp path unavailable for manifest fetch");
+  }
+  const std::string tmo = std::to_string(clamped_timeout);
+  pid_t pid = ::fork();
+  if (pid < 0) {
+    return Error::make(ErrorCode::IoError, "Failed to spawn curl process");
+  }
+  if (pid == 0) {
+    const char* argv[] = {
+        "curl",
+        "--fail",
+        "--location",
+        "--silent",
+        "--show-error",
+        "--connect-timeout",
+        "5",
+        "--max-time",
+        tmo.c_str(),
+        "-o",
+        tmp.c_str(),
+        kManifestUrl,
+        nullptr,
+    };
+    ::execvp("curl", const_cast<char* const*>(argv));
+    ::_exit(127);
+  }
+
+  int status = 0;
+  if (::waitpid(pid, &status, 0) < 0) {
+    fs::remove(tmp, ec);
+    return Error::make(ErrorCode::IoError, "waitpid failed fetching manifest");
+  }
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    fs::remove(tmp, ec);
+    int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    return Error::make(ErrorCode::IoError, "Manifest fetch failed (exit " + std::to_string(code) + ")");
+  }
+  std::ifstream ifs(tmp, std::ios::binary);
+  if (!ifs) {
+    fs::remove(tmp, ec);
+    return Error::make(ErrorCode::IoError, "Failed reading fetched manifest");
+  }
+  out_json.assign((std::istreambuf_iterator<char>(ifs)),
+                  std::istreambuf_iterator<char>());
+  ifs.close();
+  fs::remove(tmp, ec);
+  if (out_json.empty()) {
+    return Error::make(ErrorCode::IoError, "Fetched empty manifest");
+  }
+  return Error::success();
+#endif
+}
+
+Error StemModelManager::save_manifest_cache(const std::string& json_text,
+                                            const std::vector<LocalDriveInfo>& drives) {
+  auto parsed = parse_manifest_json(json_text);
+  if (!parsed.ok()) return parsed.error;
+  std::string dir = choose_writable_models_dir(drives);
+  if (dir.empty()) {
+    return Error::make(ErrorCode::PermissionDenied, "No writable CrateBridge/models dir for cache");
+  }
+  return write_file_atomic(fs::path(dir) / "manifest-cache.json", json_text);
+}
+
+bool StemModelManager::load_manifest_cache(std::string& out_json,
+                                           const std::vector<LocalDriveInfo>& drives) {
+  out_json.clear();
+  for (const auto& drv : drives) {
+    if (drv.mount_path.empty()) continue;
+    fs::path p = fs::path(drv.mount_path) / "CrateBridge" / "models" / "manifest-cache.json";
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec)) continue;
+    std::ifstream ifs(p, std::ios::binary);
+    if (!ifs) continue;
+    std::string body((std::istreambuf_iterator<char>(ifs)),
+                     std::istreambuf_iterator<char>());
+    if (parse_manifest_json(body).ok()) {
+      out_json = std::move(body);
+      return true;
+    }
+  }
+  return false;
+}
+
+ModelCatalog StemModelManager::load_best_cached_catalog(
+    const std::vector<LocalDriveInfo>& drives) {
+  std::string cached_json;
+  if (load_manifest_cache(cached_json, drives)) {
+    auto res = parse_manifest_json(cached_json);
+    if (res.ok()) return std::move(res.value);
+  }
+  return builtin_manifest_catalog();
+}
+
 std::vector<StemModelStatus> StemModelManager::scan_models(
     const std::vector<StemModelSpec>& catalog,
-    const std::vector<LocalDriveInfo>& drives) {
+    const std::vector<LocalDriveInfo>& drives,
+    const RuntimeLibrarySpec& runtime) {
   std::vector<StemModelStatus> out;
   out.reserve(catalog.size());
+  std::set<std::string> seen_ids;
 
   for (const auto& spec : catalog) {
+    seen_ids.insert(spec.id);
     StemModelStatus st;
     st.spec = spec;
+    st.compat = check_compatibility(spec, runtime);
+    st.compatible = (st.compat == ModelCompatibility::Supported);
     if (spec.backend == StemBackendKind::FastDsp) {
       st.installed = true;
       out.push_back(std::move(st));
       continue;
     }
-    if (!validate_single_filename(spec.filename).ok()) {
+
+    auto files = effective_files(spec);
+    bool files_valid = !files.empty();
+    for (const auto& f : files) {
+      if (!validate_single_filename(f.filename).ok()) {
+        files_valid = false;
+        break;
+      }
+    }
+    if (!files_valid) {
       out.push_back(std::move(st));
       continue;
     }
+
     for (const auto& drv : drives) {
       if (drv.mount_path.empty()) continue;
       fs::path models_dir = fs::path(drv.mount_path) / "CrateBridge" / "models";
-      fs::path cand = models_dir / spec.filename;
-      std::error_code ec;
-      if (fs::is_regular_file(cand, ec)) {
-        auto sz = fs::file_size(cand, ec);
-        if (!ec && sz > 0 && is_within_root(models_dir.string(), cand.string())) {
-          st.installed = true;
-          st.installed_path = cand.string();
-          st.disk_bytes = sz;
+      std::vector<std::string> found_paths;
+      std::uint64_t total_sz = 0;
+      bool all_present = true;
+      for (const auto& f : files) {
+        fs::path cand = models_dir / f.filename;
+        std::error_code ec;
+        if (!fs::is_regular_file(cand, ec) ||
+            !is_within_root(models_dir.string(), cand.string())) {
+          all_present = false;
           break;
         }
+        auto sz = fs::file_size(cand, ec);
+        if (ec || sz == 0) {
+          all_present = false;
+          break;
+        }
+        found_paths.push_back(cand.string());
+        total_sz += sz;
+      }
+      if (all_present && !found_paths.empty()) {
+        st.installed = true;
+        st.installed_path = found_paths.front();
+        st.installed_files = std::move(found_paths);
+        st.disk_bytes = total_sz;
+        st.update_available = check_receipt_update_needed(models_dir, spec);
+        break;
       }
     }
     out.push_back(std::move(st));
   }
+
+  // Keep previously installed models usable and deletable even if removed from remote manifest.json.
+  for (const auto& drv : drives) {
+    if (drv.mount_path.empty()) continue;
+    fs::path models_dir = fs::path(drv.mount_path) / "CrateBridge" / "models";
+    std::error_code ec;
+    if (!fs::is_directory(models_dir, ec)) continue;
+    fs::directory_iterator it(models_dir, fs::directory_options::skip_permission_denied, ec);
+    if (ec) continue;
+    for (const auto& ent : it) {
+      std::string fname = ent.path().filename().string();
+      static constexpr const char* kSuffix = ".installed.json";
+      const std::size_t slen = std::strlen(kSuffix);
+      if (fname.size() <= slen || fname.compare(fname.size() - slen, slen, kSuffix) != 0) {
+        continue;
+      }
+      InstalledReceipt rec = read_installed_receipt(ent.path().string());
+      if (!rec.valid || rec.id == "onnxruntime" || seen_ids.count(rec.id) > 0) continue;
+
+      std::vector<std::string> found_paths;
+      std::uint64_t total_sz = 0;
+      bool all_present = true;
+      for (const auto& f : rec.files) {
+        if (!validate_single_filename(f.filename).ok()) {
+          all_present = false;
+          break;
+        }
+        fs::path cand = models_dir / f.filename;
+        std::error_code fec;
+        if (!fs::is_regular_file(cand, fec)) {
+          all_present = false;
+          break;
+        }
+        auto sz = fs::file_size(cand, fec);
+        if (fec || sz == 0) {
+          all_present = false;
+          break;
+        }
+        found_paths.push_back(cand.string());
+        total_sz += sz;
+      }
+      if (!all_present || found_paths.empty()) continue;
+
+      seen_ids.insert(rec.id);
+      StemModelStatus st;
+      st.spec.id = rec.id;
+      st.spec.filename = rec.files.front().filename;
+      st.spec.display_name = rec.display_name;
+      st.spec.version = rec.version;
+      st.spec.adapter = rec.adapter;
+      st.spec.stem_ids = rec.stem_ids;
+      st.spec.stem_count = rec.stem_count;
+      st.spec.stems_summary = format_stems_summary(rec.stem_ids);
+      st.spec.expected_sample_rate = rec.expected_sample_rate;
+      st.spec.backend = StemBackendKind::Onnx;
+      st.spec.files = rec.files;
+      st.spec.from_manifest = false;
+      st.removed_from_catalog = true;
+      st.installed = true;
+      st.compat = check_compatibility(st.spec, runtime);
+      st.compatible = (st.compat == ModelCompatibility::Supported);
+      st.installed_version = rec.version;
+      st.installed_path = found_paths.front();
+      st.installed_files = std::move(found_paths);
+      st.disk_bytes = total_sz;
+      out.push_back(std::move(st));
+    }
+  }
+
   return out;
+}
+
+StemModelStatus StemModelManager::scan_runtime(const RuntimeLibrarySpec& runtime,
+                                               const std::vector<LocalDriveInfo>& drives) {
+  StemModelSpec rt_spec;
+  rt_spec.id = runtime.id.empty() ? std::string("onnxruntime") : runtime.id;
+  rt_spec.display_name = runtime.name.empty() ? std::string("ONNX Runtime") : runtime.name;
+  rt_spec.stems_summary = "Runtime v" + runtime.version;
+  rt_spec.version = runtime.version;
+  rt_spec.backend = StemBackendKind::Onnx;
+  rt_spec.files = runtime.files;
+  if (!rt_spec.files.empty()) {
+    rt_spec.filename = rt_spec.files.front().filename;
+    rt_spec.download_url = rt_spec.files.front().url;
+    rt_spec.expected_sha256 = rt_spec.files.front().sha256;
+    for (const auto& f : rt_spec.files) rt_spec.approx_bytes += f.size;
+  }
+  auto res = scan_models({rt_spec}, drives, runtime);
+  if (!res.empty()) return res.front();
+  StemModelStatus empty_rt{};
+  empty_rt.spec = rt_spec;
+  return empty_rt;
 }
 
 std::string StemModelManager::choose_writable_models_dir(
@@ -396,15 +1064,28 @@ Error StemModelManager::download_model(const StemModelSpec& spec,
   if (spec.backend != StemBackendKind::Onnx) {
     return Error::make(ErrorCode::InvalidPath, "Built-in algorithm does not require download");
   }
-  if (auto e = validate_single_filename(spec.filename); !e.ok()) return e.error;
-  if (spec.download_url.empty()) {
-    return Error::make(ErrorCode::InvalidPath, "Missing model download URL");
+  if (!is_supported_adapter(spec.adapter)) {
+    return Error::make(ErrorCode::Unsupported, "Model adapter requires a newer CrateBridge release.");
   }
-  if (!is_valid_sha256_hex(spec.expected_sha256)) {
-    return Error::make(ErrorCode::Unsupported,
-        "Model release asset SHA-256 not yet published; copy " + spec.filename +
-        " into CrateBridge/models/ on a writable drive.");
+
+  auto files = effective_files(spec);
+  if (files.empty()) {
+    return Error::make(ErrorCode::InvalidPath, "Model manifest entry has no files");
   }
+  std::uint64_t total_expected = 0;
+  for (const auto& f : files) {
+    if (auto e = validate_single_filename(f.filename); !e.ok()) return e.error;
+    if (!is_trusted_download_url(f.url)) {
+      return Error::make(ErrorCode::PermissionDenied,
+                         "Rejected untrusted download URL for " + f.filename);
+    }
+    if (!is_valid_sha256_hex(f.sha256)) {
+      return Error::make(ErrorCode::Unsupported,
+                         "Missing or invalid SHA-256 digest for " + f.filename);
+    }
+    total_expected += f.size;
+  }
+  if (total_expected == 0) total_expected = spec.approx_bytes;
 
   std::string dir = choose_writable_models_dir(drives);
   if (dir.empty()) {
@@ -419,9 +1100,9 @@ Error StemModelManager::download_model(const StemModelSpec& spec,
       break;
     }
   }
-  if (chosen_drv && chosen_drv->free_bytes > 0 && spec.approx_bytes > 0 &&
-      chosen_drv->free_bytes < spec.approx_bytes) {
-    return Error::make(ErrorCode::IoError, "Insufficient free space on target drive for " + spec.filename);
+  if (chosen_drv && chosen_drv->free_bytes > 0 && total_expected > 0 &&
+      chosen_drv->free_bytes < total_expected) {
+    return Error::make(ErrorCode::IoError, "Insufficient free space on target drive for " + spec.display_name);
   }
 
   std::error_code ec;
@@ -430,65 +1111,82 @@ Error StemModelManager::download_model(const StemModelSpec& spec,
     return Error::make(ErrorCode::IoError, "Failed to create models directory: " + ec.message());
   }
 
-  fs::path final_path = fs::path(dir) / spec.filename;
-  fs::path part_path = fs::path(dir) / (spec.filename + ".part");
-  if (!is_within_root(dir, final_path.string()) ||
-      !is_within_root(dir, part_path.string())) {
-    return Error::make(ErrorCode::InvalidPath, "Model path escaped models directory");
-  }
-  fs::remove(part_path, ec);
+  struct StagedFile {
+    fs::path final_path;
+    fs::path part_path;
+  };
+  std::vector<StagedFile> staged;
+  staged.reserve(files.size());
+  auto cleanup_parts = [&]() {
+    std::error_code rec;
+    for (const auto& sf : staged) {
+      fs::remove(sf.part_path, rec);
+    }
+  };
 
-  Error dl_err;
-  if (runner) {
-    dl_err = runner(spec.download_url, part_path.string(), cancel_flag, progress);
-  } else {
-    dl_err = run_system_curl_download(spec.download_url, part_path.string(),
-                                      cancel_flag, spec.approx_bytes, progress);
-  }
-  if (!dl_err.ok()) {
+  std::uint64_t bytes_completed_prev = 0;
+  for (const auto& f : files) {
+    fs::path final_path = fs::path(dir) / f.filename;
+    fs::path part_path = fs::path(dir) / (f.filename + ".part");
+    if (!is_within_root(dir, final_path.string()) ||
+        !is_within_root(dir, part_path.string())) {
+      cleanup_parts();
+      return Error::make(ErrorCode::InvalidPath, "Model path escaped models directory");
+    }
     fs::remove(part_path, ec);
-    return dl_err;
-  }
-  if (cancel_flag.load()) {
-    fs::remove(part_path, ec);
-    return Error::make(ErrorCode::Cancelled, "Model download cancelled");
+    staged.push_back(StagedFile{final_path, part_path});
+
+    auto file_prog = [&](std::uint64_t done, std::uint64_t /*ftot*/) {
+      if (progress) {
+        std::uint64_t agg = bytes_completed_prev + done;
+        progress(agg, total_expected > 0 ? total_expected : agg);
+      }
+    };
+
+    Error dl_err;
+    if (runner) {
+      dl_err = runner(f.url, part_path.string(), cancel_flag, file_prog);
+    } else {
+      dl_err = run_system_curl_download(f.url, part_path.string(),
+                                        cancel_flag, f.size, file_prog);
+    }
+    if (!dl_err.ok()) {
+      cleanup_parts();
+      return dl_err;
+    }
+    if (cancel_flag.load()) {
+      cleanup_parts();
+      return Error::make(ErrorCode::Cancelled, "Model download cancelled");
+    }
+
+    std::string actual_hex;
+    if (auto e = sha256_file_hex(part_path.string(), actual_hex); !e.ok()) {
+      cleanup_parts();
+      return e;
+    }
+    if (lowercase_ascii(actual_hex) != lowercase_ascii(f.sha256)) {
+      cleanup_parts();
+      return Error::make(ErrorCode::IoError, "SHA-256 checksum mismatch for " + f.filename);
+    }
+    if (!fsync_file_path(part_path)) {
+      cleanup_parts();
+      return Error::make(ErrorCode::IoError, "fsync failed writing " + f.filename);
+    }
+    auto actual_sz = fs::file_size(part_path, ec);
+    bytes_completed_prev += ec ? f.size : actual_sz;
   }
 
-  std::string actual_hex;
-  if (auto e = sha256_file_hex(part_path.string(), actual_hex); !e.ok()) {
-    fs::remove(part_path, ec);
-    return e;
-  }
-  if (lowercase_ascii(actual_hex) != lowercase_ascii(spec.expected_sha256)) {
-    fs::remove(part_path, ec);
-    return Error::make(ErrorCode::IoError, "SHA-256 checksum mismatch for " + spec.filename);
-  }
-
-#ifdef _WIN32
-  {
-    int fd = ::_wopen(part_path.wstring().c_str(), _O_RDWR | _O_BINARY);
-    if (fd >= 0) {
-      ::_commit(fd);
-      ::_close(fd);
+  for (const auto& sf : staged) {
+    fs::rename(sf.part_path, sf.final_path, ec);
+    if (ec) {
+      cleanup_parts();
+      return Error::make(ErrorCode::IoError, "Failed to install model file: " + ec.message());
     }
   }
-#else
-  {
-    int fd = ::open(part_path.c_str(), O_RDWR);
-    if (fd < 0) fd = ::open(part_path.c_str(), O_RDONLY);
-    if (fd >= 0) {
-      ::fsync(fd);
-      ::close(fd);
-    }
+  write_installed_receipt(fs::path(dir), spec);
+  if (out_installed_path && !staged.empty()) {
+    *out_installed_path = staged.front().final_path.string();
   }
-#endif
-
-  fs::rename(part_path, final_path, ec);
-  if (ec) {
-    fs::remove(part_path, ec);
-    return Error::make(ErrorCode::IoError, "Failed to install model file: " + ec.message());
-  }
-  if (out_installed_path) *out_installed_path = final_path.string();
   return Error::success();
 }
 
@@ -497,28 +1195,40 @@ Error StemModelManager::delete_model(const StemModelSpec& spec,
   if (spec.backend != StemBackendKind::Onnx) {
     return Error::make(ErrorCode::InvalidPath, "Built-in algorithm cannot be deleted");
   }
-  if (auto e = validate_single_filename(spec.filename); !e.ok()) return e.error;
+  auto files = effective_files(spec);
+  if (files.empty()) {
+    return Error::make(ErrorCode::InvalidPath, "Missing model filenames");
+  }
+  for (const auto& f : files) {
+    if (auto e = validate_single_filename(f.filename); !e.ok()) return e.error;
+  }
 
   bool removed_any = false;
   for (const auto& drv : drives) {
     if (drv.read_only || drv.mount_path.empty()) continue;
     fs::path models_dir = fs::path(drv.mount_path) / "CrateBridge" / "models";
-    fs::path target = models_dir / spec.filename;
-    fs::path part = models_dir / (spec.filename + ".part");
     std::error_code ec;
-    if (is_within_root(models_dir.string(), target.string()) && fs::exists(target, ec)) {
-      if (fs::is_regular_file(target, ec) && fs::remove(target, ec)) {
-        removed_any = true;
+    for (const auto& f : files) {
+      fs::path target = models_dir / f.filename;
+      fs::path part = models_dir / (f.filename + ".part");
+      if (is_within_root(models_dir.string(), target.string()) && fs::exists(target, ec)) {
+        if (fs::is_regular_file(target, ec) && fs::remove(target, ec)) {
+          removed_any = true;
+        }
+      }
+      if (is_within_root(models_dir.string(), part.string()) && fs::exists(part, ec)) {
+        if (fs::is_regular_file(part, ec)) {
+          fs::remove(part, ec);
+        }
       }
     }
-    if (is_within_root(models_dir.string(), part.string()) && fs::exists(part, ec)) {
-      if (fs::is_regular_file(part, ec)) {
-        fs::remove(part, ec);
-      }
+    fs::path rec = receipt_path_for(models_dir, spec.id);
+    if (is_within_root(models_dir.string(), rec.string()) && fs::exists(rec, ec)) {
+      fs::remove(rec, ec);
     }
   }
   if (!removed_any) {
-    return Error::make(ErrorCode::IoError, "No writable installed model file removed for " + spec.filename);
+    return Error::make(ErrorCode::IoError, "No writable installed model file removed for " + spec.display_name);
   }
   return Error::success();
 }
