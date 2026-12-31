@@ -466,7 +466,7 @@ class AppUi {
   void show_stems_models_modal();
   void hide_stems_models_modal();
   void rebuild_stems_models_modal();
-  void start_stems_model_download(const std::string& model_id);
+  void start_stems_model_download(const std::string& model_id, bool skip_ram_warn = false);
   void cancel_stems_model_download();
   enum class StemsPickMode {
     RootList = 0,
@@ -510,6 +510,7 @@ class AppUi {
   bool update_exit_requested_ = false;
   bool uninstall_exit_requested_ = false;
   bool uninstall_purge_ = false;
+  bool uninstall_in_progress_ = false;
   bool overlay_mode_ = false;
   bool hide_requested_ = false;
 
@@ -772,6 +773,7 @@ class AppUi {
   std::thread model_dl_thread_;
   std::thread manifest_fetch_thread_;
   std::thread update_worker_thread_;
+  std::thread uninstall_thread_;
   std::atomic<bool> model_dl_active_{false};
   std::atomic<bool> model_dl_cancel_{false};
   std::atomic<bool> manifest_fetch_active_{false};
@@ -794,6 +796,7 @@ class AppUi {
   std::uint32_t last_stems_playhead_ms_ = 0;
   StemsGuardAction stems_guard_action_ = StemsGuardAction::None;
   bool stems_confirm_is_long_warn_ = false;
+  std::string stems_pending_dl_model_id_;
   std::function<void()> stems_pending_nav_;
 
   StemsPickMode stems_pick_mode_ = StemsPickMode::RootList;
@@ -940,6 +943,11 @@ class AppUi {
   void* settings_notif_sw_ = nullptr;
   void* settings_auto_sw_ = nullptr;
   void* modal_uninstall_ = nullptr;
+  void* modal_uninstall_msg_ = nullptr;
+  void* modal_uninstall_bar_ = nullptr;
+  void* modal_uninstall_keep_btn_ = nullptr;
+  void* modal_uninstall_purge_btn_ = nullptr;
+  void* modal_uninstall_cancel_btn_ = nullptr;
   void* play_btn_ = nullptr;
   void* play_btn_label_ = nullptr;
   void* loop_btn_ = nullptr;

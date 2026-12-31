@@ -3418,6 +3418,17 @@ void test_vault_controls_ui_web_and_kit_builder() {
           CHECK(mdx_pol.disable_cpu_mem_arena);
           CHECK(mdx_pol.disable_mem_pattern);
           CHECK(mdx_pol.intra_op_threads == 3);
+
+          StemModelSpec ft{};
+          ft.id = "htdemucs_ft";
+          ft.filename = "htdemucs_ft.onnx";
+          ft.approx_bytes = 810972210ull;
+          ft.stem_count = 4;
+          CHECK(recommended_min_ram_bytes(ft) == 2800ull * 1024ull * 1024ull);
+          const OrtSessionPolicy ft_pol = compute_ort_session_policy(ft, 4);
+          CHECK(ft_pol.disable_cpu_mem_arena);
+          CHECK(ft_pol.disable_mem_pattern);
+          CHECK(ft_pol.intra_op_threads == 1);
         }
 
         // Item 3: AppUpdater semver, release JSON filter, fail-closed digest, settings & staging.

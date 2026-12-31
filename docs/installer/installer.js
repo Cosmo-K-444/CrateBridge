@@ -18,6 +18,9 @@ const state = {
   modelsDir: null,
   isUpgrade: false,
   selectedModelIds: new Set(),
+  installedFileNames: new Set(),
+  installedModelIds: new Set(),
+  installedRuntime: false,
 };
 
 const el = (id) => document.getElementById(id);
@@ -46,11 +49,15 @@ function updateTotalSize() {
   const anyModel = state.selectedModelIds.size > 0;
   if (state.manifest) {
     if (anyModel && state.manifest.runtime && Array.isArray(state.manifest.runtime.files)) {
-      for (const f of state.manifest.runtime.files) total += Number(f.size || 0);
+      for (const f of state.manifest.runtime.files) {
+        if (!state.installedFileNames.has(f.filename)) total += Number(f.size || 0);
+      }
     }
     for (const m of state.manifest.models || []) {
       if (!state.selectedModelIds.has(m.id)) continue;
-      for (const f of m.files || []) total += Number(f.size || 0);
+      for (const f of m.files || []) {
+        if (!state.installedFileNames.has(f.filename)) total += Number(f.size || 0);
+      }
     }
   }
   el('totalSizeLabel').textContent = `Total download: ${formatBytes(total)}`;
@@ -69,22 +76,86 @@ async function hasEntry(dirHandle, name, kind = 'file') {
   }
 }
 
+async function isFileInstalledOnModelsDir(fileSpec) {
+  if (!state.modelsDir || !fileSpec?.filename) return false;
+  try {
+    const fh = await state.modelsDir.getFileHandle(fileSpec.filename, { create: false });
+    const file = await fh.getFile();
+    const expectSize = Number(fileSpec.size || 0);
+    return expectSize > 0 ? file.size === expectSize : file.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function readInstalledReceipt(specId) {
+  if (!state.modelsDir || !specId) return null;
+  try {
+    const fh = await state.modelsDir.getFileHandle(`${specId}.installed.json`, { create: false });
+    const file = await fh.getFile();
+    return JSON.parse(await file.text());
+  } catch {
+    return null;
+  }
+}
+
+async function checkSpecInstalled(spec) {
+  const files = Array.isArray(spec?.files) ? spec.files : [];
+  if (files.length === 0 || !state.modelsDir) return false;
+  const receipt = await readInstalledReceipt(spec.id);
+  for (const f of files) {
+    if (!(await isFileInstalledOnModelsDir(f))) return false;
+    state.installedFileNames.add(f.filename);
+    if (receipt && Array.isArray(receipt.files)) {
+      const rf = receipt.files.find((x) => x && x.filename === f.filename);
+      if (rf && Number(rf.size || 0) > 0 && Number(f.size || 0) > 0 &&
+          Number(rf.size) !== Number(f.size)) {
+        state.installedFileNames.delete(f.filename);
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+async function refreshInstalledModels() {
+  state.installedFileNames.clear();
+  state.installedModelIds.clear();
+  state.installedRuntime = false;
+  if (!state.modelsDir || !state.manifest) {
+    renderModelsList();
+    updateTotalSize();
+    return;
+  }
+  if (state.manifest.runtime) {
+    state.installedRuntime = await checkSpecInstalled(state.manifest.runtime);
+  }
+  for (const m of state.manifest.models || []) {
+    if (await checkSpecInstalled(m)) {
+      state.installedModelIds.add(m.id);
+    }
+  }
+  renderModelsList();
+  updateTotalSize();
+}
+
 async function normalizePickedFolder(handle) {
+  const cleanName = String(handle.name || '').replace(/^[\\/]+|[\\/]+$/g, '');
   // Accept drive root, Launchers/, or Launchers/CrateBridge/ cleanly without nesting.
-  if (handle.name === 'CrateBridge' || (await hasEntry(handle, 'cratebridge')) ||
+  if (cleanName === 'CrateBridge' || (await hasEntry(handle, 'cratebridge')) ||
       (await hasEntry(handle, 'cratebridge-settings.json'))) {
     return {
       launcherDir: handle,
       modelsDir: null,
-      label: `.../${handle.name}`,
+      label: cleanName ? `.../${cleanName}` : '.../CrateBridge',
     };
   }
-  if (handle.name === 'Launchers') {
+  if (cleanName === 'Launchers') {
     const cbDir = await handle.getDirectoryHandle('CrateBridge', { create: true });
     return {
       launcherDir: cbDir,
       modelsDir: null,
-      label: `${handle.name}/CrateBridge`,
+      label: 'Launchers/CrateBridge',
     };
   }
   const launchers = await handle.getDirectoryHandle('Launchers', { create: true });
@@ -94,7 +165,7 @@ async function normalizePickedFolder(handle) {
   return {
     launcherDir: cbDir,
     modelsDir,
-    label: `${handle.name}/Launchers/CrateBridge`,
+    label: cleanName ? `${cleanName}/Launchers/CrateBridge` : 'Launchers/CrateBridge',
   };
 }
 
@@ -111,13 +182,22 @@ function renderModelsList() {
   rtCheck.type = 'checkbox';
   rtCheck.id = 'runtimeAutoCheck';
   rtCheck.disabled = true;
-  rtCheck.checked = state.selectedModelIds.size > 0;
+  rtCheck.checked = state.selectedModelIds.size > 0 || state.installedRuntime;
   rtLabel.append(rtCheck, document.createTextNode(`${rt?.name || 'ONNX Runtime'} (auto-included)`));
   const rtSize = (rt?.files || []).reduce((s, f) => s + Number(f.size || 0), 0);
+  const rtRight = document.createElement('span');
+  rtRight.className = 'row';
+  if (state.installedRuntime) {
+    const rtBadge = document.createElement('span');
+    rtBadge.className = 'badge ok';
+    rtBadge.textContent = 'Installed';
+    rtRight.appendChild(rtBadge);
+  }
   const rtMeta = document.createElement('span');
   rtMeta.className = 'model-meta';
   rtMeta.textContent = formatBytes(rtSize);
-  rtRow.append(rtLabel, rtMeta);
+  rtRight.appendChild(rtMeta);
+  rtRow.append(rtLabel, rtRight);
   container.appendChild(rtRow);
 
   for (const m of state.manifest.models) {
@@ -130,15 +210,24 @@ function renderModelsList() {
     cb.addEventListener('change', () => {
       if (cb.checked) state.selectedModelIds.add(m.id);
       else state.selectedModelIds.delete(m.id);
-      rtCheck.checked = state.selectedModelIds.size > 0;
+      rtCheck.checked = state.selectedModelIds.size > 0 || state.installedRuntime;
       updateTotalSize();
     });
     lbl.append(cb, document.createTextNode(m.name || m.id));
     const mSize = (m.files || []).reduce((s, f) => s + Number(f.size || 0), 0);
+    const right = document.createElement('span');
+    right.className = 'row';
+    if (state.installedModelIds.has(m.id)) {
+      const mBadge = document.createElement('span');
+      mBadge.className = 'badge ok';
+      mBadge.textContent = 'Installed';
+      right.appendChild(mBadge);
+    }
     const meta = document.createElement('span');
     meta.className = 'model-meta';
     meta.textContent = formatBytes(mSize);
-    row.append(lbl, meta);
+    right.appendChild(meta);
+    row.append(lbl, right);
     container.appendChild(row);
   }
 }
@@ -154,7 +243,18 @@ async function writeRelativeFile(rootDir, relPath, bytes) {
   for (let i = 0; i < parts.length - 1; i++) {
     dir = await dir.getDirectoryHandle(parts[i], { create: true });
   }
-  const fh = await dir.getFileHandle(parts[parts.length - 1], { create: true });
+  let fh;
+  const fileName = parts[parts.length - 1];
+  try {
+    fh = await dir.getFileHandle(fileName, { create: true });
+  } catch (err) {
+    const msg = err?.message || String(err);
+    if (relPath === 'startup-addin/device-restore/cb_restore.ini' &&
+        /not allowed/i.test(msg)) {
+      return;
+    }
+    throw new Error(`${relPath}: ${msg}`);
+  }
   const writable = await fh.createWritable();
   try {
     await writable.write(bytes);
@@ -210,7 +310,13 @@ async function installSelectedModels() {
 
   for (const item of queue) {
     const allOk = [];
+    let anyDownloaded = false;
     for (const f of item.spec.files || []) {
+      if (await isFileInstalledOnModelsDir(f)) {
+        state.installedFileNames.add(f.filename);
+        allOk.push(true);
+        continue;
+      }
       setStatus(`Downloading ${f.filename}...`);
       try {
         const resp = await fetch(f.url, { mode: 'cors' });
@@ -224,6 +330,8 @@ async function installSelectedModels() {
         const wr = await fh.createWritable();
         await wr.write(buf);
         await wr.close();
+        state.installedFileNames.add(f.filename);
+        anyDownloaded = true;
         allOk.push(true);
       } catch (err) {
         allOk.push(false);
@@ -231,7 +339,8 @@ async function installSelectedModels() {
         addCorsFallbackLink(f, msg);
       }
     }
-    if (allOk.length > 0 && allOk.every(Boolean)) {
+    const existingReceipt = await readInstalledReceipt(item.spec.id);
+    if (allOk.length > 0 && allOk.every(Boolean) && (anyDownloaded || !existingReceipt)) {
       const receipt = {
         id: item.spec.id,
         name: item.spec.name,
@@ -297,6 +406,7 @@ async function handleInstall() {
 
     bar.value = 90;
     await installSelectedModels();
+    await refreshInstalledModels();
     bar.value = 100;
     setStatus(`Installed CrateBridge v${state.latest.version} cleanly.`, 'ok');
   } catch (err) {
@@ -356,7 +466,7 @@ async function init() {
       mb.classList.remove('hidden', 'fresh', 'upgrade');
       mb.textContent = state.isUpgrade ? 'Upgrade' : 'Fresh Install';
       mb.classList.add(state.isUpgrade ? 'upgrade' : 'fresh');
-      el('upgradePreserve').classList.toggle('hidden', !state.isUpgrade);
+      await refreshInstalledModels();
       el('installBtn').disabled = !state.latest;
       setStatus('');
     } catch (err) {

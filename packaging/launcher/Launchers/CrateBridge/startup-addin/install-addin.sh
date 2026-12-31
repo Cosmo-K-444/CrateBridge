@@ -494,7 +494,11 @@ DEVICE_SRC="${SCRIPT_DIR}/startup-addin/device-restore"
 DEVICE_DST="/storage/MPC Documents/Devices/CrateBridge Restore"
 if [ "${INSTALL_DEVICE_SCRIPT}" -eq 1 ] && [ -d "${DEVICE_SRC}" ] && [ -d /storage ] && [ -w /storage ]; then
   mkdir -p "${DEVICE_DST}"
-  cp -f "${DEVICE_SRC}/cb_restore.ini" "${DEVICE_DST}/cb_restore.ini"
+  if [ -f "${DEVICE_SRC}/cb_restore.ini" ]; then
+    cp -f "${DEVICE_SRC}/cb_restore.ini" "${DEVICE_DST}/cb_restore.ini"
+  elif [ -f "${DEVICE_SRC}/cb_restore.ini.txt" ]; then
+    cp -f "${DEVICE_SRC}/cb_restore.ini.txt" "${DEVICE_DST}/cb_restore.ini"
+  fi
   cp -f "${DEVICE_SRC}/cb_restore.lua" "${DEVICE_DST}/cb_restore.lua"
   if [ -f "${DEVICE_SRC}/cb_restore.so" ]; then
     cp -f "${DEVICE_SRC}/cb_restore.so" "${DEVICE_DST}/cb_restore.so"

@@ -49,6 +49,11 @@ bool is_heavy_drumsep_v2_spec(const StemModelSpec& spec) {
           spec.filename.find("_f16w") != std::string::npos);
 }
 
+bool is_heavy_htdemucs_ft_spec(const StemModelSpec& spec) {
+  return spec.id == "htdemucs_ft" ||
+         spec.filename.find("htdemucs_ft") != std::string::npos;
+}
+
 void trim_heap_after_ort() {
 #if defined(__GLIBC__) && !defined(_WIN32)
   (void)::malloc_trim(0);
@@ -1796,6 +1801,9 @@ Result<SeparationOutput> separate_onnx_chunked(const StereoFloatBuffer& input,
 }
 
 std::uint64_t recommended_min_ram_bytes(const StemModelSpec& spec) {
+  if (is_heavy_htdemucs_ft_spec(spec)) {
+    return 2800ull * 1024ull * 1024ull;
+  }
   if (is_heavy_drumsep_v2_spec(spec)) {
     return 1800ull * 1024ull * 1024ull;
   }
@@ -1812,7 +1820,9 @@ OrtSessionPolicy compute_ort_session_policy(const StemModelSpec& spec, int reque
   OrtSessionPolicy p;
   p.disable_cpu_mem_arena = true;
   p.disable_mem_pattern = true;
-  p.intra_op_threads = is_heavy_drumsep_v2_spec(spec) ? 1 : std::clamp(requested_threads, 1, 4);
+  p.intra_op_threads = (is_heavy_drumsep_v2_spec(spec) || is_heavy_htdemucs_ft_spec(spec))
+                           ? 1
+                           : std::clamp(requested_threads, 1, 4);
   return p;
 }
 

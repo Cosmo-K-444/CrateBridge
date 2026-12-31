@@ -2210,21 +2210,37 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_width(u_msg, 524);
   lv_label_set_long_mode(u_msg, LV_LABEL_LONG_MODE_WRAP);
   lv_obj_align(u_msg, LV_ALIGN_TOP_LEFT, 0, 36);
+  modal_uninstall_msg_ = u_msg;
+
+  lv_obj_t* u_bar = lv_bar_create(umod);
+  lv_obj_set_size(u_bar, 524, 14);
+  lv_bar_set_range(u_bar, 0, 100);
+  lv_bar_set_value(u_bar, 0, LV_ANIM_OFF);
+  lv_obj_set_style_bg_color(u_bar, lv_color_hex(kColPanel), LV_PART_MAIN);
+  lv_obj_set_style_bg_color(u_bar, lv_color_hex(kColAccent), LV_PART_INDICATOR);
+  lv_obj_set_style_radius(u_bar, 3, LV_PART_MAIN);
+  lv_obj_set_style_radius(u_bar, 3, LV_PART_INDICATOR);
+  lv_obj_align(u_bar, LV_ALIGN_BOTTOM_LEFT, 0, -24);
+  lv_obj_set_hidden(u_bar, true);
+  modal_uninstall_bar_ = u_bar;
 
   lv_obj_t* u_keep = make_btn(umod, "Keep data & models", 196, 44, kColPanel, [](lv_event_t* e) {
     static_cast<AppUi*>(lv_event_get_user_data(e))->request_uninstall(false);
   }, this);
   lv_obj_align(u_keep, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+  modal_uninstall_keep_btn_ = u_keep;
 
   lv_obj_t* u_purge = make_btn(umod, "Delete all data", 172, 44, kColDanger, [](lv_event_t* e) {
     static_cast<AppUi*>(lv_event_get_user_data(e))->request_uninstall(true);
   }, this);
   lv_obj_align(u_purge, LV_ALIGN_BOTTOM_LEFT, 206, 0);
+  modal_uninstall_purge_btn_ = u_purge;
 
   lv_obj_t* u_can = make_btn(umod, "Cancel", 124, 44, kColBtn, [](lv_event_t* e) {
     static_cast<AppUi*>(lv_event_get_user_data(e))->hide_uninstall_modal();
   }, this);
   lv_obj_align(u_can, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+  modal_uninstall_cancel_btn_ = u_can;
 
   // 5) STEMS PANEL
   lv_obj_t* ps = make_center();
@@ -9330,6 +9346,7 @@ void AppUi::shutdown() {
     if (svc_.rawmidi) svc_.rawmidi->restore_qlink_bank_leds();
   }
   stop_update_thread();
+  if (uninstall_thread_.joinable()) uninstall_thread_.join();
   copy_cancel_requested_.store(true);
   copy_queue_.clear();
   copy_active_ = false;
@@ -9405,6 +9422,11 @@ void AppUi::shutdown() {
   settings_notif_sw_ = nullptr;
   settings_auto_sw_ = nullptr;
   modal_uninstall_ = nullptr;
+  modal_uninstall_msg_ = nullptr;
+  modal_uninstall_bar_ = nullptr;
+  modal_uninstall_keep_btn_ = nullptr;
+  modal_uninstall_purge_btn_ = nullptr;
+  modal_uninstall_cancel_btn_ = nullptr;
   play_btn_ = nullptr;
   play_btn_label_ = nullptr;
   loop_btn_ = nullptr;
@@ -10875,8 +10897,20 @@ void AppUi::rebuild_stems_models_modal() {
 #endif
 }
 
-void AppUi::start_stems_model_download(const std::string& model_id) {
+void AppUi::start_stems_model_download(const std::string& model_id, bool skip_ram_warn) {
   if (model_dl_active_.load()) return;
+  if (!skip_ram_warn && model_id == "htdemucs_ft") {
+    std::uint64_t total_ram = 0;
+    (void)read_available_ram_bytes(&total_ram);
+    constexpr std::uint64_t kFourHalfGiB = 4831838208ull;
+    if (total_ram > 0 && total_ram <= kFourHalfGiB) {
+      stems_pending_dl_model_id_ = model_id;
+      show_stems_confirm_modal(
+          "HTDemucs Fine-Tuned may cause a reboot on 4 GB models if RAM runs out.",
+          "Go Ahead", StemsGuardAction::None, false);
+      return;
+    }
+  }
   if (stems_runtime_spec_.files.empty() || stems_catalog_specs_.empty()) {
     ModelCatalog best = StemModelManager::load_best_cached_catalog();
     if (stems_runtime_spec_.files.empty()) stems_runtime_spec_ = std::move(best.runtime);
@@ -11595,6 +11629,7 @@ void AppUi::show_stems_confirm_modal(const std::string& msg, const std::string& 
 void AppUi::hide_stems_confirm_modal() {
   stems_guard_action_ = StemsGuardAction::None;
   stems_confirm_is_long_warn_ = false;
+  stems_pending_dl_model_id_.clear();
   stems_pending_nav_ = nullptr;
 #if CRATEBRIDGE_HAVE_LVGL
   if (modal_stems_confirm_) lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_stems_confirm_), true);
@@ -11603,6 +11638,8 @@ void AppUi::hide_stems_confirm_modal() {
 
 void AppUi::execute_stems_guard_continue() {
   const bool long_warn = stems_confirm_is_long_warn_;
+  std::string dl_id = std::move(stems_pending_dl_model_id_);
+  stems_pending_dl_model_id_.clear();
   auto pending = std::move(stems_pending_nav_);
   stems_pending_nav_ = nullptr;
   stems_guard_action_ = StemsGuardAction::None;
@@ -11610,6 +11647,10 @@ void AppUi::execute_stems_guard_continue() {
 #if CRATEBRIDGE_HAVE_LVGL
   if (modal_stems_confirm_) lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_stems_confirm_), true);
 #endif
+  if (!dl_id.empty()) {
+    start_stems_model_download(dl_id, true);
+    return;
+  }
   if (long_warn) {
     start_stems_separation(true);
     return;
@@ -12162,13 +12203,14 @@ void AppUi::start_update_download_or_apply() {
 
 void AppUi::show_uninstall_modal() {
 #if CRATEBRIDGE_HAVE_LVGL
-  if (!modal_uninstall_) return;
+  if (!modal_uninstall_ || uninstall_in_progress_) return;
   lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_uninstall_), false);
   lv_obj_move_foreground(static_cast<lv_obj_t*>(modal_uninstall_));
 #endif
 }
 
 void AppUi::hide_uninstall_modal() {
+  if (uninstall_in_progress_) return;
 #if CRATEBRIDGE_HAVE_LVGL
   if (modal_uninstall_) {
     lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_uninstall_), true);
@@ -12177,13 +12219,13 @@ void AppUi::hide_uninstall_modal() {
 }
 
 void AppUi::request_uninstall(bool purge_data) {
+  if (uninstall_in_progress_) return;
   if (has_active_or_queued_copies()) {
     hide_uninstall_modal();
     show_transient_status("Finish copies before uninstalling", 3000u);
     return;
   }
   stop_audio_playback();
-  hide_uninstall_modal();
   std::string ldir = !state_.launcher_dir.empty() ? state_.launcher_dir : boot_launcher_dir();
   std::string payload = std::string("mode=") + (purge_data ? "purge" : "keep") +
                         "\nlauncher_dir=" + ldir + "\n";
@@ -12192,11 +12234,89 @@ void AppUi::request_uninstall(bool purge_data) {
   }
   Error werr = atomic_write_text_file("/tmp/cratebridge.uninstall-request", payload);
   if (!werr.ok()) {
+    hide_uninstall_modal();
     show_error_status("Uninstall request failed: " + werr.message);
     return;
   }
+
   uninstall_purge_ = purge_data;
-  uninstall_exit_requested_ = true;
+  uninstall_in_progress_ = true;
+
+  std::vector<std::shared_ptr<RemoteSource>> closing_sources;
+  closing_sources.reserve(mounted_sources_.size());
+  for (auto& kv : mounted_sources_) {
+    state_.health.mark_profile_disconnected(kv.first);
+    if (kv.second) closing_sources.push_back(std::move(kv.second));
+  }
+  mounted_sources_.clear();
+  active_profile_id_.clear();
+
+#if CRATEBRIDGE_HAVE_LVGL
+  if (modal_uninstall_) {
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_uninstall_), false);
+    lv_obj_move_foreground(static_cast<lv_obj_t*>(modal_uninstall_));
+  }
+  if (modal_uninstall_keep_btn_) {
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_uninstall_keep_btn_), true);
+  }
+  if (modal_uninstall_purge_btn_) {
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_uninstall_purge_btn_), true);
+  }
+  if (modal_uninstall_cancel_btn_) {
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_uninstall_cancel_btn_), true);
+  }
+  if (modal_uninstall_msg_) {
+    lv_label_set_text(static_cast<lv_obj_t*>(modal_uninstall_msg_), "Stopping services...");
+  }
+  if (modal_uninstall_bar_) {
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_uninstall_bar_), false);
+    lv_bar_set_value(static_cast<lv_obj_t*>(modal_uninstall_bar_), 20, LV_ANIM_OFF);
+  }
+#endif
+
+  if (uninstall_thread_.joinable()) uninstall_thread_.join();
+  auto closing_ptr = std::make_shared<std::vector<std::shared_ptr<RemoteSource>>>(
+      std::move(closing_sources));
+  uninstall_thread_ = std::thread([this, closing_ptr]() {
+    closing_ptr->clear();
+#ifndef _WIN32
+    std::error_code sec;
+    if (fs::exists("/run/systemd/system/cratebridge-daemon.service", sec)) {
+      (void)std::system("systemctl stop cratebridge-daemon.service >/dev/null 2>&1");
+    }
+#endif
+    std::this_thread::sleep_for(std::chrono::milliseconds(180));
+    post_ui_update([this]() {
+#if CRATEBRIDGE_HAVE_LVGL
+      if (modal_uninstall_msg_) {
+        lv_label_set_text(static_cast<lv_obj_t*>(modal_uninstall_msg_), "Removing add-ins...");
+      }
+      if (modal_uninstall_bar_) {
+        lv_bar_set_value(static_cast<lv_obj_t*>(modal_uninstall_bar_), 55, LV_ANIM_OFF);
+      }
+#endif
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    post_ui_update([this]() {
+#if CRATEBRIDGE_HAVE_LVGL
+      if (modal_uninstall_msg_) {
+        lv_label_set_text(static_cast<lv_obj_t*>(modal_uninstall_msg_), "Cleaning up CrateBridge...");
+      }
+      if (modal_uninstall_bar_) {
+        lv_bar_set_value(static_cast<lv_obj_t*>(modal_uninstall_bar_), 95, LV_ANIM_OFF);
+      }
+#endif
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(220));
+    post_ui_update([this]() {
+#if CRATEBRIDGE_HAVE_LVGL
+      if (modal_uninstall_bar_) {
+        lv_bar_set_value(static_cast<lv_obj_t*>(modal_uninstall_bar_), 100, LV_ANIM_OFF);
+      }
+#endif
+      uninstall_exit_requested_ = true;
+    });
+  });
 }
 
 void AppUi::open_settings_export_picker() {
