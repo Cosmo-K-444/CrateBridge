@@ -500,10 +500,10 @@ struct DaemonContext {
       if (f.is_local) {
         if (f.local_root.empty()) continue;
         pf.group_key = "local:" + f.local_root;
-        std::string raw_mount = (f.local_root == "/storage")
+        std::string raw_mount = (f.local_root == "/storage" || f.local_root == "/nvme")
                                     ? std::string("User")
-                                    : ((f.local_root == "/nvme")
-                                           ? std::string("Internal")
+                                    : ((f.local_root == "/synths")
+                                           ? std::string("System")
                                            : fs::path(f.local_root).filename().string());
         if (raw_mount.empty()) raw_mount = "local";
         pf.mount_label = cratebridge::vfs::normalize_favorites_mount_label(raw_mount);

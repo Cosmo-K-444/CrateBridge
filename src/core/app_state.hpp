@@ -52,6 +52,7 @@ struct SampleTrimSpot {
 
 struct AppSettings {
   bool show_hidden = false;
+  bool show_system_drive = false;
   bool follow_external_symlinks = false;
   std::uint64_t cache_max_bytes = 256ull * 1024ull * 1024ull;
   std::uint16_t web_companion_port = 8765;

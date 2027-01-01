@@ -26,7 +26,7 @@ class LocalSource : public RemoteSource {
   LocalSource() = default;
   explicit LocalSource(std::string explicit_root, std::string label = "Local Storage");
 
-  static std::vector<LocalDriveInfo> discover_drives();
+  static std::vector<LocalDriveInfo> discover_drives(bool include_system = false);
 
   SourceKind kind() const override { return SourceKind::Local; }
   std::string display_name() const override { return label_; }

@@ -396,11 +396,13 @@ std::string WebCompanionServer::resolve_screenshots_dir() const {
 
 std::vector<WebCompanionServer::DriveEntry> WebCompanionServer::current_drives() const {
   DrivesDiscoverer disc;
+  bool inc_sys = false;
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
     disc = drive_discoverer_;
+    inc_sys = state_.settings.show_system_drive;
   }
-  std::vector<LocalDriveInfo> raw = disc ? disc() : LocalSource::discover_drives();
+  std::vector<LocalDriveInfo> raw = disc ? disc() : LocalSource::discover_drives(inc_sys);
   std::vector<DriveEntry> out;
   std::vector<std::string> seen;
   for (const auto& d : raw) {

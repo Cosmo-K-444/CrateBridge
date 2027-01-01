@@ -7,6 +7,7 @@
 #include <fstream>
 #include <set>
 #if defined(__linux__)
+#include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
 #endif
@@ -37,9 +38,19 @@ std::int64_t file_time_to_unix(const fs::file_time_type& ft) {
 LocalSource::LocalSource(std::string explicit_root, std::string label)
     : root_path_(std::move(explicit_root)), label_(std::move(label)) {}
 
-std::vector<LocalDriveInfo> LocalSource::discover_drives() {
+std::vector<LocalDriveInfo> LocalSource::discover_drives(bool include_system) {
   std::vector<LocalDriveInfo> drives;
 #if defined(__linux__)
+  struct stat root_st{};
+  const bool have_root_st = (::stat("/", &root_st) == 0);
+  auto is_distinct_mount = [&](const char* p) -> bool {
+    std::error_code ec;
+    if (!fs::exists(p, ec) || !fs::is_directory(p, ec)) return false;
+    struct stat st{};
+    if (::stat(p, &st) != 0) return false;
+    if (have_root_st && st.st_dev == root_st.st_dev) return false;
+    return true;
+  };
   std::set<std::string> seen_canon;
   auto add_candidate = [&](const std::string& label, const std::string& path) {
     std::error_code ec;
@@ -52,7 +63,9 @@ std::vector<LocalDriveInfo> LocalSource::discover_drives() {
     info.label = label;
     info.mount_path = path;
     info.present = true;
-    info.volume_id = (path == "/storage" || path == "/nvme") ? std::string("user") : label;
+    info.volume_id = (path == "/storage" || path == "/nvme")
+                         ? std::string("user")
+                         : ((path == "/synths") ? std::string("system") : label);
     struct statvfs vfs{};
     const bool ro_vfs = (::statvfs(path.c_str(), &vfs) == 0 && (vfs.f_flag & ST_RDONLY) != 0);
     const bool no_write = (::access(path.c_str(), W_OK | X_OK) != 0);
@@ -89,29 +102,28 @@ std::vector<LocalDriveInfo> LocalSource::discover_drives() {
   };
   scan_parent("/media");
   scan_parent("/mnt");
-  const std::size_t pre_nvme_count = drives.size();
-  add_candidate("Internal", "/nvme");
-  const bool have_writable_nvme =
-      (drives.size() > pre_nvme_count && !drives.back().read_only);
-  std::error_code st_ec;
-  const bool skip_empty_ro_storage =
-      have_writable_nvme && fs::exists("/storage", st_ec) &&
-      fs::is_directory("/storage", st_ec) && fs::is_empty("/storage", st_ec) &&
-      (::access("/storage", W_OK | X_OK) != 0);
-  if (!skip_empty_ro_storage) {
+  if (is_distinct_mount("/nvme")) {
+    add_candidate("User", "/nvme");
+  }
+  if (is_distinct_mount("/storage")) {
     add_candidate("User", "/storage");
+  }
+  if (include_system && is_distinct_mount("/synths")) {
+    add_candidate("System", "/synths");
   }
 
   // Also check legacy fixed MPC paths (deduplicated via canonical path).
   struct Candidate { const char* label; const char* path; };
   const Candidate legacy[] = {
-      {"Internal", "/media/az01-internal"},
+      {"User", "/media/az01-internal"},
       {"SD Card", "/media/az01-sd"},
       {"USB / External", "/media/az01-usb"},
       {"NVMe", "/media/az01-nvme"},
   };
   for (const auto& c : legacy) {
-    add_candidate(c.label, c.path);
+    if (is_distinct_mount(c.path)) {
+      add_candidate(c.label, c.path);
+    }
   }
 #else
   LocalDriveInfo host;

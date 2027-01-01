@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <complex>
 #include <cstdint>
 #include <string>
@@ -68,6 +69,34 @@ void apply_wiener_masks(const StftComplexGrid& mix,
                         const std::vector<std::vector<float>>& stem_mags_r,
                         std::size_t model_bins,
                         std::vector<StftComplexGrid>& out_grids);
+
+enum class SpleeterTensorLayout {
+  ChanWindowsTF,  // [2, W, T, F] (e.g. spleeter_5stems: {2, -1, 512, 1024})
+  ChanWindowsFT,  // [2, W, F, T]
+  BatchChanTF,    // [1, 2, T, F]
+  BatchChanFT,    // [1, 2, F, T]
+  BatchTFC,       // [1, T, F, 2]
+};
+
+struct SpleeterTensorSpec {
+  SpleeterTensorLayout layout = SpleeterTensorLayout::BatchTFC;
+  std::size_t dim_t = 512;
+  std::size_t dim_f = 1024;
+  std::array<int64_t, 4> shape{1, 512, 1024, 2};
+};
+
+SpleeterTensorSpec resolve_spleeter_tensor_spec(const std::vector<int64_t>& in_shape,
+                                                std::size_t n_frames);
+void pack_spleeter_stft_segment(const StftComplexGrid& mix,
+                                const SpleeterTensorSpec& tspec,
+                                std::size_t start_frame,
+                                std::vector<float>& out_data);
+void accumulate_spleeter_stem_output(const float* stem_slice,
+                                     const SpleeterTensorSpec& tspec,
+                                     std::size_t start_frame,
+                                     std::size_t t_valid,
+                                     std::vector<float>& out_mag_l,
+                                     std::vector<float>& out_mag_r);
 
 // Memory & ORT session policy helpers (hardened for 4 GB panic_on_oom targets).
 struct OrtSessionPolicy {

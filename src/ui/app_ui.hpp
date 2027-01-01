@@ -503,6 +503,7 @@ class AppUi {
 
   void update_settings_ui();
   void refresh_reboot_mpc_modal();
+  std::vector<LocalDriveInfo> discover_ui_drives() const;
   void stop_update_thread();
 
   AppState& state_;
@@ -945,6 +946,7 @@ class AppUi {
   void* settings_apply_btn_label_ = nullptr;
   void* settings_notif_sw_ = nullptr;
   void* settings_auto_sw_ = nullptr;
+  void* settings_show_system_sw_ = nullptr;
   void* modal_uninstall_ = nullptr;
   void* modal_uninstall_msg_ = nullptr;
   void* modal_uninstall_bar_ = nullptr;

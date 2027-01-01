@@ -320,7 +320,7 @@ std::string sanitize_favorites_segment(const std::string& raw) {
 std::string normalize_favorites_mount_label(const std::string& raw_label) {
   std::string clean = sanitize_favorites_segment(raw_label);
   std::string low = to_lower(clean);
-  if (low == "storage") return "User";
+  if (low == "storage" || low == "nvme") return "User";
   return clean;
 }
 

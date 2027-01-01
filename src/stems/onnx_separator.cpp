@@ -575,6 +575,109 @@ void apply_wiener_masks(const StftComplexGrid& mix,
   }
 }
 
+SpleeterTensorSpec resolve_spleeter_tensor_spec(const std::vector<int64_t>& in_shape,
+                                                std::size_t n_frames) {
+  SpleeterTensorSpec sp;
+  const auto is_freq_dim = [](int64_t d) { return d == 1024 || d == 1536 || d == 2049; };
+  const std::size_t dyn_t = std::max<std::size_t>(512, n_frames);
+  if (in_shape.size() == 4) {
+    if (in_shape[0] == 2) {
+      if (is_freq_dim(in_shape[2])) {
+        sp.layout = SpleeterTensorLayout::ChanWindowsFT;
+        sp.dim_f = static_cast<std::size_t>(in_shape[2]);
+        sp.dim_t = (in_shape[3] > 0) ? static_cast<std::size_t>(in_shape[3]) : dyn_t;
+        sp.shape = {2, 1, static_cast<int64_t>(sp.dim_f), static_cast<int64_t>(sp.dim_t)};
+      } else {
+        sp.layout = SpleeterTensorLayout::ChanWindowsTF;
+        sp.dim_t = (in_shape[2] > 0) ? static_cast<std::size_t>(in_shape[2]) : dyn_t;
+        sp.dim_f = (in_shape[3] > 0) ? static_cast<std::size_t>(in_shape[3]) : 1024u;
+        sp.shape = {2, 1, static_cast<int64_t>(sp.dim_t), static_cast<int64_t>(sp.dim_f)};
+      }
+      return sp;
+    }
+    if (in_shape[1] == 2) {
+      if (is_freq_dim(in_shape[2])) {
+        sp.layout = SpleeterTensorLayout::BatchChanFT;
+        sp.dim_f = static_cast<std::size_t>(in_shape[2]);
+        sp.dim_t = (in_shape[3] > 0) ? static_cast<std::size_t>(in_shape[3]) : dyn_t;
+        sp.shape = {1, 2, static_cast<int64_t>(sp.dim_f), static_cast<int64_t>(sp.dim_t)};
+      } else {
+        sp.layout = SpleeterTensorLayout::BatchChanTF;
+        sp.dim_t = (in_shape[2] > 0) ? static_cast<std::size_t>(in_shape[2]) : dyn_t;
+        sp.dim_f = (in_shape[3] > 0) ? static_cast<std::size_t>(in_shape[3]) : 1024u;
+        sp.shape = {1, 2, static_cast<int64_t>(sp.dim_t), static_cast<int64_t>(sp.dim_f)};
+      }
+      return sp;
+    }
+    if (in_shape[3] == 2) {
+      sp.layout = SpleeterTensorLayout::BatchTFC;
+      sp.dim_t = (in_shape[1] > 0) ? static_cast<std::size_t>(in_shape[1]) : dyn_t;
+      sp.dim_f = (in_shape[2] > 0) ? static_cast<std::size_t>(in_shape[2]) : 1024u;
+      sp.shape = {1, static_cast<int64_t>(sp.dim_t), static_cast<int64_t>(sp.dim_f), 2};
+      return sp;
+    }
+  }
+  return sp;
+}
+
+void pack_spleeter_stft_segment(const StftComplexGrid& mix,
+                                const SpleeterTensorSpec& tspec,
+                                std::size_t start_frame,
+                                std::vector<float>& out_data) {
+  out_data.assign(2u * tspec.dim_t * tspec.dim_f, 0.0f);
+  const std::size_t t_valid =
+      (start_frame < mix.n_frames) ? std::min(tspec.dim_t, mix.n_frames - start_frame) : 0u;
+  const std::size_t f_lim = std::min(tspec.dim_f, mix.n_bins);
+  const bool chan_first = (tspec.layout != SpleeterTensorLayout::BatchTFC);
+  const bool t_first = (tspec.layout != SpleeterTensorLayout::ChanWindowsFT &&
+                        tspec.layout != SpleeterTensorLayout::BatchChanFT);
+  const std::size_t chan_stride = tspec.dim_t * tspec.dim_f;
+  for (std::size_t t = 0; t < t_valid; ++t) {
+    for (std::size_t f = 0; f < f_lim; ++f) {
+      const float ml = std::abs(mix.left[(start_frame + t) * mix.n_bins + f]);
+      const float mr = std::abs(mix.right[(start_frame + t) * mix.n_bins + f]);
+      if (chan_first && t_first) {
+        out_data[t * tspec.dim_f + f] = ml;
+        out_data[chan_stride + t * tspec.dim_f + f] = mr;
+      } else if (chan_first) {
+        out_data[f * tspec.dim_t + t] = ml;
+        out_data[chan_stride + f * tspec.dim_t + t] = mr;
+      } else {
+        out_data[(t * tspec.dim_f + f) * 2u] = ml;
+        out_data[(t * tspec.dim_f + f) * 2u + 1u] = mr;
+      }
+    }
+  }
+}
+
+void accumulate_spleeter_stem_output(const float* stem_slice,
+                                     const SpleeterTensorSpec& tspec,
+                                     std::size_t start_frame,
+                                     std::size_t t_valid,
+                                     std::vector<float>& out_mag_l,
+                                     std::vector<float>& out_mag_r) {
+  if (!stem_slice) return;
+  const bool chan_first = (tspec.layout != SpleeterTensorLayout::BatchTFC);
+  const bool t_first = (tspec.layout != SpleeterTensorLayout::ChanWindowsFT &&
+                        tspec.layout != SpleeterTensorLayout::BatchChanFT);
+  const std::size_t chan_stride = tspec.dim_t * tspec.dim_f;
+  for (std::size_t t = 0; t < t_valid; ++t) {
+    for (std::size_t f = 0; f < tspec.dim_f; ++f) {
+      const std::size_t midx = (start_frame + t) * tspec.dim_f + f;
+      if (chan_first && t_first) {
+        out_mag_l[midx] += stem_slice[t * tspec.dim_f + f];
+        out_mag_r[midx] += stem_slice[chan_stride + t * tspec.dim_f + f];
+      } else if (chan_first) {
+        out_mag_l[midx] += stem_slice[f * tspec.dim_t + t];
+        out_mag_r[midx] += stem_slice[chan_stride + f * tspec.dim_t + t];
+      } else {
+        out_mag_l[midx] += stem_slice[(t * tspec.dim_f + f) * 2u];
+        out_mag_r[midx] += stem_slice[(t * tspec.dim_f + f) * 2u + 1u];
+      }
+    }
+  }
+}
+
 bool parse_proc_meminfo_bytes(const std::string& meminfo_text,
                               std::uint64_t& out_avail_bytes,
                               std::uint64_t* out_total_bytes) {
@@ -1405,31 +1508,13 @@ Result<SeparationOutput> run_spleeter_single_session(
     return Result<SeparationOutput>::success(std::move(out));
   }
 
-  // Case 2: STFT magnitude spectrogram [B, 2, T, F] / [B, T, F, 2] / [B, 2, F, T]
+  // Case 2: STFT magnitude spectrogram [2, W, T, F] / [B, 2, T, F] / [B, 2, F, T] / [B, T, F, 2]
   const std::size_t n_fft = 4096;
   const std::size_t hop = 1024;
   StftComplexGrid mix = compute_stft_stereo(input, n_fft, hop, true, false);
-  bool t_first = true;
-  bool chan_first = (in_shape.size() == 4 && in_shape[1] == 2);
-  std::size_t dim_t = 512;
-  std::size_t dim_f = 1024;
-  if (in_shape.size() == 4) {
-    if (chan_first) {
-      if (in_shape[2] == 1024 || in_shape[2] == 1536 || in_shape[2] == 2049) {
-        t_first = false;
-        dim_f = static_cast<std::size_t>(in_shape[2]);
-        dim_t = (in_shape[3] > 0) ? static_cast<std::size_t>(in_shape[3]) : std::max<std::size_t>(512, mix.n_frames);
-      } else {
-        t_first = true;
-        dim_t = (in_shape[2] > 0) ? static_cast<std::size_t>(in_shape[2]) : std::max<std::size_t>(512, mix.n_frames);
-        dim_f = (in_shape[3] > 0) ? static_cast<std::size_t>(in_shape[3]) : 1024u;
-      }
-    } else if (in_shape[3] == 2) {
-      t_first = true;
-      dim_t = (in_shape[1] > 0) ? static_cast<std::size_t>(in_shape[1]) : std::max<std::size_t>(512, mix.n_frames);
-      dim_f = (in_shape[2] > 0) ? static_cast<std::size_t>(in_shape[2]) : 1024u;
-    }
-  }
+  const SpleeterTensorSpec tspec = resolve_spleeter_tensor_spec(in_shape, mix.n_frames);
+  const std::size_t dim_t = tspec.dim_t;
+  const std::size_t dim_f = tspec.dim_f;
 
   std::vector<std::vector<float>> mags_l(n_stems, std::vector<float>(mix.n_frames * dim_f, 0.0f));
   std::vector<std::vector<float>> mags_r(n_stems, std::vector<float>(mix.n_frames * dim_f, 0.0f));
@@ -1450,32 +1535,8 @@ Result<SeparationOutput> run_spleeter_single_session(
 
     TensorIO in_t;
     in_t.name = sess.in_names[0];
-    if (chan_first && t_first) {
-      in_t.shape = {1, 2, static_cast<int64_t>(dim_t), static_cast<int64_t>(dim_f)};
-    } else if (chan_first && !t_first) {
-      in_t.shape = {1, 2, static_cast<int64_t>(dim_f), static_cast<int64_t>(dim_t)};
-    } else {
-      in_t.shape = {1, static_cast<int64_t>(dim_t), static_cast<int64_t>(dim_f), 2};
-    }
-    in_t.data.assign(2u * dim_t * dim_f, 0.0f);
-
-    const std::size_t f_lim = std::min(dim_f, mix.n_bins);
-    for (std::size_t t = 0; t < t_valid; ++t) {
-      for (std::size_t f = 0; f < f_lim; ++f) {
-        float ml = std::abs(mix.left[(tf0 + t) * mix.n_bins + f]);
-        float mr = std::abs(mix.right[(tf0 + t) * mix.n_bins + f]);
-        if (chan_first && t_first) {
-          in_t.data[t * dim_f + f] = ml;
-          in_t.data[dim_t * dim_f + t * dim_f + f] = mr;
-        } else if (chan_first && !t_first) {
-          in_t.data[f * dim_t + t] = ml;
-          in_t.data[dim_f * dim_t + f * dim_t + t] = mr;
-        } else {
-          in_t.data[(t * dim_f + f) * 2u] = ml;
-          in_t.data[(t * dim_f + f) * 2u + 1u] = mr;
-        }
-      }
-    }
+    in_t.shape.assign(tspec.shape.begin(), tspec.shape.end());
+    pack_spleeter_stft_segment(mix, tspec, tf0, in_t.data);
 
     std::vector<TensorIO> outs;
     if (auto e = sess.run({std::move(in_t)}, outs); !e.ok()) {
@@ -1493,22 +1554,7 @@ Result<SeparationOutput> run_spleeter_single_session(
       } else if (outs.size() == 1 && outs[0].data.size() >= n_stems * plane) {
         p = outs[0].data.data() + s * plane;
       }
-      if (!p) continue;
-      for (std::size_t t = 0; t < t_valid; ++t) {
-        for (std::size_t f = 0; f < dim_f; ++f) {
-          std::size_t midx = (tf0 + t) * dim_f + f;
-          if (chan_first && t_first) {
-            mags_l[s][midx] += p[t * dim_f + f];
-            mags_r[s][midx] += p[dim_t * dim_f + t * dim_f + f];
-          } else if (chan_first && !t_first) {
-            mags_l[s][midx] += p[f * dim_t + t];
-            mags_r[s][midx] += p[dim_f * dim_t + f * dim_t + t];
-          } else {
-            mags_l[s][midx] += p[(t * dim_f + f) * 2u];
-            mags_r[s][midx] += p[(t * dim_f + f) * 2u + 1u];
-          }
-        }
-      }
+      accumulate_spleeter_stem_output(p, tspec, tf0, t_valid, mags_l[s], mags_r[s]);
     }
     for (std::size_t t = 0; t < t_valid; ++t) {
       mag_w[tf0 + t] += 1.0f;
@@ -1583,26 +1629,9 @@ Result<SeparationOutput> run_spleeter4_multi_adapter(
     }
     StemModelSpec single = spec;
     single.stem_ids = {kOrder[s]};
-    const auto& in_shape = sub.in_shapes[0];
-    bool chan_first = (in_shape.size() == 4 && in_shape[1] == 2);
-    bool t_first = true;
-    std::size_t dim_t = 512;
-    std::size_t dim_f = 1024;
-    if (in_shape.size() == 4) {
-      if (chan_first) {
-        if (in_shape[2] == 1024 || in_shape[2] == 1536 || in_shape[2] == 2049) {
-          t_first = false;
-          dim_f = static_cast<std::size_t>(in_shape[2]);
-          dim_t = (in_shape[3] > 0) ? static_cast<std::size_t>(in_shape[3]) : std::max<std::size_t>(512, mix.n_frames);
-        } else {
-          dim_t = (in_shape[2] > 0) ? static_cast<std::size_t>(in_shape[2]) : std::max<std::size_t>(512, mix.n_frames);
-          dim_f = (in_shape[3] > 0) ? static_cast<std::size_t>(in_shape[3]) : 1024u;
-        }
-      } else if (in_shape[3] == 2) {
-        dim_t = (in_shape[1] > 0) ? static_cast<std::size_t>(in_shape[1]) : std::max<std::size_t>(512, mix.n_frames);
-        dim_f = (in_shape[2] > 0) ? static_cast<std::size_t>(in_shape[2]) : 1024u;
-      }
-    }
+    const SpleeterTensorSpec tspec = resolve_spleeter_tensor_spec(sub.in_shapes[0], mix.n_frames);
+    const std::size_t dim_t = tspec.dim_t;
+    const std::size_t dim_f = tspec.dim_f;
     model_bins = dim_f;
     mags_l[s].assign(mix.n_frames * dim_f, 0.0f);
     mags_r[s].assign(mix.n_frames * dim_f, 0.0f);
@@ -1617,52 +1646,17 @@ Result<SeparationOutput> run_spleeter4_multi_adapter(
       const std::size_t t_valid = std::min(dim_t, mix.n_frames - tf0);
       TensorIO in_t;
       in_t.name = sub.in_names[0];
-      if (chan_first && t_first) {
-        in_t.shape = {1, 2, static_cast<int64_t>(dim_t), static_cast<int64_t>(dim_f)};
-      } else if (chan_first && !t_first) {
-        in_t.shape = {1, 2, static_cast<int64_t>(dim_f), static_cast<int64_t>(dim_t)};
-      } else {
-        in_t.shape = {1, static_cast<int64_t>(dim_t), static_cast<int64_t>(dim_f), 2};
-      }
-      in_t.data.assign(2u * dim_t * dim_f, 0.0f);
-      const std::size_t f_lim = std::min(dim_f, mix.n_bins);
-      for (std::size_t t = 0; t < t_valid; ++t) {
-        for (std::size_t f = 0; f < f_lim; ++f) {
-          float ml = std::abs(mix.left[(tf0 + t) * mix.n_bins + f]);
-          float mr = std::abs(mix.right[(tf0 + t) * mix.n_bins + f]);
-          if (chan_first && t_first) {
-            in_t.data[t * dim_f + f] = ml;
-            in_t.data[dim_t * dim_f + t * dim_f + f] = mr;
-          } else if (chan_first && !t_first) {
-            in_t.data[f * dim_t + t] = ml;
-            in_t.data[dim_f * dim_t + f * dim_t + t] = mr;
-          } else {
-            in_t.data[(t * dim_f + f) * 2u] = ml;
-            in_t.data[(t * dim_f + f) * 2u + 1u] = mr;
-          }
-        }
-      }
+      in_t.shape.assign(tspec.shape.begin(), tspec.shape.end());
+      pack_spleeter_stft_segment(mix, tspec, tf0, in_t.data);
 
       std::vector<TensorIO> outs;
       if (auto e = sub.run({std::move(in_t)}, outs); !e.ok()) {
         return Result<SeparationOutput>::failure(e);
       }
       if (outs.empty() || outs[0].data.size() < 2u * dim_t * dim_f) continue;
-      const float* p = outs[0].data.data();
+      accumulate_spleeter_stem_output(
+          outs[0].data.data(), tspec, tf0, t_valid, mags_l[s], mags_r[s]);
       for (std::size_t t = 0; t < t_valid; ++t) {
-        for (std::size_t f = 0; f < dim_f; ++f) {
-          std::size_t midx = (tf0 + t) * dim_f + f;
-          if (chan_first && t_first) {
-            mags_l[s][midx] += p[t * dim_f + f];
-            mags_r[s][midx] += p[dim_t * dim_f + t * dim_f + f];
-          } else if (chan_first && !t_first) {
-            mags_l[s][midx] += p[f * dim_t + t];
-            mags_r[s][midx] += p[dim_f * dim_t + f * dim_t + t];
-          } else {
-            mags_l[s][midx] += p[(t * dim_f + f) * 2u];
-            mags_r[s][midx] += p[(t * dim_f + f) * 2u + 1u];
-          }
-        }
         mag_w[tf0 + t] += 1.0f;
       }
       if (tf0 + dim_t >= mix.n_frames) break;

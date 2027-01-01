@@ -1122,6 +1122,7 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(!vfs::is_favorites_root_write_blocked("Favorites/StudioNAS/Drums/new.wav"));
     CHECK(vfs::normalize_favorites_mount_label("storage") == "User");
     CHECK(vfs::normalize_favorites_mount_label("Storage") == "User");
+    CHECK(vfs::normalize_favorites_mount_label("nvme") == "User");
     CHECK(vfs::normalize_favorites_mount_label("StudioNAS") == "StudioNAS");
     CHECK(vfs::sanitize_favorites_segment("  ../Bad:Name*  ") == "_Bad_Name_");
     CHECK(vfs::sanitize_favorites_segment("..") == "");
@@ -3169,6 +3170,36 @@ void test_vault_controls_ui_web_and_kit_builder() {
         std::vector<StftComplexGrid> wgrids;
         apply_wiener_masks(mdx_stft, ml, mr, 1024, wgrids);
         CHECK(wgrids.size() == 2 && wgrids[0].left.size() == mdx_stft.left.size());
+
+        // Spleeter 5-stem tensor layout [2, windows, 512, 1024] + legacy variants & L/R pack/accumulate.
+        {
+          auto sp5 = resolve_spleeter_tensor_spec({2, -1, 512, 1024}, mdx_stft.n_frames);
+          CHECK(sp5.layout == SpleeterTensorLayout::ChanWindowsTF);
+          CHECK(sp5.shape[0] == 2 && sp5.shape[1] == 1 && sp5.shape[2] == 512 && sp5.shape[3] == 1024);
+          std::vector<float> seg_in;
+          pack_spleeter_stft_segment(mdx_stft, sp5, 0, seg_in);
+          CHECK(seg_in.size() == 2u * 512u * 1024u);
+          const std::size_t f_bin = 12;
+          const std::size_t t_idx = std::min<std::size_t>(2, mdx_stft.n_frames - 1);
+          CHECK(std::fabs(seg_in[t_idx * 1024u + f_bin] -
+                          std::abs(mdx_stft.left[t_idx * mdx_stft.n_bins + f_bin])) < 1e-5f);
+          CHECK(std::fabs(seg_in[512u * 1024u + t_idx * 1024u + f_bin] -
+                          std::abs(mdx_stft.right[t_idx * mdx_stft.n_bins + f_bin])) < 1e-5f);
+          std::vector<float> acc_l(mdx_stft.n_frames * 1024u, 0.0f);
+          std::vector<float> acc_r(mdx_stft.n_frames * 1024u, 0.0f);
+          accumulate_spleeter_stem_output(seg_in.data(), sp5, 0, mdx_stft.n_frames, acc_l, acc_r);
+          CHECK(std::fabs(acc_l[t_idx * 1024u + f_bin] -
+                          std::abs(mdx_stft.left[t_idx * mdx_stft.n_bins + f_bin])) < 1e-5f);
+          CHECK(std::fabs(acc_r[t_idx * 1024u + f_bin] -
+                          std::abs(mdx_stft.right[t_idx * mdx_stft.n_bins + f_bin])) < 1e-5f);
+
+          auto sp_bcf = resolve_spleeter_tensor_spec({1, 2, 1024, 512}, mdx_stft.n_frames);
+          CHECK(sp_bcf.layout == SpleeterTensorLayout::BatchChanFT);
+          CHECK(sp_bcf.shape[0] == 1 && sp_bcf.shape[1] == 2 && sp_bcf.shape[2] == 1024 && sp_bcf.shape[3] == 512);
+          auto sp_btf = resolve_spleeter_tensor_spec({1, 512, 1024, 2}, mdx_stft.n_frames);
+          CHECK(sp_btf.layout == SpleeterTensorLayout::BatchTFC);
+          CHECK(sp_btf.shape[0] == 1 && sp_btf.shape[1] == 512 && sp_btf.shape[2] == 1024 && sp_btf.shape[3] == 2);
+        }
       }
 
       // Missing saved folder walks up cleanly to nearest parent; missing drive falls back cleanly.
@@ -3616,12 +3647,15 @@ void test_vault_controls_ui_web_and_kit_builder() {
           AppSettings uset;
           CHECK(uset.update_notifications == true);
           CHECK(uset.auto_update == false);
+          CHECK(uset.show_system_drive == false);
           uset.update_notifications = false;
           uset.auto_update = true;
+          uset.show_system_drive = true;
           auto upath = (tmp / "updater_settings.json").string();
           CHECK(uset.save_to_file(upath).ok());
           auto uloaded = AppSettings::load_from_file(upath);
-          CHECK(uloaded.ok() && !uloaded.value.update_notifications && uloaded.value.auto_update);
+          CHECK(uloaded.ok() && !uloaded.value.update_notifications &&
+                uloaded.value.auto_update && uloaded.value.show_system_drive);
 
           // Stage verification with injected download + extract runners.
           fs::path ldir = tmp / "upd_launcher";

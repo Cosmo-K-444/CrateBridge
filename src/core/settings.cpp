@@ -22,6 +22,7 @@ SourceKind kind_from_json(const std::string& s) {
 std::string AppSettings::to_json_string() const {
   json j;
   j["show_hidden"] = show_hidden;
+  j["show_system_drive"] = show_system_drive;
   j["follow_external_symlinks"] = follow_external_symlinks;
   j["cache_max_bytes"] = cache_max_bytes;
   j["web_companion_port"] = web_companion_port;
@@ -136,6 +137,7 @@ Result<AppSettings> AppSettings::from_json_string(const std::string& json_text) 
 
   AppSettings s;
   s.show_hidden = j.value("show_hidden", false);
+  s.show_system_drive = j.value("show_system_drive", false);
   s.follow_external_symlinks = j.value("follow_external_symlinks", false);
   s.cache_max_bytes = j.value("cache_max_bytes", s.cache_max_bytes);
   s.web_companion_port = j.value("web_companion_port", s.web_companion_port);

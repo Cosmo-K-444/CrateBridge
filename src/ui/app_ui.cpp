@@ -2095,7 +2095,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_align(shdr, LV_ALIGN_TOP_LEFT, 0, 0);
 
   lv_obj_t* scard = lv_obj_create(pset);
-  lv_obj_set_size(scard, kMainW2 - 24, 292);
+  lv_obj_set_size(scard, kMainW2 - 24, 338);
   lv_obj_align(scard, LV_ALIGN_TOP_LEFT, 0, 44);
   lv_obj_set_style_bg_color(scard, lv_color_hex(kColCardHi), 0);
   lv_obj_set_style_bg_grad_color(scard, lv_color_hex(kColCard), 0);
@@ -2181,20 +2181,42 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   }, LV_EVENT_VALUE_CHANGED, this);
   settings_auto_sw_ = sa_sw;
 
+  lv_obj_t* ssys_lbl = make_lbl(scard, "Show System", kColText);
+  lv_obj_set_style_text_font(ssys_lbl, &lv_font_montserrat_18, 0);
+  lv_obj_align(ssys_lbl, LV_ALIGN_TOP_LEFT, 0, 270);
+
+  lv_obj_t* ssys_sw = lv_switch_create(scard);
+  style_switch_crimson(ssys_sw);
+  if (state_.settings.show_system_drive) lv_obj_add_state(ssys_sw, LV_STATE_CHECKED);
+  else lv_obj_remove_state(ssys_sw, LV_STATE_CHECKED);
+  lv_obj_align(ssys_sw, LV_ALIGN_TOP_LEFT, 260, 266);
+  lv_obj_add_event_cb(ssys_sw, [](lv_event_t* e) {
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    self->state_.settings.show_system_drive =
+        lv_obj_has_state(static_cast<lv_obj_t*>(self->settings_show_system_sw_), LV_STATE_CHECKED);
+    self->persist_settings_async();
+    self->rebuild_sidebar_drives();
+    if (!self->state_.settings.show_system_drive &&
+        self->active_kind_ == SourceKind::Local && self->local_root_path_ == "/synths") {
+      self->select_source(SourceKind::Local);
+    }
+  }, LV_EVENT_VALUE_CHANGED, this);
+  settings_show_system_sw_ = ssys_sw;
+
   lv_obj_t* exp_btn = make_btn(pset, "Export Settings", 190, 44, kColBtn, [](lv_event_t* e) {
     static_cast<AppUi*>(lv_event_get_user_data(e))->open_settings_export_picker();
   }, this);
-  lv_obj_align(exp_btn, LV_ALIGN_TOP_LEFT, 0, 352);
+  lv_obj_align(exp_btn, LV_ALIGN_TOP_LEFT, 0, 398);
 
   lv_obj_t* imp_btn = make_btn(pset, "Import Settings", 190, 44, kColBtn, [](lv_event_t* e) {
     static_cast<AppUi*>(lv_event_get_user_data(e))->open_settings_import_picker();
   }, this);
-  lv_obj_align(imp_btn, LV_ALIGN_TOP_LEFT, 202, 352);
+  lv_obj_align(imp_btn, LV_ALIGN_TOP_LEFT, 202, 398);
 
   lv_obj_t* un_btn = make_btn(pset, "Uninstall", 160, 44, kColDanger, [](lv_event_t* e) {
     static_cast<AppUi*>(lv_event_get_user_data(e))->show_uninstall_modal();
   }, this);
-  lv_obj_align(un_btn, LV_ALIGN_TOP_RIGHT, -24, 352);
+  lv_obj_align(un_btn, LV_ALIGN_TOP_RIGHT, -24, 398);
 
   // ---------------- UNINSTALL CONFIRMATION MODAL ----------------
   lv_obj_t* umod = lv_obj_create(scr);
@@ -4070,10 +4092,14 @@ void AppUi::open_favorite_entry(int idx) {
   }
 }
 
+std::vector<LocalDriveInfo> AppUi::discover_ui_drives() const {
+  return LocalSource::discover_drives(state_.settings.show_system_drive);
+}
+
 std::string AppUi::current_tag_source_key() const {
   if (active_kind_ == SourceKind::Local) {
     if (local_root_path_.empty()) return {};
-    auto drives = LocalSource::discover_drives();
+    auto drives = discover_ui_drives();
     for (const auto& d : drives) {
       if (d.mount_path == local_root_path_) {
         std::string id = !d.volume_id.empty() ? d.volume_id : d.mount_path;
@@ -4099,7 +4125,7 @@ std::string AppUi::register_current_tag_source() {
     if (local_root_path_.empty()) return {};
     std::string vol_id = local_root_path_;
     std::string dlabel = fs::path(local_root_path_).filename().string();
-    for (const auto& d : LocalSource::discover_drives()) {
+    for (const auto& d : discover_ui_drives()) {
       if (d.mount_path == local_root_path_) {
         if (!d.volume_id.empty()) vol_id = d.volume_id;
         if (!d.label.empty()) dlabel = d.label;
@@ -4618,7 +4644,7 @@ void AppUi::open_tagged_sample_entry(int idx, bool autoplay) {
   tags_active_tag_name_.clear();
   if (is_loc && !lroot.empty()) {
     std::string lbl = "Local";
-    for (const auto& d : LocalSource::discover_drives()) {
+    for (const auto& d : discover_ui_drives()) {
       if (d.mount_path == lroot) {
         lbl = "Local: " + d.label;
         break;
@@ -5661,7 +5687,7 @@ void AppUi::rebuild_sidebar_drives() {
   lv_obj_clean(box);
 
   using DriveBtnPair = std::pair<std::string, std::string>;
-  auto drives = LocalSource::discover_drives();
+  auto drives = discover_ui_drives();
   last_drive_signature_ = compute_drive_signature(drives);
   for (const auto& d : drives) {
     if (!d.present) continue;
@@ -7755,7 +7781,7 @@ void AppUi::select_source(SourceKind kind) {
   if (kind == SourceKind::Local) {
     // Switching to Local keeps all connected SMB mounts alive.
     current_source_label_ = "Local";
-    auto drives = LocalSource::discover_drives();
+    auto drives = discover_ui_drives();
     for (const auto& d : drives) {
       if (d.present) {
         open_local_drive(d.mount_path, "Local: " + d.label);
@@ -9001,7 +9027,7 @@ void AppUi::refresh_diagnostics() {
          << (web_bind_lan_ ? WebCompanionServer::format_url(true, port) : "LAN access off")
          << "\n";
     }
-    auto local_drives = LocalSource::discover_drives();
+    auto local_drives = discover_ui_drives();
     os << "Local drives: ";
     if (local_drives.empty()) {
       os << "(none)";
@@ -9322,8 +9348,9 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
   if (!drive_poll_inflight_ && ui_clock_ms_ >= next_drive_poll_ms_) {
     next_drive_poll_ms_ = ui_clock_ms_ + 2000u;
     drive_poll_inflight_ = true;
-    enqueue_worker_task([this]() {
-      auto drives = LocalSource::discover_drives();
+    const bool inc_sys = state_.settings.show_system_drive;
+    enqueue_worker_task([this, inc_sys]() {
+      auto drives = LocalSource::discover_drives(inc_sys);
       auto sig = AppUi::compute_drive_signature(drives);
       post_ui_update([this, drives = std::move(drives), sig = std::move(sig)]() {
         drive_poll_inflight_ = false;
@@ -9367,7 +9394,7 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
                 fallback_label = "Local: " + drives.front().label;
               }
               open_local_drive(fallback_path, fallback_label);
-              show_transient_status("Drive removed, switched to Internal", 3000u);
+              show_transient_status("Drive removed, switched to User", 3000u);
             }
           }
         }
@@ -9480,6 +9507,7 @@ void AppUi::shutdown() {
   settings_apply_btn_label_ = nullptr;
   settings_notif_sw_ = nullptr;
   settings_auto_sw_ = nullptr;
+  settings_show_system_sw_ = nullptr;
   modal_uninstall_ = nullptr;
   modal_uninstall_msg_ = nullptr;
   modal_uninstall_bar_ = nullptr;
@@ -10363,6 +10391,10 @@ void AppUi::start_stems_separation(bool bypass_long_guard) {
 
     auto res = StemPipeline::run_separation(src_copy, s_r, e_r, spec_copy, mpath_copy,
                                             bake_cfg, tmp_root, prog_cb, onnx_opts);
+    if (!res.ok()) {
+      Logger::instance().log(LogLevel::Warn, "stems",
+                             "Separation failed [" + spec_copy.id + "]: " + res.error.message);
+    }
     post_ui_update([this, expected_node_id, res = std::move(res)]() mutable {
       stems_separating_ = false;
       if (stems_node_.id != expected_node_id) {
@@ -11390,7 +11422,7 @@ void AppUi::rebuild_stems_picker_contents() {
         delete static_cast<PickSrc*>(lv_obj_get_user_data(static_cast<lv_obj_t*>(lv_event_get_target(e))));
       }, LV_EVENT_DELETE, nullptr);
     };
-    for (const auto& d : LocalSource::discover_drives()) {
+    for (const auto& d : discover_ui_drives()) {
       if (d.present) add_src(LV_SYMBOL_DRIVE, d.label, kColMuted, true, d.mount_path, d.label);
     }
     for (const auto& p : state_.settings.profiles) {
@@ -11404,7 +11436,7 @@ void AppUi::rebuild_stems_picker_contents() {
   if (stems_pick_mode_ == StemsPickMode::Favorites) {
     struct FavPick { bool is_loc; std::string lroot; std::string prof_id; std::string lbl; Node n; std::string tap_key; };
     int count = 0;
-    auto drives = LocalSource::discover_drives();
+    auto drives = discover_ui_drives();
     for (const auto& f : state_.settings.favorites) {
       Node fn{f.node_id, f.name, "", f.is_dir ? NodeKind::Directory : NodeKind::File, 0};
       if (!f.is_dir && !is_audio_node(fn)) continue;
@@ -11512,7 +11544,7 @@ void AppUi::rebuild_stems_picker_contents() {
       refs = state_.tags.list_samples_for_tag(stems_pick_tag_key_);
     }
     int count = 0;
-    auto drives = LocalSource::discover_drives();
+    auto drives = discover_ui_drives();
     for (const auto& r : refs) {
       Node tn{r.rel_path, r.name, "", r.is_dir ? NodeKind::Directory : NodeKind::File, 0};
       if (!r.is_dir && !is_audio_node(tn)) continue;
@@ -12635,6 +12667,11 @@ void AppUi::import_settings_from_node(std::shared_ptr<RemoteSource> src,
       if (settings_auto_sw_) {
         auto* sw = static_cast<lv_obj_t*>(settings_auto_sw_);
         if (state_.settings.auto_update) lv_obj_add_state(sw, LV_STATE_CHECKED);
+        else lv_obj_remove_state(sw, LV_STATE_CHECKED);
+      }
+      if (settings_show_system_sw_) {
+        auto* sw = static_cast<lv_obj_t*>(settings_show_system_sw_);
+        if (state_.settings.show_system_drive) lv_obj_add_state(sw, LV_STATE_CHECKED);
         else lv_obj_remove_state(sw, LV_STATE_CHECKED);
       }
 #endif
