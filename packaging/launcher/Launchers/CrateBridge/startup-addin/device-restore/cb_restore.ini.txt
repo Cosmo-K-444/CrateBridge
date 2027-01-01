@@ -1,5 +1,0 @@
-[info]
-device=CrateBridge Restore
-manufacturer=CrateBridge
-script=cb_restore.lua
-scriptVersion=1.0

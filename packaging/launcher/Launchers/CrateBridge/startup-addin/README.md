@@ -55,7 +55,10 @@
   `cratebridge.conf` supplies runtime environment variables
   (`CRATEBRIDGE_DBUS_DRIVE=1`, `CRATEBRIDGE_VFS_ROOT=/media/CrateBridge`, and
   `CRATEBRIDGE_ALLOW_SAVE=1`) without replacing the add-in chain.
-- **Device Script note:** Plain SHA-256 `checksum=` entries in unsigned Lua
-  Device Scripts (`cb_restore.ini` / `cb_restore.lua`) are skipped by
-  MPC OS 3.11.0 (Akai requires its own private checksum), so auto-restore
-  does not rely on Device Script execution.
+- **Device Script auto-restore:** Installs OpenMPC's signed MIT
+  `addin_restore.lua` (`checksum=dd21e94f...`, Copyright (c) 2026 sd88me —
+  see `device-restore/NOTICE.openmpc-addin-restore.txt`), `addin_restore.ini`
+  (copied from `.ini.txt` at install time to keep Chrome downloads happy), and
+  `cb_restore.so` (installed as `addin_restore.so` exporting `addin_restore_check`)
+  into `<content root>/MPC Documents/Devices/CrateBridge Restore/`, so cold boot
+  restores without OpenMPC Addin Restore or `/etc` writes.

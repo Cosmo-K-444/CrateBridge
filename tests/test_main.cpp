@@ -1766,7 +1766,10 @@ void test_vault_controls_ui_web_and_kit_builder() {
                                        CB_AUD_ALSA_FORMAT_S32_LE, 44100u, 2u) == 0);
     CHECK(cb_aud_handle_matches_target(0, 0, CB_AUD_ALSA_STREAM_PLAYBACK,
                                        CB_AUD_ALSA_ACCESS_RW_INTER,
-                                       CB_AUD_ALSA_FORMAT_S32_LE, 44100u, 6u) == 1);
+                                       CB_AUD_ALSA_FORMAT_S32_LE, 44100u, 30u) == 1);
+    CHECK(cb_aud_handle_matches_target(0, 0, CB_AUD_ALSA_STREAM_PLAYBACK,
+                                       CB_AUD_ALSA_ACCESS_RW_INTER,
+                                       CB_AUD_ALSA_FORMAT_S32_LE, 44100u, 33u) == 0);
     CHECK(cb_aud_handle_matches_target(0, 0, CB_AUD_ALSA_STREAM_PLAYBACK,
                                        CB_AUD_ALSA_ACCESS_RW_INTER,
                                        CB_AUD_ALSA_FORMAT_S32_LE, 44100u, 1u) == 0);
@@ -1780,7 +1783,7 @@ void test_vault_controls_ui_web_and_kit_builder() {
                                        CB_AUD_ALSA_ACCESS_RW_INTER,
                                        CB_AUD_ALSA_FORMAT_S32_LE, 48000u, 2u) == 0);
 
-    // Multi-channel interleaved mixing: preview stereo adds onto ch 0..1 while ch 2..5 stay intact.
+    // Multi-channel interleaved mixing (30ch Live III USB-Audio): ch 0..1 mix, ch 2..29 intact.
     {
       ShmAudioOutput mc_shm(CB_AUD_SHM_PATH, true);
       mc_shm.initialize_shm();
@@ -1793,14 +1796,19 @@ void test_vault_controls_ui_web_and_kit_builder() {
       mh->write_idx = 1u;
       CbAudConsumerState mdsp{};
       mdsp.env_q15 = CB_AUD_ENV_MAX;
-      std::int32_t mc_in[6] = {100, 200, 300, 400, 500, 600};
-      std::int32_t mc_out[6] = {};
+      std::int32_t mc_in[30]{};
+      std::int32_t mc_out[30]{};
+      for (int c = 0; c < 30; ++c) mc_in[c] = (c + 1) * 100;
       CbAudCtrlSnap mctrl = cb_aud_capture_ctrl(mh);
       cb_aud_mix_and_step_ch(mring, &mctrl, &mdsp, &mh->read_idx,
-                             mc_in, nullptr, nullptr, 1u, 6u,
+                             mc_in, nullptr, nullptr, 1u, 30u,
                              mc_out, nullptr, nullptr, 1);
-      CHECK(mc_out[0] == 10100 && mc_out[1] == 20200 &&
-            mc_out[2] == 300 && mc_out[3] == 400 && mc_out[4] == 500 && mc_out[5] == 600);
+      CHECK(mc_out[0] == 10100 && mc_out[1] == 20200);
+      bool rest_intact = true;
+      for (int c = 2; c < 30; ++c) {
+        if (mc_out[c] != (c + 1) * 100) rest_intact = false;
+      }
+      CHECK(rest_intact);
     }
 
     // Saturation clipping in int64_t mixer (zero signed overflow wraparound).

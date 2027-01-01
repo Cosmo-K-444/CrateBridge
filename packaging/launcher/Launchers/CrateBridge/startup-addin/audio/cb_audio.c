@@ -453,6 +453,7 @@ CB_AUD_EXPORT int snd_pcm_close(snd_pcm_t *pcm) {
       }
       victim->eligible = 0;
       victim->access = 0u;
+      victim->channels = 0u;
       memset(&victim->dsp, 0, sizeof(victim->dsp));
     }
   }

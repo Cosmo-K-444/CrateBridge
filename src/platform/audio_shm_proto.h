@@ -22,7 +22,7 @@ extern "C" {
 
 #define CB_AUD_SAMPLE_RATE        44100u
 #define CB_AUD_CHANNELS           2u
-#define CB_AUD_MAX_CHANNELS       16u
+#define CB_AUD_MAX_CHANNELS       32u
 #define CB_AUD_RING_FRAMES        8192u        /* Power of 2 (~185.76 ms) */
 #define CB_AUD_RING_MASK          (CB_AUD_RING_FRAMES - 1u)
 #define CB_AUD_DATA_OFFSET        256u

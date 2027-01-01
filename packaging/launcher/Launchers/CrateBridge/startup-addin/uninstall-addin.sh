@@ -204,7 +204,7 @@ fi
 rm -rf "${VFS_RUNTIME_DIR}"
 rm -rf "${ADDIN_DST}"
 rm -rf "/run/cratebridge-page" 2>/dev/null || true
-rm -rf "/storage/MPC Documents/Devices/CrateBridge Restore" "/nvme/MPC Documents/Devices/CrateBridge Restore"
+rm -rf "/storage/MPC Documents/Devices/CrateBridge Restore" "/nvme/MPC Documents/Devices/CrateBridge Restore" "/sdcard/MPC Documents/Devices/CrateBridge Restore"
 rm -f /tmp/cratebridge-launcher.path /data/cratebridge-launcher.path /data/cratebridge-places.readonly /data/cratebridge-places.disabled
 rm -f /tmp/cratebridge-addin.active /tmp/cratebridge-addin.boundary-checked \
       /tmp/cratebridge-daemon.sock /tmp/cratebridge-boot-restarted

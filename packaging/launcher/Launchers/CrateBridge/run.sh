@@ -254,6 +254,19 @@ apply_staged_update() {
       [ -f "${SCRIPT_DIR}/lib/libcratebridge_dispswap.so" ] && cp -f "${SCRIPT_DIR}/lib/libcratebridge_dispswap.so" "${VFS_RT_LIB}/" 2>/dev/null || true
       [ -f "${SCRIPT_DIR}/lib/libcratebridge_audio.so" ] && cp -f "${SCRIPT_DIR}/lib/libcratebridge_audio.so" "${VFS_RT_LIB}/" 2>/dev/null || true
     fi
+    DEV_SRC="${SCRIPT_DIR}/startup-addin/device-restore"
+    for S_ROOT in /nvme /sdcard /storage; do
+      [ -d "${S_ROOT}/MPC Documents" ] && [ -w "${S_ROOT}" ] || continue
+      DEV_DST="${S_ROOT}/MPC Documents/Devices/CrateBridge Restore"
+      if [ ! -f /data/cratebridge-places.disabled ] && mkdir -p "${DEV_DST}" 2>/dev/null; then
+        rm -f "${DEV_DST}/cb_restore.ini" "${DEV_DST}/cb_restore.lua" "${DEV_DST}/cb_restore.so" 2>/dev/null || true
+        [ -f "${DEV_SRC}/addin_restore.ini.txt" ] && cp -f "${DEV_SRC}/addin_restore.ini.txt" "${DEV_DST}/addin_restore.ini" 2>/dev/null || true
+        [ -f "${DEV_SRC}/addin_restore.lua" ] && cp -f "${DEV_SRC}/addin_restore.lua" "${DEV_DST}/addin_restore.lua" 2>/dev/null || true
+        [ -f "${DEV_SRC}/cb_restore.so" ] && cp -f "${DEV_SRC}/cb_restore.so" "${DEV_DST}/addin_restore.so" 2>/dev/null || true
+        chmod 755 "${DEV_DST}/addin_restore.so" 2>/dev/null || true
+      fi
+      break
+    done
     : > /tmp/cratebridge.reboot-mpc-required 2>/dev/null || true
   else
     log "add-in .so unchanged; skipping install-addin and keeping acvs untouched"

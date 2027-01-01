@@ -551,23 +551,32 @@ if [ -d /data ] && [ -w /data ]; then
 fi
 
 if [ "${INSTALL_DEVICE_SCRIPT}" -eq 1 ] && [ -d "${DEVICE_SRC}" ]; then
-  for STORAGE_ROOT in /nvme /storage; do
-    [ -d "${STORAGE_ROOT}" ] && [ -w "${STORAGE_ROOT}" ] || continue
-    DEVICE_DST="${STORAGE_ROOT}/MPC Documents/Devices/CrateBridge Restore"
+  DEVICE_ROOT=""
+  for STORAGE_ROOT in /nvme /sdcard /storage; do
+    [ -d "${STORAGE_ROOT}/MPC Documents" ] && [ -w "${STORAGE_ROOT}" ] && { DEVICE_ROOT="${STORAGE_ROOT}"; break; }
+  done
+  if [ -z "${DEVICE_ROOT}" ]; then
+    for STORAGE_ROOT in /nvme /storage; do
+      [ -d "${STORAGE_ROOT}" ] && [ -w "${STORAGE_ROOT}" ] && { DEVICE_ROOT="${STORAGE_ROOT}"; break; }
+    done
+  fi
+  if [ -n "${DEVICE_ROOT}" ]; then
+    DEVICE_DST="${DEVICE_ROOT}/MPC Documents/Devices/CrateBridge Restore"
     if mkdir -p "${DEVICE_DST}" 2>/dev/null; then
-      if [ -f "${DEVICE_SRC}/cb_restore.ini" ]; then
-        cp -f "${DEVICE_SRC}/cb_restore.ini" "${DEVICE_DST}/cb_restore.ini"
-      elif [ -f "${DEVICE_SRC}/cb_restore.ini.txt" ]; then
-        cp -f "${DEVICE_SRC}/cb_restore.ini.txt" "${DEVICE_DST}/cb_restore.ini"
+      rm -f "${DEVICE_DST}/cb_restore.ini" "${DEVICE_DST}/cb_restore.lua" "${DEVICE_DST}/cb_restore.so"
+      if [ -f "${DEVICE_SRC}/addin_restore.ini" ]; then
+        cp -f "${DEVICE_SRC}/addin_restore.ini" "${DEVICE_DST}/addin_restore.ini"
+      elif [ -f "${DEVICE_SRC}/addin_restore.ini.txt" ]; then
+        cp -f "${DEVICE_SRC}/addin_restore.ini.txt" "${DEVICE_DST}/addin_restore.ini"
       fi
-      cp -f "${DEVICE_SRC}/cb_restore.lua" "${DEVICE_DST}/cb_restore.lua"
+      [ -f "${DEVICE_SRC}/addin_restore.lua" ] && cp -f "${DEVICE_SRC}/addin_restore.lua" "${DEVICE_DST}/addin_restore.lua"
       if [ -f "${DEVICE_SRC}/cb_restore.so" ]; then
-        cp -f "${DEVICE_SRC}/cb_restore.so" "${DEVICE_DST}/cb_restore.so"
+        cp -f "${DEVICE_SRC}/cb_restore.so" "${DEVICE_DST}/addin_restore.so"
+        chmod 755 "${DEVICE_DST}/addin_restore.so"
       fi
       echo "  Device:  ${DEVICE_DST}"
-      break
     fi
-  done
+  fi
 fi
 
 echo "Installed Cratebridge Places (via /run/systemd/system/ and cold-boot Device Script)."

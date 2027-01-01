@@ -252,9 +252,16 @@ int cb_restore_check(void *lua_state) {
     log_trace("fork failed errno=%d (%s)", errno, strerror(errno));
     return 0;
   }
-  if (pid == 0) {
+  if (pid > 0) {
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    log_trace("spawned restore worker via child pid=%ld", (long)pid);
+    return 0;
+  }
+  setsid();
+  if (fork() != 0) _exit(0);
+  {
     unsetenv("LD_PRELOAD");
-    setsid();
     int devnull = open("/dev/null", O_RDWR);
     if (devnull >= 0) {
       dup2(devnull, STDIN_FILENO);
@@ -304,8 +311,11 @@ int cb_restore_check(void *lua_state) {
     }
     _exit(0);
   }
-  log_trace("spawned restore child pid=%ld", (long)pid);
-  return 0;
+}
+
+__attribute__((visibility("default")))
+int addin_restore_check(void *lua_state) {
+  return cb_restore_check(lua_state);
 }
 
 __attribute__((constructor))
