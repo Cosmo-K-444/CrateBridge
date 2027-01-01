@@ -145,23 +145,10 @@
       max-width: 680px;
       height: auto;
       display: block;
-      margin: 0 auto 24px;
+      margin: 0 auto;
       filter: drop-shadow(0 0 28px rgba(225, 29, 72, 0.3));
     }
-    .hero-sub { font-size: clamp(16px, 2vw, 20px); color: var(--cream); margin: 0 auto 30px; max-width: 720px; letter-spacing: -0.01em; }
-    .hero-ctas { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 28px; }
-    .hero-tags { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
-    .tag-pill {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 11px;
-      font-weight: 700;
-      letter-spacing: 0.08em;
-      color: var(--muted);
-      background: rgba(30, 32, 38, 0.88);
-      border: 1px solid var(--border);
-      border-radius: 999px;
-      padding: 5px 12px;
-    }
+
 
     /* Sections */
     .band { position: relative; padding: 72px 0; border-bottom: 1px solid rgba(58, 61, 69, 0.65); overflow: hidden; }
@@ -382,6 +369,81 @@
     #browserFallbackCard ol { margin: 16px 0 0; padding-left: 20px; color: var(--muted); font-size: 14px; }
     #browserFallbackCard ol li { margin-bottom: 6px; }
 
+    /* Collapsible Quick Install Guide */
+    .install-guide {
+      margin-bottom: 18px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      transition: border-color 0.16s ease;
+    }
+    .install-guide[open] { border-color: rgba(225, 29, 72, 0.55); }
+    .install-guide summary {
+      list-style: none;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 15px 20px;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--cream);
+      user-select: none;
+      transition: background 0.16s ease;
+    }
+    .install-guide summary::-webkit-details-marker { display: none; }
+    .install-guide summary:hover { background: rgba(225, 29, 72, 0.08); }
+    .guide-summary-left { display: inline-flex; align-items: center; gap: 10px; }
+    .guide-chevron {
+      width: 18px;
+      height: 18px;
+      color: var(--accent-hi);
+      transition: transform 0.2s ease;
+      flex-shrink: 0;
+    }
+    .install-guide[open] .guide-chevron { transform: rotate(180deg); }
+    .install-guide-body {
+      padding: 4px 20px 20px;
+      border-top: 1px solid rgba(58, 61, 69, 0.72);
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .guide-col {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 16px 18px;
+    }
+    .guide-col h3 {
+      margin: 0 0 10px;
+      font-size: 14.5px;
+      font-weight: 700;
+      color: var(--cream);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .guide-col h3::before {
+      content: "";
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      flex-shrink: 0;
+    }
+    .guide-col ol {
+      margin: 0;
+      padding-left: 20px;
+      color: var(--muted);
+      font-size: 13.5px;
+      line-height: 1.55;
+    }
+    .guide-col ol li { margin-bottom: 5px; }
+    .guide-col ol li:last-child { margin-bottom: 0; }
+
     /* Footer */
     footer { padding: 36px 0 48px; background: var(--bg); }
     .footer-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 20px; }
@@ -414,7 +476,7 @@
       .nav-links { display: none; }
     }
     @media (max-width: 680px) {
-      .features-grid, .platforms-grid, .stems-grid, .plat-specs { grid-template-columns: 1fr; }
+      .features-grid, .platforms-grid, .stems-grid, .plat-specs, .install-guide-body { grid-template-columns: 1fr; }
       .hero { padding: 44px 0 40px; }
       .hero-frame { padding: 36px 18px 32px; }
       .band { padding: 52px 0; }
@@ -443,11 +505,11 @@
         </svg>
       </a>
       <div class="nav-links">
+        <a href="#install">Install</a>
         <a href="#features">Features</a>
         <a href="#platforms">Platforms</a>
         <a href="#models">Stem Models</a>
         <a href="#quickstart">Quick Start</a>
-        <a href="#install">Install</a>
       </div>
       <div class="nav-actions">
         <span id="releaseBadge" class="pill">Loading release...</span>
@@ -500,25 +562,119 @@
           <svg class="hero-wordmark" viewBox="0 0 497.9 42.1" role="img" aria-label="CRATEBRIDGE">
             <use href="#cb-wordmark"/>
           </svg>
-          <p class="hero-sub">Overlay-first SMB2/3 browsing, on-device ONNX stem separation, live audio preview, and Web Companion for standalone MPC.</p>
-          <div class="hero-ctas">
-            <a class="btn accent" href="#install">Install via Browser</a>
-            <a class="btn" href="#quickstart">Quick Start</a>
-            <a class="btn btn-ghost" href="https://github.com/Cosmo-K-444/CrateBridge/releases" target="_blank" rel="noopener">GitHub Releases</a>
-          </div>
-          <div class="hero-tags">
-            <span class="tag-pill">SMB2/3</span>
-            <span class="tag-pill">ONNX STEMS</span>
-            <span class="tag-pill">Q-LINK</span>
-            <span class="tag-pill">WEB :8765</span>
-            <span class="tag-pill">ARM64</span>
-          </div>
         </div>
       </div>
     </div>
   </header>
 
-  <!-- 3. Key Features Grid -->
+  <!-- 3. Web Installer Section -->
+  <section id="install" class="band band-panel">
+    <div class="container">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">Direct Browser Install</div>
+          <h2 class="sec-title">Web Installer</h2>
+        </div>
+      </div>
+      <details class="install-guide">
+        <summary>
+          <span class="guide-summary-left">
+            <svg class="h2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+            </svg>
+            Quick Install Guide
+          </span>
+          <svg class="guide-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="6 9 12 15 18 9"/>
+          </svg>
+        </summary>
+        <div class="install-guide-body">
+          <div class="guide-col">
+            <h3>Option A: SD Card / USB Drive</h3>
+            <ol>
+              <li>Click “Select SD / USB Folder” in the installer below.</li>
+              <li>Choose the root folder of your SD card or USB drive.</li>
+              <li>Check any optional stem separation models you want.</li>
+              <li>Click Install and wait for the progress bar to finish.</li>
+              <li>Safely eject the drive from your computer.</li>
+              <li>Reinsert the drive into your MPC.</li>
+              <li>Open CrateBridge from Launchers once to finish setup.</li>
+              <li>Reboot your MPC once.</li>
+            </ol>
+          </div>
+          <div class="guide-col">
+            <h3>Option B: Controller Mode</h3>
+            <ol>
+              <li>Connect your MPC to your computer over USB.</li>
+              <li>Switch your MPC to Controller Mode.</li>
+              <li>Click “Select SD / USB Folder” in the installer below.</li>
+              <li>Choose the root folder of your MPC drive.</li>
+              <li>Check any optional stem separation models you want.</li>
+              <li>Click Install and wait for the progress bar to finish.</li>
+              <li>Safely eject the MPC drive from your computer.</li>
+              <li>Exit Controller Mode on your MPC.</li>
+              <li>Open CrateBridge from Launchers once to finish setup.</li>
+              <li>Reboot your MPC once.</li>
+            </ol>
+          </div>
+        </div>
+      </details>
+      <div class="installer-stack">
+        <section id="fsCard" class="card">
+          <h2>
+            <svg class="h2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 2h9l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z"/>
+              <line x1="9" y1="6" x2="9" y2="9"/><line x1="12" y1="6" x2="12" y2="9"/><line x1="15" y1="7" x2="15" y2="9"/>
+            </svg>
+            1. Target MPC SD / USB Drive
+          </h2>
+          <div class="row">
+            <button id="pickFolderBtn" type="button" class="accent">Select SD / USB Folder</button>
+            <span id="targetLabel" class="path-readout">No folder selected</span>
+            <span id="modeBadge" class="badge hidden"></span>
+          </div>
+          <div id="fsStatus" class="status hidden"></div>
+        </section>
+
+        <section id="modelsCard" class="card hidden">
+          <h2>
+            <svg class="h2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="4" y1="12" x2="4" y2="12"/><line x1="8" y1="8" x2="8" y2="16"/><line x1="12" y1="4" x2="12" y2="20"/><line x1="16" y1="7" x2="16" y2="17"/><line x1="20" y1="10" x2="20" y2="14"/>
+            </svg>
+            2. Optional Stem Separation Models
+          </h2>
+          <div id="modelsList" class="models-list"></div>
+          <div class="row" style="justify-content: space-between;">
+            <span class="status" id="totalSizeLabel">Total download: --</span>
+            <button id="installBtn" type="button" class="accent" disabled>Install CrateBridge</button>
+          </div>
+          <progress id="progressBar" value="0" max="100" class="hidden"></progress>
+          <div id="installStatus" class="status"></div>
+          <div id="corsFallbacks" class="fallback-links hidden"></div>
+        </section>
+
+        <section id="browserFallbackCard" class="card hidden">
+          <h2>
+            <svg class="h2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            Direct Download Installer
+          </h2>
+          <div class="row">
+            <a id="directZipLink" class="btn accent" href="./CrateBridge-mpc-arm64.zip" download>Download CrateBridge-mpc-arm64.zip</a>
+            <a id="releaseNotesLink" class="btn" href="https://github.com/Cosmo-K-444/CrateBridge/releases" target="_blank" rel="noopener">Release Notes</a>
+          </div>
+          <ol>
+            <li>Download <code>CrateBridge-mpc-arm64.zip</code>.</li>
+            <li>Extract its contents into <code>Launchers/CrateBridge/</code> on your MPC SD/USB drive.</li>
+            <li>Insert the drive into your MPC and open CrateBridge from Launcher.</li>
+          </ol>
+        </section>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. Key Features Grid -->
   <section id="features" class="band">
     <div class="container">
       <div class="sec-head">
@@ -531,20 +687,11 @@
         <article class="feat-card">
           <div class="feat-icon">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>
-            </svg>
-          </div>
-          <h3>Overlay-First Runtime</h3>
-          <p><code>cb_restore.so</code>, <code>libcratebridge_vfs.so</code>, <code>libcratebridge_dispswap.so</code>, and <code>libcratebridge_audio.so</code> keep <code>/</code> and <code>/etc</code> untouched.</p>
-        </article>
-        <article class="feat-card">
-          <div class="feat-icon">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/>
             </svg>
           </div>
-          <h3>SMB2/3 &amp; Local Storage</h3>
-          <p>Userspace <code>libsmb2</code> with no SMB1 and no kernel mounts. Adds a Network option inside stock MPC Save/Load.</p>
+          <h3>Mount SMB Drives</h3>
+          <p>Mount network SMB drives over Wifi, and have it show up directly on your stock MPC Browser-&gt;Places. In the stock OS, you can also save projects and write directly to the mounts.</p>
         </article>
         <article class="feat-card">
           <div class="feat-icon">
@@ -553,16 +700,7 @@
             </svg>
           </div>
           <h3>On-Device Stem Separation</h3>
-          <p>Optional ONNX models executed directly on standalone MPC hardware via <code>libonnxruntime.so</code>.</p>
-        </article>
-        <article class="feat-card">
-          <div class="feat-icon">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <line x1="4" y1="10" x2="4" y2="14"/><line x1="8" y1="6" x2="8" y2="18"/><line x1="12" y1="3" x2="12" y2="21"/><line x1="16" y1="7" x2="16" y2="17"/><line x1="20" y1="10" x2="20" y2="14"/>
-            </svg>
-          </div>
-          <h3>Live Audio &amp; Waveforms</h3>
-          <p><code>audio.shm</code> mixing, 512-bin async waveform preview, drag-to-pan zoom, and Q-Link Bank 1/2 sync.</p>
+          <p>Stem separation executed directly on standalone MPC hardware. Manage the separated stems directly, save the ones you want and discard the rest. Many models to choose from.</p>
         </article>
         <article class="feat-card">
           <div class="feat-icon">
@@ -570,8 +708,17 @@
               <circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/>
             </svg>
           </div>
-          <h3>Save / Warp / Key to C</h3>
-          <p>Export <code>&lt;name&gt;_new.wav</code> with <code>S</code>/<code>E</code> markers using Rubber Band R3 and Signalsmith Stretch.</p>
+          <h3>Quick Chop and Save.</h3>
+          <p>Quick chopping and saving of samples, with or without warp treatment (See Warp).</p>
+        </article>
+        <article class="feat-card">
+          <div class="feat-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="4" y1="10" x2="4" y2="14"/><line x1="8" y1="6" x2="8" y2="18"/><line x1="12" y1="3" x2="12" y2="21"/><line x1="16" y1="7" x2="16" y2="17"/><line x1="20" y1="10" x2="20" y2="14"/>
+            </svg>
+          </div>
+          <h3>Warp Your Samples</h3>
+          <p>Export chopped samples with new length, BPM and Pitch. And a “Key to C” feature that auto warp samples to the key of C.</p>
         </article>
         <article class="feat-card">
           <div class="feat-icon">
@@ -579,8 +726,8 @@
               <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/>
             </svg>
           </div>
-          <h3>Favorites, # Tags &amp; Kit Builder</h3>
-          <p>Manage <code>.cratebridge-tags.json</code>, build <code>.xpm</code> drum kits on-device, and inspect MPC assets.</p>
+          <h3>Favorites &amp; #Tags Samples</h3>
+          <p>Favorite (Star) and #Tag your samples. Then they appear in the stock browser -&gt; Places.</p>
         </article>
         <article class="feat-card">
           <div class="feat-icon">
@@ -589,40 +736,13 @@
             </svg>
           </div>
           <h3>Web Companion</h3>
-          <p>Port <code>:8765</code> with Mounts, Tags, and System tabs, drag-and-drop uploads, screenshot browser, and ZIP downloads.</p>
-        </article>
-        <article class="feat-card">
-          <div class="feat-icon">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-            </svg>
-          </div>
-          <h3>Credential Vault</h3>
-          <p>Remote SMB2/3 credentials stored encrypted at rest via <code>libsodium</code>.</p>
-        </article>
-        <article class="feat-card">
-          <div class="feat-icon">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-            </svg>
-          </div>
-          <h3>Cold-Boot Auto-Restore</h3>
-          <p><code>/etc</code>-free signed restore flow brings CrateBridge back cleanly across standalone reboots.</p>
-        </article>
-        <article class="feat-card">
-          <div class="feat-icon">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
-            </svg>
-          </div>
-          <h3>In-App Release Updater</h3>
-          <p>SHA-256 verified downloads with rollback backup, Check Now, and Auto-Update controls.</p>
+          <p>Browse your standalone MPC with a web browser. Shows the internal and external drives, drag-and-drop files directly without having to go to Controller (Standalone) mode.</p>
         </article>
       </div>
     </div>
   </section>
 
-  <!-- 4. Tested Platforms -->
+  <!-- 5. Tested Platforms -->
   <section id="platforms" class="band band-panel">
     <div class="container">
       <div class="sec-head">
@@ -685,7 +805,7 @@
     </div>
   </section>
 
-  <!-- 5. Stem Separation Models -->
+  <!-- 6. Stem Separation Models -->
   <section id="models" class="band band-stems">
     <svg class="bg-layer" viewBox="0 0 1600 680" preserveAspectRatio="none" aria-hidden="true">
       <g fill="none" stroke-linecap="round" opacity="0.28">
@@ -746,7 +866,7 @@
     </div>
   </section>
 
-  <!-- 6. Quick Start Guide -->
+  <!-- 7. Quick Start Guide -->
   <section id="quickstart" class="band band-quickstart">
     <svg class="bg-layer" viewBox="0 0 1600 680" preserveAspectRatio="none" aria-hidden="true">
       <g fill="none" stroke-width="1.6" opacity="0.34">
@@ -799,70 +919,6 @@
             <p>Update directly from Settings with SHA-256 verification; shows a one-button Exit reboot prompt only when <code>.so</code> add-ins change.</p>
           </div>
         </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- 7. Web Installer Section -->
-  <section id="install" class="band band-panel">
-    <div class="container">
-      <div class="sec-head">
-        <div>
-          <div class="sec-kicker">Direct Browser Install</div>
-          <h2 class="sec-title">Web Installer</h2>
-        </div>
-      </div>
-      <div class="installer-stack">
-        <section id="fsCard" class="card">
-          <h2>
-            <svg class="h2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M6 2h9l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z"/>
-              <line x1="9" y1="6" x2="9" y2="9"/><line x1="12" y1="6" x2="12" y2="9"/><line x1="15" y1="7" x2="15" y2="9"/>
-            </svg>
-            1. Target MPC SD / USB Drive
-          </h2>
-          <div class="row">
-            <button id="pickFolderBtn" type="button" class="accent">Select SD / USB Folder</button>
-            <span id="targetLabel" class="path-readout">No folder selected</span>
-            <span id="modeBadge" class="badge hidden"></span>
-          </div>
-          <div id="fsStatus" class="status hidden"></div>
-        </section>
-
-        <section id="modelsCard" class="card hidden">
-          <h2>
-            <svg class="h2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <line x1="4" y1="12" x2="4" y2="12"/><line x1="8" y1="8" x2="8" y2="16"/><line x1="12" y1="4" x2="12" y2="20"/><line x1="16" y1="7" x2="16" y2="17"/><line x1="20" y1="10" x2="20" y2="14"/>
-            </svg>
-            2. Optional Stem Separation Models
-          </h2>
-          <div id="modelsList" class="models-list"></div>
-          <div class="row" style="justify-content: space-between;">
-            <span class="status" id="totalSizeLabel">Total download: --</span>
-            <button id="installBtn" type="button" class="accent" disabled>Install CrateBridge</button>
-          </div>
-          <progress id="progressBar" value="0" max="100" class="hidden"></progress>
-          <div id="installStatus" class="status"></div>
-          <div id="corsFallbacks" class="fallback-links hidden"></div>
-        </section>
-
-        <section id="browserFallbackCard" class="card hidden">
-          <h2>
-            <svg class="h2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
-            </svg>
-            Direct Download Installer
-          </h2>
-          <div class="row">
-            <a id="directZipLink" class="btn accent" href="./CrateBridge-mpc-arm64.zip" download>Download CrateBridge-mpc-arm64.zip</a>
-            <a id="releaseNotesLink" class="btn" href="https://github.com/Cosmo-K-444/CrateBridge/releases" target="_blank" rel="noopener">Release Notes</a>
-          </div>
-          <ol>
-            <li>Download <code>CrateBridge-mpc-arm64.zip</code>.</li>
-            <li>Extract its contents into <code>Launchers/CrateBridge/</code> on your MPC SD/USB drive.</li>
-            <li>Insert the drive into your MPC and open CrateBridge from Launcher.</li>
-          </ol>
-        </section>
       </div>
     </div>
   </section>
