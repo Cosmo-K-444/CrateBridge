@@ -1,402 +1,887 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CrateBridge Web Installer</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CrateBridge — Standalone MPC Sample Browser &amp; Stem Separation</title>
+  <meta name="description" content="Overlay-first SMB2/3 browsing, on-device ONNX stem separation, live audio preview, and Web Companion for standalone MPC.">
+  <meta name="theme-color" content="#16171b">
   <style>
     :root {
       --bg: #16171b;
       --panel: #1e2026;
       --card: #262932;
       --border: #3a3d45;
-      --text: #f2ead8;
+      --cream: #f2ead8;
       --muted: #a7a9ad;
       --accent: #e11d48;
       --accent-hi: #f02753;
       --ok: #3fb96f;
       --warn: #f59e0b;
+      --err: #ef4444;
+      --radius: 14px;
+      --radius-sm: 10px;
+      --max-w: 1120px;
     }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html {
+      scroll-behavior: smooth;
       background: var(--bg);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      line-height: 1.45;
-      padding: 24px 16px 56px;
-      min-height: 100vh;
+      color: var(--cream);
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
     }
-    .wrap {
-      max-width: 860px;
-      margin: 0 auto;
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-    }
-    .hero {
-      position: relative;
-      background-color: var(--bg);
-      background-image:
-        radial-gradient(ellipse 60% 70% at 50% 44%, rgba(225, 29, 72, 0.16) 0%, rgba(225, 29, 72, 0.04) 55%, rgba(22, 23, 27, 0) 100%),
-        linear-gradient(rgba(38, 41, 50, 0.65) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(38, 41, 50, 0.65) 1px, transparent 1px);
-      background-size: 100% 100%, 40px 40px, 40px 40px;
+
+    body { margin: 0; background: var(--bg); color: var(--cream); overflow-x: hidden; }
+    a { color: var(--cream); text-decoration: none; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.88em;
+      background: rgba(22, 23, 27, 0.85);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 36px 28px 26px;
-      overflow: hidden;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 18px;
+      padding: 1px 6px;
+      border-radius: 5px;
+      color: var(--cream);
     }
-    .hero-art {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      pointer-events: none;
+
+    .container { width: 100%; max-width: var(--max-w); margin: 0 auto; padding: 0 24px; position: relative; z-index: 2; }
+
+    /* Sticky Top Nav */
+    .topnav {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      background: rgba(22, 23, 27, 0.88);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid rgba(58, 61, 69, 0.72);
     }
-    .hero-content {
-      position: relative;
-      z-index: 1;
-      width: 100%;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 16px;
-    }
-    .hero-top {
-      width: 100%;
-      display: flex;
-      justify-content: flex-end;
-    }
-    .wordmark {
-      display: block;
-      width: min(560px, 100%);
-      height: auto;
-    }
-    .hero-rule {
-      width: min(520px, 82%);
-      height: 1px;
-      background: linear-gradient(90deg, rgba(58, 61, 69, 0) 0%, rgba(58, 61, 69, 0.85) 20%, rgba(225, 29, 72, 0.75) 50%, rgba(58, 61, 69, 0.85) 80%, rgba(58, 61, 69, 0) 100%);
-    }
+    .topnav-inner { display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 64px; }
+    .brand-link { display: inline-flex; align-items: center; flex-shrink: 0; }
+    .brand-wordmark { height: 17px; width: auto; display: block; }
+    .nav-links { display: flex; align-items: center; gap: 22px; }
+    .nav-links a { font-size: 13px; font-weight: 600; letter-spacing: 0.03em; color: var(--muted); transition: color 0.16s ease; }
+    .nav-links a:hover { color: var(--cream); }
+    .nav-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+
     .pill {
       display: inline-flex;
       align-items: center;
-      padding: 5px 12px;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      padding: 5px 11px;
       border-radius: 999px;
       border: 1px solid var(--border);
-      background: var(--panel);
-      color: var(--text);
-      font-size: 12px;
-      font-weight: 700;
-      letter-spacing: 0.03em;
+      background: rgba(30, 32, 38, 0.92);
+      color: var(--cream);
+      white-space: nowrap;
     }
-    .tag-bar {
+    #releaseBadge { border-color: rgba(225, 29, 72, 0.45); background: rgba(225, 29, 72, 0.12); }
+    #releaseBadge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+
+    /* Buttons */
+    button, .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      line-height: 1;
+      padding: 11px 18px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--cream);
+      cursor: pointer;
+      transition: border-color 0.16s ease, background 0.16s ease, transform 0.12s ease;
+      white-space: nowrap;
+    }
+    button:hover:not(:disabled), .btn:hover { border-color: var(--cream); background: #2f333f; }
+    button:active:not(:disabled), .btn:active { transform: translateY(1px); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.accent, .btn.accent { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+    button.accent:hover:not(:disabled), .btn.accent:hover { background: var(--accent-hi); border-color: var(--accent-hi); }
+    .btn-sm { font-size: 12px; padding: 7px 12px; border-radius: 8px; }
+    .btn-ghost { background: transparent; border-color: rgba(242, 234, 216, 0.28); }
+
+    /* Layered Procedural Backgrounds */
+    .bg-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; }
+
+    /* Hero */
+    .hero {
+      position: relative;
+      padding: 88px 0 80px;
+      border-bottom: 1px solid var(--border);
+      background:
+        radial-gradient(65% 75% at 50% 38%, rgba(225, 29, 72, 0.20) 0%, rgba(22, 23, 27, 0) 68%),
+        radial-gradient(40% 55% at 10% 82%, rgba(240, 39, 83, 0.13) 0%, rgba(22, 23, 27, 0) 70%),
+        radial-gradient(40% 55% at 90% 22%, rgba(242, 234, 216, 0.05) 0%, rgba(22, 23, 27, 0) 70%),
+        repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.014) 0px, rgba(255, 255, 255, 0.014) 1px, transparent 1px, transparent 3px),
+        #16171b;
+      overflow: hidden;
+    }
+    .hero-frame {
+      position: relative;
+      text-align: center;
+      padding: 54px 32px 48px;
+      border: 1px solid rgba(58, 61, 69, 0.72);
+      border-radius: 20px;
+      background: rgba(22, 23, 27, 0.50);
+      backdrop-filter: blur(5px);
+      -webkit-backdrop-filter: blur(5px);
+      overflow: hidden;
+    }
+    .hero-svg-decor { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    .hero-inner { position: relative; z-index: 2; max-width: 820px; margin: 0 auto; }
+    .hero-wordmark {
+      width: 100%;
+      max-width: 680px;
+      height: auto;
+      display: block;
+      margin: 0 auto 24px;
+      filter: drop-shadow(0 0 28px rgba(225, 29, 72, 0.3));
+    }
+    .hero-sub { font-size: clamp(16px, 2vw, 20px); color: var(--cream); margin: 0 auto 30px; max-width: 720px; letter-spacing: -0.01em; }
+    .hero-ctas { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 28px; }
+    .hero-tags { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+    .tag-pill {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      background: rgba(30, 32, 38, 0.88);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 5px 12px;
+    }
+
+    /* Sections */
+    .band { position: relative; padding: 72px 0; border-bottom: 1px solid rgba(58, 61, 69, 0.65); overflow: hidden; }
+    .band-panel { background: var(--panel); }
+    .band-stems {
+      background:
+        radial-gradient(50% 60% at 24% 44%, rgba(225, 29, 72, 0.14) 0%, transparent 72%),
+        radial-gradient(45% 55% at 78% 58%, rgba(242, 234, 216, 0.06) 0%, transparent 70%),
+        #16171b;
+    }
+    .band-quickstart {
+      background:
+        radial-gradient(42% 52% at 6% 12%, rgba(225, 29, 72, 0.18) 0%, transparent 68%),
+        radial-gradient(42% 52% at 94% 88%, rgba(63, 185, 111, 0.14) 0%, transparent 68%),
+        linear-gradient(125deg, rgba(255, 255, 255, 0.028) 0%, transparent 38%, rgba(255, 255, 255, 0.022) 55%, transparent 80%),
+        repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.016) 0px, rgba(255, 255, 255, 0.016) 1px, transparent 1px, transparent 2px),
+        #16171b;
+    }
+
+    .sec-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 16px; margin-bottom: 32px; }
+    .sec-kicker {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+    .sec-title { font-size: clamp(24px, 3vw, 32px); font-weight: 700; letter-spacing: -0.02em; margin: 0; color: var(--cream); }
+
+    /* Features Grid */
+    .features-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .feat-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: border-color 0.16s ease, transform 0.16s ease;
+    }
+    .feat-card:hover { border-color: rgba(225, 29, 72, 0.65); transform: translateY(-2px); }
+    .feat-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: rgba(225, 29, 72, 0.14);
+      border: 1px solid rgba(225, 29, 72, 0.35);
+      color: var(--accent-hi);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .feat-card h3 { margin: 2px 0 0; font-size: 16px; font-weight: 700; color: var(--cream); }
+    .feat-card p { margin: 0; font-size: 13.5px; color: var(--muted); line-height: 1.5; }
+
+    /* Platforms Grid */
+    .platforms-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+    .plat-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 24px; display: flex; flex-direction: column; gap: 16px; }
+    .plat-top { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+    .plat-title { margin: 0; font-size: 20px; font-weight: 700; color: var(--cream); }
+    .plat-chip {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(63, 185, 111, 0.14);
+      border: 1px solid rgba(63, 185, 111, 0.45);
+      color: var(--ok);
+      white-space: nowrap;
+    }
+    .plat-specs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
+    .plat-specs li { background: rgba(22, 23, 27, 0.6); border: 1px solid rgba(58, 61, 69, 0.7); border-radius: 8px; padding: 9px 12px; font-size: 13px; color: var(--cream); }
+    .plat-specs span { display: block; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 2px; }
+    .plat-note { margin-top: 18px; padding: 13px 16px; border-radius: var(--radius-sm); border: 1px solid rgba(58, 61, 69, 0.85); background: rgba(22, 23, 27, 0.65); font-size: 13.5px; color: var(--muted); }
+    .plat-note strong { color: var(--cream); }
+
+    /* Stem Models */
+    .runtime-pill {
       display: inline-flex;
       flex-wrap: wrap;
       align-items: center;
-      justify-content: center;
-      gap: 10px;
-      padding: 7px 18px;
+      gap: 8px;
+      padding: 8px 14px;
       border-radius: 999px;
-      background: var(--panel);
-      border: 1px solid var(--border);
-      font-size: 11px;
-      font-weight: 700;
-      letter-spacing: 0.1em;
-      color: var(--muted);
+      background: rgba(30, 32, 38, 0.92);
+      border: 1px solid rgba(225, 29, 72, 0.45);
+      font-size: 12.5px;
+      color: var(--cream);
     }
-    .tag-dot {
-      color: var(--accent);
-      font-size: 13px;
-      line-height: 1;
-    }
-    .card {
-      background: var(--card);
+    .runtime-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+    .stems-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    .stem-card {
+      background: rgba(30, 32, 38, 0.88);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: var(--radius);
       padding: 18px 20px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 10px;
     }
-    h2 {
-      display: flex;
+    .stem-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .stem-name { font-size: 15.5px; font-weight: 700; color: var(--cream); margin: 0; }
+    .stem-id { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; color: var(--muted); }
+    .stem-size {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--cream);
+      background: rgba(38, 41, 50, 0.95);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 4px 9px;
+      white-space: nowrap;
+    }
+    .stem-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+    .stem-badge { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; padding: 3px 8px; border-radius: 6px; background: rgba(22, 23, 27, 0.82); border: 1px solid rgba(58, 61, 69, 0.85); color: var(--cream); }
+    .stem-badge.count { background: rgba(225, 29, 72, 0.14); border-color: rgba(225, 29, 72, 0.45); }
+    .stem-badge.fmt { background: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.4); color: var(--warn); }
+
+    /* Quick Start Timeline */
+    .timeline { display: flex; flex-direction: column; gap: 14px; }
+    .step-card {
+      display: grid;
+      grid-template-columns: 52px 1fr;
+      gap: 18px;
       align-items: center;
-      gap: 8px;
-      font-size: 14px;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--text);
+      background: rgba(30, 32, 38, 0.88);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 22px;
     }
-    .h2-icon {
-      width: 18px;
-      height: 18px;
-      flex-shrink: 0;
-      color: var(--accent);
-    }
-    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-    button, a.btn {
-      display: inline-flex;
+    .step-num {
+      width: 52px;
+      height: 52px;
+      border-radius: 12px;
+      background: rgba(225, 29, 72, 0.14);
+      border: 1px solid rgba(225, 29, 72, 0.45);
+      color: var(--cream);
+      display: flex;
       align-items: center;
       justify-content: center;
-      height: 44px;
-      padding: 0 18px;
-      border-radius: 6px;
-      border: 1px solid var(--border);
-      background: var(--panel);
-      color: var(--text);
-      font-size: 14px;
-      font-weight: 700;
-      text-decoration: none;
-      cursor: pointer;
-      transition: background 0.15s ease, border-color 0.15s ease;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 18px;
+      font-weight: 800;
     }
-    button:hover:not(:disabled), a.btn:hover {
-      border-color: var(--muted);
-    }
-    button.accent, a.btn.accent {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #ffffff;
-    }
-    button.accent:hover:not(:disabled), a.btn.accent:hover {
-      background: var(--accent-hi);
-      border-color: var(--accent-hi);
-    }
-    button:disabled { opacity: 0.45; cursor: not-allowed; }
-    .badge {
-      padding: 0 4px;
-      font-size: 13px;
-      font-weight: 600;
-      background: transparent;
-      border: none;
-      color: var(--muted);
-    }
-    .badge.fresh { color: var(--muted); }
-    .badge.upgrade { color: var(--ok); }
-    .badge.ok { color: var(--ok); }
+    .step-body h3 { margin: 0 0 4px; font-size: 16px; font-weight: 700; color: var(--cream); display: flex; align-items: center; gap: 8px; }
+    .step-body p { margin: 0; font-size: 14px; color: var(--muted); }
+
+    /* Web Installer (ALL 16 IDs & 12 classes intact) */
+    .installer-stack { display: flex; flex-direction: column; gap: 16px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 24px; }
+    .card h2 { margin: 0 0 16px; font-size: 18px; font-weight: 700; color: var(--cream); display: flex; align-items: center; gap: 10px; }
+    .h2-icon { width: 20px; height: 20px; color: var(--accent); flex-shrink: 0; }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
     .path-readout {
-      padding: 4px 10px;
-      border-radius: 5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 13px;
+      color: var(--cream);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      flex: 1;
+      min-width: 180px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      padding: 5px 10px;
+      border-radius: 999px;
       border: 1px solid var(--border);
       background: var(--panel);
-      color: var(--muted);
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 13px;
-      font-weight: 600;
+      color: var(--cream);
     }
-    .models-list { display: flex; flex-direction: column; gap: 8px; }
+    .badge.fresh { background: rgba(63, 185, 111, 0.14); border-color: rgba(63, 185, 111, 0.5); color: var(--ok); }
+    .badge.upgrade { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.5); color: var(--warn); }
+    .status { font-size: 13.5px; color: var(--muted); margin-top: 12px; }
+    .status.ok { color: var(--ok); font-weight: 600; }
+    .status.err { color: var(--err); font-weight: 600; }
+    .hidden { display: none !important; }
+    .models-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 18px; }
     .model-row {
       display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 10px 12px;
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-    }
-    .model-row label {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      cursor: pointer;
-      font-weight: 600;
-      font-size: 14px;
-      flex: 1;
-      color: var(--text);
-    }
-    .model-row input[type="checkbox"] {
-      accent-color: var(--accent);
-      width: 16px;
-      height: 16px;
-    }
-    .model-meta { color: var(--muted); font-size: 13px; white-space: nowrap; }
-    progress {
-      width: 100%;
-      height: 10px;
-      appearance: none;
-      border: 1px solid var(--border);
-      border-radius: 5px;
-      background: var(--panel);
-    }
-    progress::-webkit-progress-bar { background: var(--panel); border-radius: 5px; }
-    progress::-webkit-progress-value { background: var(--accent); border-radius: 5px; }
-    .status { font-size: 14px; font-weight: 700; color: var(--muted); min-height: 20px; }
-    .status.ok { color: var(--ok); }
-    .status.err { color: var(--warn); }
-    .warn-banner {
-      display: flex;
       align-items: flex-start;
-      gap: 10px;
+      gap: 12px;
       background: var(--panel);
-      border: 1px solid var(--warn);
-      border-radius: 8px;
-      padding: 12px 16px;
-      color: var(--warn);
-      font-size: 13px;
-      font-weight: 700;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+      cursor: pointer;
+      transition: border-color 0.14s ease;
     }
-    .warn-icon {
-      width: 18px;
-      height: 18px;
-      flex-shrink: 0;
-      margin-top: 1px;
+    .model-row:hover { border-color: rgba(225, 29, 72, 0.55); }
+    .model-row input[type="checkbox"] { width: 17px; height: 17px; margin-top: 2px; accent-color: var(--accent); cursor: pointer; }
+    .model-meta { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+    progress#progressBar { width: 100%; height: 10px; margin-top: 14px; border: 0; border-radius: 999px; overflow: hidden; background: var(--bg); appearance: none; }
+    progress#progressBar::-webkit-progress-bar { background: var(--bg); border-radius: 999px; }
+    progress#progressBar::-webkit-progress-value { background: linear-gradient(90deg, var(--accent), var(--accent-hi)); border-radius: 999px; }
+    progress#progressBar::-moz-progress-bar { background: linear-gradient(90deg, var(--accent), var(--accent-hi)); border-radius: 999px; }
+    .fallback-links { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+    .fallback-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel); font-size: 13px; color: var(--cream); }
+    .fallback-item a { color: var(--accent-hi); font-weight: 600; text-decoration: underline; }
+    #browserFallbackCard ol { margin: 16px 0 0; padding-left: 20px; color: var(--muted); font-size: 14px; }
+    #browserFallbackCard ol li { margin-bottom: 6px; }
+
+    /* Footer */
+    footer { padding: 36px 0 48px; background: var(--bg); }
+    .footer-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 20px; }
+    .footer-wordmark { height: 16px; width: auto; display: block; opacity: 0.9; }
+    .footer-links { display: flex; flex-wrap: wrap; align-items: center; gap: 18px; font-size: 13px; color: var(--muted); }
+    .footer-links a:hover { color: var(--cream); }
+
+    @media (max-width: 960px) {
+      .features-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .nav-links { display: none; }
     }
-    .fallback-links { display: flex; flex-direction: column; gap: 8px; }
-    .fallback-item {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 10px 12px;
-      background: var(--panel);
-      border: 1px solid var(--warn);
-      border-radius: 6px;
-      font-size: 13px;
-    }
-    .hidden { display: none !important; }
-    ol { padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
-    code { color: var(--text); background: var(--panel); border: 1px solid var(--border); padding: 1px 6px; border-radius: 4px; font-size: 13px; }
-    @media (max-width: 640px) {
-      .hero { padding: 26px 16px 20px; }
-      .hero-top { justify-content: center; }
-      .hero-art .wave-group, .hero-art .dial-group { opacity: 0.35; }
+    @media (max-width: 680px) {
+      .features-grid, .platforms-grid, .stems-grid, .plat-specs { grid-template-columns: 1fr; }
+      .hero { padding: 44px 0 40px; }
+      .hero-frame { padding: 36px 18px 32px; }
+      .band { padding: 52px 0; }
+      .step-card { grid-template-columns: 42px 1fr; gap: 14px; padding: 16px; }
+      .step-num { width: 42px; height: 42px; font-size: 16px; }
+      .topnav-inner { height: 58px; }
+      #releaseBadge { display: none; }
     }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <header class="hero">
-      <svg class="hero-art" viewBox="0 0 860 218" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-        <g class="dial-group" fill="none" stroke-linecap="round">
-          <circle cx="88" cy="108" r="68" stroke="#3a3d45" stroke-width="1" stroke-dasharray="5 8" opacity="0.34" />
-          <path d="M 36 150 A 66 66 0 0 1 132 58" stroke="#e11d48" stroke-width="1.5" opacity="0.24" />
-          <circle cx="772" cy="108" r="68" stroke="#3a3d45" stroke-width="1" stroke-dasharray="5 8" opacity="0.34" />
-          <path d="M 728 58 A 66 66 0 0 1 824 150" stroke="#e11d48" stroke-width="1.5" opacity="0.24" />
-        </g>
-        <g class="wave-group">
-          <rect x="30" y="102" width="4" height="12" rx="2" fill="#3a3d45" opacity="0.45" />
-          <rect x="826" y="102" width="4" height="12" rx="2" fill="#3a3d45" opacity="0.45" />
-          <rect x="40" y="96" width="4" height="24" rx="2" fill="#3a3d45" opacity="0.55" />
-          <rect x="816" y="96" width="4" height="24" rx="2" fill="#3a3d45" opacity="0.55" />
-          <rect x="50" y="88" width="4" height="40" rx="2" fill="#c62f36" opacity="0.45" />
-          <rect x="806" y="88" width="4" height="40" rx="2" fill="#c62f36" opacity="0.45" />
-          <rect x="60" y="94" width="4" height="28" rx="2" fill="#a11f26" opacity="0.5" />
-          <rect x="796" y="94" width="4" height="28" rx="2" fill="#a11f26" opacity="0.5" />
-          <rect x="70" y="79" width="4" height="58" rx="2" fill="#c62f36" opacity="0.6" />
-          <rect x="786" y="79" width="4" height="58" rx="2" fill="#c62f36" opacity="0.6" />
-          <rect x="80" y="68" width="4" height="80" rx="2" fill="#e11d48" opacity="0.72" />
-          <rect x="776" y="68" width="4" height="80" rx="2" fill="#e11d48" opacity="0.72" />
-          <rect x="90" y="85" width="4" height="46" rx="2" fill="#c62f36" opacity="0.55" />
-          <rect x="766" y="85" width="4" height="46" rx="2" fill="#c62f36" opacity="0.55" />
-          <rect x="100" y="60" width="4" height="96" rx="2" fill="#f02753" opacity="0.8" />
-          <rect x="756" y="60" width="4" height="96" rx="2" fill="#f02753" opacity="0.8" />
-          <rect x="110" y="76" width="4" height="64" rx="2" fill="#e11d48" opacity="0.62" />
-          <rect x="746" y="76" width="4" height="64" rx="2" fill="#e11d48" opacity="0.62" />
-          <rect x="120" y="92" width="4" height="32" rx="2" fill="#3a3d45" opacity="0.45" />
-          <rect x="736" y="92" width="4" height="32" rx="2" fill="#3a3d45" opacity="0.45" />
-        </g>
-        <g fill="none" stroke-width="2" stroke-linecap="square">
-          <path d="M 14 32 L 14 14 L 32 14" stroke="#e11d48" opacity="0.85" />
-          <path d="M 828 14 L 846 14 L 846 32" stroke="#3a3d45" opacity="0.9" />
-          <path d="M 14 186 L 14 204 L 32 204" stroke="#3a3d45" opacity="0.9" />
-          <path d="M 828 204 L 846 204 L 846 186" stroke="#e11d48" opacity="0.85" />
-        </g>
-      </svg>
-      <div class="hero-content">
-        <div class="hero-top">
-          <span id="releaseBadge" class="pill">Loading release...</span>
-        </div>
-        <svg class="wordmark" viewBox="0 0 497.87 42.08" role="img" aria-label="CRATEBRIDGE">
-          <path fill="#e11d48" fill-rule="evenodd" d="M54.5,0.5L55.5,0.1L56.7,0L83.8,0.1L85.4,0.5L86,1L87.2,2.3L89.3,3.4L89.9,4.1L90.6,6.4L92.1,8.9L92.4,10.1L92.4,15.2L92.1,16.1L91.1,17.7L90.8,18.6L90.6,21.5L90.8,22.2L91.8,23.1L92.2,23.6L92.3,24.1L92.3,33.2L92.3,34.1L92.1,34.5L91.6,34.8L91.1,34.9L90.1,34.5L89.8,34.2L89.8,25.8L89.9,24.1L89.8,23.7L89.3,23.2L88.6,22.9L87.9,22.3L87.4,21.5L87.3,20.7L88,17.6L88.5,16.6L89.3,16.1L89.7,15.2L90,13.2L89.8,9.7L89.3,8.9L88.6,8.5L88.2,8.2L87.9,7.5L87.6,6.6L87.2,5.8L85.5,4.5L85.1,3.7L84.7,3.3L84.1,3L82.1,2.9L56,3L55,2.7L54.4,2.2L54.1,1.5ZM101.2,4.7L102.6,3.3L104.5,2.1L105.2,1.8L106.2,0.6L106.8,0.3L108.5,0.1L129.1,0L132,0.2L133.1,0.5L133.6,1.5L134.5,2.1L136.3,3L137,3.6L137.5,4.4L138.2,4.8L139.1,5.8L139.5,6.7L139.7,8.5L140.8,9.8L141.3,11.5L141.6,15.7L141.6,33.2L141.4,34.2L141.1,34.8L140.5,35.1L139.8,35L139.2,34.3L138.7,33.3L138.7,25.7L138.5,24.3L138.5,22.8L138.7,21.3L138.7,15.6L138.9,11.2L138.3,10L137.3,9.4L136.7,8.5L136.2,6.7L135.9,6.2L135.3,5.8L134.5,5.5L133.7,5.1L132.8,3.6L132.2,3.1L131.3,2.9L111,2.9L107.8,3L106.8,3.4L106.6,3.7L106.3,4.5L106.1,4.8L104.5,5.5L103.7,6.1L103.4,6.6L103.3,7.5L102.8,8.4L102.2,8.9L101.3,9.2L100.9,9.7L100.8,11.6L100.9,23.1L100.8,33.5L100.7,34.3L100.2,35.2L99.5,35.5L98.6,35.3L98.1,34.5L98,33.3L98,11.8L98.5,9.6L99.8,8.2L100.6,5.8ZM150.3,1.3L150.5,0.7L150.9,0.3L151.6,0.1L152.8,0L180.1,0.1L181.2,0.2L182.1,0.6L182.4,0.8L182.7,1.3L182.6,1.7L182.2,2.1L181.1,2.6L179.8,2.9L167.7,2.9L166,3.1L164.1,2.9L152.5,3L151.6,2.8L150.9,2.3L150.5,1.9ZM293.5,0.5L294.5,0.1L295.7,0L322.8,0.1L324.4,0.5L325,1L326.2,2.3L328.3,3.4L328.9,4.1L329.6,6.4L331.1,8.9L331.4,10.1L331.4,15.2L331.1,16.1L330.1,17.7L329.8,18.6L329.6,21.5L329.8,22.2L330.8,23.1L331.2,23.6L331.3,24.1L331.3,33.2L331.3,34.1L331.1,34.5L330.6,34.8L330.1,34.9L329.1,34.5L328.8,34.2L328.8,25.8L328.9,24.1L328.8,23.7L328.3,23.2L327.6,22.9L326.9,22.3L326.4,21.5L326.3,20.7L327,17.6L327.5,16.6L328.3,16.1L328.7,15.2L329,13.2L328.8,9.7L328.3,8.9L327.6,8.5L327.2,8.2L326.9,7.5L326.6,6.6L326.2,5.8L324.5,4.5L324.1,3.7L323.7,3.3L323.1,3L321.1,2.9L295,3L294,2.7L293.4,2.2L293.1,1.5ZM5.5,3.9L7.2,3L8.3,1.7L8.7,1.4L9.8,1.1L12.7,1L37.2,1.1L38.3,1.4L39.7,3L40.7,3.7L41.2,4.6L41.8,6.5L43,7.7L43.4,8.8L43.4,9.8L43.2,11.3L42.8,11.7L42.3,11.9L41.5,11.5L40.8,10.6L40.4,8.7L39.7,8.1L38.6,6.2L38.1,4.6L37.3,4.1L35.1,3.9L12.7,3.9L9.6,4.1L8.8,4.6L8.4,5.5L8,6L6.5,6.8L5.8,7.6L4.8,10.3L4.2,11L3.5,11.6L2.9,12.7L2.7,14.8L2.8,16.8L2.8,27.2L2.7,29.1L2.9,32.5L3.4,33.5L4.2,33.9L4.9,34.6L5.1,35.5L5.6,36.4L6.5,37.1L7.6,37.6L8.1,38.5L8.6,39L9.5,39.4L11.6,39.5L37.1,39.4L38.3,38.9L38.7,38.3L39.4,36.7L40.3,36.2L41.4,34.7L42,34.3L42.3,34.2L42.8,34.3L43.2,34.7L43.3,35.6L43.2,36.3L42.8,37.2L41.6,38.7L41.2,39.5L39.7,41.3L39.2,41.7L38.3,41.9L36.3,42.1L9.6,42L7.5,41.6L7.1,41.3L6.2,40.2L3.5,38.7L2.7,37.3L2.2,35.7L1.5,34.7L0.7,34.2L0.5,33.8L0.1,32.3L0,29.2L0.1,14.5L0.4,11.7L2.2,9.5L2.8,6.7L3.5,5.9L4.3,5.4L4.7,4.7ZM199.5,1.4L200.6,1.1L226,1L227.8,1.1L228.3,1.3L228.6,1.6L228.9,2.3L228.7,3.1L228.1,3.7L227,4L205.7,4.1L202.6,3.9L199.6,4.5L199.3,4.7L198.8,6.2L197.6,8.3L196.4,9.7L195.9,11.2L195.7,13.8L195.8,16.6L195.7,18.2L195.9,21.1L195.7,25.5L195.8,30.2L195.7,31.6L195.9,34.3L196.2,35.5L196.6,35.8L197.3,36.1L198,36.7L198.6,37.6L198.9,38.5L199.4,39.1L199.8,39.3L201.7,39.5L227.1,39.5L228.1,39.8L228.6,40.3L228.8,41.1L228.3,41.8L227.1,42.1L199.6,42L198.7,41.6L198,40.5L195.9,39.2L194.6,36.8L193.6,36.1L193.2,35.1L193,32.5L193,13.8L193.1,10.6L193.6,8.7L194.3,7.7L195.1,7L195.9,4.6L196.6,3.9L198.2,3.2L199,1.8ZM244.5,1.5L245.5,1.1L246.7,1L269.5,1L273,1.1L274.1,1.5L275.5,3.2L276.6,3.6L277.2,4L278.4,6.1L279.4,6.7L280,7.7L280.3,11.7L280.2,22.3L280.7,24.1L281.4,24.7L282.2,26.3L282.5,27.6L282.6,30.3L282.2,33.3L281.8,34.2L280.7,35.8L280,38.3L279.3,39.2L277.5,39.9L276.8,40.6L276.5,41.3L276.2,41.6L275.3,41.9L273.8,42L245.8,42.1L245,41.9L244.5,41.7L244.2,41L244.4,40.2L244.9,39.7L245.8,39.4L247.7,39.5L273.1,39.5L274.3,39.4L275.2,39L276,38.3L277.6,36.2L278.5,34.3L279.3,33.8L279.6,33.5L279.8,32.3L279.7,29.5L279.8,28L279.6,26.7L279.2,26L278.5,25.4L278.2,24.6L277,22.3L276.8,21.6L277.3,19.3L277.6,16.3L277.6,12.6L277,8.1L276.7,7.5L275.5,6.9L274.8,6.3L274,4.5L273.2,4.1L272,4L245.7,4L244.8,3.7L244.2,3L244.1,2.2ZM367.5,1.5L368.1,1.2L368.8,1.1L393.1,1L396,1.2L397,1.6L397.6,2.5L398.4,3.2L400.3,4.1L401.5,5.7L402.3,6.3L403,7L403.3,7.7L403.7,9.6L405.4,11.7L405.8,14.6L405.8,29.2L405.7,32.2L405.3,33.5L403.9,34.8L402.9,37.1L402.1,38.3L401,39.2L398.6,40.3L397.2,41.7L396.2,42L368.8,42.1L368,41.9L367.5,41.7L367.2,41L367.4,40.2L367.9,39.7L368.8,39.4L370.7,39.5L394.1,39.5L396.3,39.2L397.2,38.7L397.6,37.7L398,37.3L398.5,37L399.3,36.9L399.9,36.5L401.3,34L401.6,33.7L402.3,33.3L402.6,33L402.9,32.2L403.1,29.2L403,13.7L402.9,13L402.3,11.6L401.5,10.9L401,10.3L400.5,9.3L399.9,7.5L399.3,6.9L398.5,6.7L397.7,6.2L397,5.5L396.7,4.7L396.3,4.4L395.1,4.1L393.2,3.9L370.7,3.9L369.1,4L368.1,3.7L367.5,3.1L367.2,2.3ZM417.5,3.8L419.3,2.9L420.6,1.5L422.1,1.1L448.6,1L451.1,1.2L452.1,1.7L453,3.5L453.6,4.1L454.3,4.6L455.3,5.6L455.9,6.8L456.1,10.2L455.8,13.1L455.2,14L454.6,14.3L454.2,14.2L453.9,14L453.5,13.3L453.2,12.5L452.9,7.7L452.6,6.7L452.2,6.2L451.5,5.7L450.6,4.6L449.8,4.2L448.1,3.9L424.6,3.9L421.8,4.1L421,4.4L420.1,5.8L419.3,6.4L418.5,6.8L417.8,7.5L417.1,9.5L416.1,11.3L415.6,11.8L415.1,13.1L414.7,16.8L414.8,18.8L414.8,27.2L414.7,28.6L415,32.2L415.3,33.1L416.6,33.8L417.6,36.3L419.8,37.6L420.6,39L421,39.2L422.7,39.5L446.1,39.5L449,39.2L449.4,39L450.5,37.1L451.5,36.3L452.3,35.9L452.8,35.2L453,33.1L453.1,24.7L452.8,22.7L452.3,21.5L452,21.1L451.3,20.7L449.3,20.3L437.6,20.3L436.6,20L436,19.6L435.7,19.2L435.6,18.7L435.9,18.2L436.9,17.6L437.6,17.3L439.1,17.2L446.2,17.3L451.3,17.6L452.3,18.1L453.6,19.6L455.5,20.7L455.9,21.7L456.1,23L456.1,30.3L455.9,35.2L455.3,36.3L454.5,36.8L453.7,37.7L452.9,39.2L450.7,40.5L449.8,41.6L449.2,41.9L448.3,42L423.5,42.1L421,41.9L419.9,41.6L419.5,41.3L419.1,40.6L415.6,38.6L414.4,36.5L413.9,34.7L412.6,33.4L412.2,32.3L412,29.3L412.1,14.5L412.2,12.7L412.5,11.6L412.8,10.7L414,9.2L414.7,6.8L415.5,5.9L416.3,5.4L416.8,4.6ZM468.5,1.4L469.6,1.1L495,1L496.8,1.1L497.3,1.3L497.6,1.6L497.9,2.3L497.7,3.1L497.1,3.7L496,4L474.7,4.1L471.6,3.9L468.6,4.5L468.3,4.7L467.8,6.2L466.6,8.3L465.4,9.7L464.9,11.2L464.7,13.8L464.8,16.6L464.7,18.2L464.9,21.1L464.7,25.5L464.8,30.2L464.7,31.6L464.9,34.3L465.2,35.5L465.6,35.8L466.3,36.1L467,36.7L467.6,37.6L467.9,38.5L468.4,39.1L468.8,39.3L470.7,39.5L496.1,39.5L497.1,39.8L497.6,40.3L497.8,41.1L497.3,41.8L496.1,42.1L468.6,42L467.7,41.6L467,40.5L464.9,39.2L463.6,36.8L462.6,36.1L462.2,35.1L462,32.5L462,13.8L462.1,10.6L462.6,8.7L463.3,7.7L464.1,7L464.9,4.6L465.6,3.9L467.2,3.2L468,1.8ZM350.6,4.4L351.2,4.7L351.8,5.6L352,6.7L352.1,7.8L352.2,34.2L351.8,35.5L351.3,35.8L350.7,35.9L350,35.8L349.4,35.5L349,34.5L349.1,7L349.3,6L349.8,5L350.1,4.6ZM50.3,4.7L51,4.8L51.3,5.3L51.6,5.8L51.8,6.8L51.9,20.1L51.8,34L51.6,34.5L51.2,35.2L50.8,35.4L50.3,35.5L49.5,35.2L49.1,34.3L49,29.8L49,6.8L49.2,5.8L49.6,5.1L50,4.7ZM289.3,4.7L290,4.8L290.3,5.3L290.6,5.8L290.8,6.8L290.9,20.1L290.8,34L290.6,34.5L290.2,35.2L289.8,35.4L289.3,35.5L288.5,35.2L288.1,34.3L288,29.8L288,6.8L288.2,5.8L288.6,5.1L289,4.7ZM345,4.7L345.5,5L345.9,5.6L346.2,7.7L346.3,34.2L345.9,35.3L345.3,35.7L344.7,35.8L344.1,35.7L343.7,35.3L343.2,33.8L343.4,32.2L343.4,9.8L343.2,8.5L343.4,6.7L343.7,5.7L344.5,4.9ZM55.6,7.3L55.9,6.7L56.7,6.1L57.7,5.7L59,5.4L66.1,5.5L67.5,5.4L69,5.5L71,5.4L74.1,5.5L77.2,5.4L81.1,5.5L83.1,6L84,6.7L84.2,7.5L84.8,8.7L85.1,9.7L85,15.5L84.2,17.5L83.7,18.3L83,18.8L81.1,19.2L59.7,19.3L57.6,19L56.8,18.6L56.4,18.2L56.1,17.3L56,16.6L55.6,15.5L55.7,11L55.5,7.8ZM106.1,9L106.5,8.4L107.4,7.5L107.8,6.8L108.6,6.1L109.5,5.7L110.5,5.5L123.2,5.4L129.2,5.6L130.2,5.8L131.2,6.6L131.6,7.5L132.3,7.8L133.2,8.5L133.8,9.6L134.1,15.5L134,17.2L134.5,19.3L134.3,20.5L134,21.1L133.3,21.6L132,22.1L107.6,22L106.6,21.8L105.6,21.2L105,20.3L104.5,18.3L104.6,17.6L104.6,14.7L105.6,12.6L105.6,11ZM151.5,5.6L152.7,5.4L156.8,5.5L158.7,5.4L160.3,5.5L161.8,5.4L163.3,5.7L163.9,6.1L164.3,6.6L164.5,8.5L164.4,9.8L164.4,33.3L164.2,34.9L164,35.3L163.6,35.6L163,35.7L162.2,35.5L161.8,35L161.6,34.1L161.5,11.8L161.6,10.6L161.5,9.7L160.9,8.8L160.1,8.4L153.3,8.6L151.3,8.2L150.6,7.8L150.4,7L150.7,6.1ZM182,6.1L182.5,6.6L182.5,7.2L182.1,7.7L181.1,8.2L179.3,8.5L173.6,8.5L170.8,9.3L170.4,9.7L170.2,10.8L170.2,31.2L170.5,33.2L170.4,34.2L170.1,34.7L169.2,35.1L168.5,35.1L167.8,34.5L167.7,34L167.8,9L168.1,6.7L168.6,6.1L169.6,5.8L172.5,5.4L179.3,5.4L181.1,5.7ZM294.6,7.3L294.9,6.7L295.7,6.1L296.7,5.7L298,5.4L305.1,5.5L306.5,5.4L308,5.5L310,5.4L313.1,5.5L316.2,5.4L320.1,5.5L322.1,6L323,6.7L323.2,7.5L323.8,8.7L324.1,9.7L324,15.5L323.2,17.5L322.7,18.3L322,18.8L320.1,19.2L298.7,19.3L296.6,19L295.8,18.6L295.4,18.2L295.1,17.3L295,16.6L294.6,15.5L294.7,11L294.5,7.8ZM240.5,6.7L241.1,6.9L241.6,7.3L241.9,7.8L241.9,8.6L241.7,12L241.9,21L241.8,34.3L241.5,36.5L241,37.3L240.2,37.6L239.7,37.5L239.5,37.2L239.2,36.3L239,35L239,8.8L239.1,7.7L239.3,7.2L239.8,6.8ZM363.5,6.7L364.1,6.9L364.6,7.3L364.9,7.8L364.9,8.6L364.8,10.8L364.8,34.3L364.5,36.5L364,37.3L363.2,37.6L362.7,37.5L362.5,37.2L362.2,36.3L362,35L362,8.8L362.1,7.7L362.3,7.2L362.8,6.8ZM82,9.7L81.8,9.1L81.3,8.7L80.1,8.3L78.1,8.5L63.7,8.5L62.3,8.4L60.7,8.6L58.6,9.5L58.2,10L58.1,10.8L58.5,12.6L58.2,13.5L58.2,14.3L58.4,15.1L58.7,15.4L60.6,16.2L61.6,16.4L80.1,16.4L80.8,16.3L81.5,16L82,15.2L82.2,13.3ZM321,9.7L320.8,9.1L320.3,8.7L319.1,8.3L317.1,8.5L302.7,8.5L301.3,8.4L299.7,8.6L297.6,9.5L297.2,10L297.1,10.8L297.5,12.6L297.2,13.5L297.2,14.3L297.4,15.1L297.7,15.4L299.6,16.2L300.6,16.4L319.1,16.4L319.8,16.3L320.5,16L321,15.2L321.2,13.3ZM107.1,17.1L107.2,17.5L107.7,18.1L109.5,19L110.8,19.2L128.5,19.2L130.1,19L131,18.3L131.4,17.2L131.2,15.1L131.3,13.2L130.6,9.6L130.3,9L130,8.7L127.2,8.4L125.1,8.5L110.7,8.4L110,8.6L109.6,8.8L109.3,9.2L108.2,12.2L107.7,13L107.5,13.8L107.6,15.3ZM35.7,9.7L36.2,10.6L36.1,11.3L35.3,12.2L34.3,12.6L31.1,12.2L13.2,12.1L11.5,12.4L11.1,12.8L10.3,15.2L9.8,16L9.2,17.2L9.2,17.7L9.6,18.8L9.6,27.2L9.2,28.6L9.4,29.3L10.4,31L11.1,33.2L11.7,33.8L13.2,34L31.1,33.9L34.1,33.6L35.2,33.8L35.8,34.3L36.2,35.2L35.9,35.8L35.2,36.5L34,36.9L12.7,36.9L11.7,36.8L10.7,36.5L9.5,35.7L8,33.3L7.6,32.3L7.3,30.7L6.8,30.1L6.5,29.5L6.7,27.2L6.7,18.8L6.5,16.8L6.7,16L7.3,15.3L7.6,13.7L7.9,12.7L9.6,10.3L11.5,9.2L12.6,9.1L32.1,9.1L33.5,9L35,9.3ZM199.5,18.4L199.6,15.6L199.5,13.6L200.4,12.3L200.8,10.7L201.1,10.1L201.6,9.6L202.5,9.2L204.7,9L226.2,9L227.2,9.1L228.1,9.4L228.6,9.8L228.8,10.3L228.8,11.1L228.3,11.8L228,12L226.8,12.3L205.7,12.2L204.8,12.3L203.6,12.7L202.6,13.5L202.3,13.8L202.1,14.6L201.6,15L201.6,15.2L202.1,15.5L202.5,16.2L202.8,16.5L204.5,17.1L205.6,17.3L224.2,17.2L225.3,17.7L226,18.5L226,19.5L225.7,19.9L225.2,20.2L223.5,20.4L222.1,20.3L202.6,20.3L200.5,19.6L199.8,19ZM245.6,11L245.7,10.6L246.6,9.8L247.5,9.3L249.5,9L270.6,9L272.4,9.7L273.3,10.6L274,11.7L274.7,13.8L274.6,16.3L274.2,17.3L273.7,18.1L272.3,19.5L271.3,20.1L270.3,20.3L249.7,20.3L247.8,20.1L247.1,19.8L246.5,19.2L245.6,16.7L245.7,13.8L245.5,12ZM421.6,10.2L422.8,9.4L423.7,9.2L425.7,9L445.8,9L447.8,9.3L449.3,9.9L449.8,10.7L449.9,12L449.6,13.3L449.1,13.7L448.5,13.6L447.2,12.8L446.3,12.5L443.3,12.2L424.7,12.2L423.8,12.3L423.3,12.5L423,13L422.2,15.2L421.7,16L421.5,16.8L421.5,28.3L421.7,29.2L422.4,30.7L423,33.1L423.4,33.6L423.8,33.8L425.2,34L443.2,33.9L444.3,33.8L446.3,33.3L447.1,32.5L447.3,31.5L447.5,29.2L447.4,28L447.2,27.1L446.8,26.6L446.2,26.3L444.3,26.1L438.7,26.1L437.7,26L436.7,25.6L435.6,24.8L435.5,24.5L435.7,24L436.4,23.3L437.5,23L446.5,23L448.3,23.3L449.2,23.5L449.6,23.8L450,24.7L450.2,27.3L449.9,32.6L449.4,33.5L448.5,34L448.1,34.3L447.7,35.5L447.2,36.3L446.2,36.7L444.2,36.9L424.6,36.9L423.3,36.7L421.5,35.5L421.1,34.6L420.1,33.3L419.5,30.9L418.8,30.1L418.5,29.5L418.7,18.8L418.5,16.8L418.7,16.1L419.3,15.5L419.5,13.6L420.5,11.8ZM468.5,18.4L468.6,15.6L468.5,13.6L469.4,12.3L469.8,10.7L470.1,10.1L470.6,9.6L471.5,9.2L473.7,9L495.2,9L496.2,9.1L497.1,9.4L497.6,9.8L497.8,10.3L497.8,11.1L497.3,11.8L497,12L495.8,12.3L474.7,12.2L473.8,12.3L472.6,12.7L471.6,13.5L471.3,13.8L471.1,14.6L470.6,15L470.6,15.2L471.1,15.5L471.5,16.2L471.8,16.5L473.5,17.1L474.6,17.3L493.2,17.2L494.3,17.7L495,18.5L495,19.5L494.7,19.9L494.2,20.2L492.5,20.4L491.1,20.3L471.6,20.3L469.5,19.6L468.8,19ZM369.5,10.2L370.7,9.3L372.7,9.1L393,9.1L394.1,9.3L395.2,10L396.1,10.7L396.5,11.3L397.2,11.8L397.8,12.7L398.5,14.5L399.4,15.8L399.7,16.7L399.5,18.8L399.5,27.2L399.7,29.5L399.4,30.3L398.5,31.6L397.9,33.2L397.2,34.1L395.2,36.2L393.2,36.8L372,36.9L370.6,36.6L369.8,36L368.9,35L368.8,34.3L368.9,33.2L368.6,32.2L368.6,13.8L368.9,12.8L368.9,11ZM247.6,15.1L248.2,15.6L248.5,16.2L248.8,16.5L250.6,17.2L251.5,17.4L268.3,17.4L270.2,17.2L271.3,16.7L271.6,16.2L271.8,13.8L271.6,13.3L271.2,12.7L270.1,12.3L267.2,12.2L251.6,12.2L250.5,12.3L248.9,13.2L248.4,13.7L248.1,14.7ZM371.4,13.6L371.2,14.3L371.5,16L371.5,30.1L371.2,31.8L371.3,32.2L371.6,32.6L372.6,33.3L373.5,33.7L374.6,33.9L393.2,33.9L394,33.8L394.4,33.5L395.1,31.5L395.6,30.8L397.2,29.6L397.4,29.1L396.9,27.3L396.9,18.8L396.6,17.5L396.7,16.7L395.6,15.3L395,14.2L394.6,12.7L394.4,12.5L394,12.2L393.2,12.1L374.6,12.2L373.5,12.3L372.5,12.8ZM56,23.8L56.8,22.7L57.6,22.3L58.7,22L83.5,22.1L84.3,22.7L84.9,23.8L84.9,34.5L84.3,35.1L83.6,35.3L82.8,35.1L82.3,34.5L82.1,33.3L82.2,32.3L82.2,28.8L82.4,26.6L82,25.7L81.5,25.3L80.3,24.9L62.2,24.9L60.2,25.2L58.6,26L58.1,26.8L58.6,28.7L58.5,32.2L58.8,33.3L58.8,34.2L58.6,34.5L58.1,34.7L56.6,34.5L56.3,34.2L56.2,33.6L55.6,32.3L55.7,26.8L55.5,25.7ZM295,23.8L295.8,22.7L296.6,22.3L297.7,22L322.5,22.1L323.3,22.7L323.9,23.8L323.9,34.5L323.3,35.1L322.6,35.3L321.8,35.1L321.3,34.5L321.1,33.3L321.2,32.3L321.2,28.8L321.4,26.6L321,25.7L320.5,25.3L319.3,24.9L301.2,24.9L299.2,25.2L297.6,26L297.1,26.8L297.6,28.7L297.5,32.2L297.8,33.3L297.8,34.2L297.6,34.5L297.1,34.7L295.6,34.5L295.3,34.2L295.2,33.6L294.6,32.3L294.7,26.8L294.5,25.7ZM199.6,24.7L199.9,24.2L200.7,23.6L201.7,23.2L202.7,23L223.8,22.9L225.2,23.1L226,23.8L226.1,24.3L226.1,24.8L225.8,25.3L225.3,25.7L224.3,26.1L208.7,26.1L206.2,25.9L204.7,26.1L203.7,26.4L202.5,27.2L202,28L202.6,29.7L202.5,30.5L202.2,31.5L202.2,32.1L202.6,32.6L203.6,33.3L204.6,33.8L205.5,33.9L227.2,33.9L228.1,34.2L228.5,34.6L228.8,35.2L228.7,35.8L228.1,36.5L227.2,36.9L226.5,36.9L202.5,36.8L201.7,36.4L201.2,35.8L200.9,35.2L200.6,33.6L199.7,32.8L199.5,32.3L199.7,29.3L199.5,25.8ZM468.6,24.7L468.9,24.2L469.7,23.6L470.7,23.2L471.7,23L492.8,22.9L494.2,23.1L495,23.8L495.1,24.3L495.1,24.8L494.8,25.3L494.3,25.7L493.3,26.1L477.7,26.1L475.2,25.9L473.7,26.1L472.7,26.4L471.5,27.2L471,28L471.6,29.7L471.5,30.5L471.2,31.5L471.2,32.1L471.6,32.6L472.6,33.3L473.6,33.8L474.5,33.9L496.2,33.9L497.1,34.2L497.5,34.6L497.8,35.2L497.7,35.8L497.1,36.5L496.2,36.9L495.5,36.9L471.5,36.8L470.7,36.4L470.2,35.8L469.9,35.2L469.6,33.6L468.7,32.8L468.5,32.3L468.7,29.3L468.5,25.8ZM246,24.8L246.8,23.7L247.6,23.3L248.7,23L270.2,23L272.1,23.1L273.2,23.4L273.8,23.8L274.3,24.7L275.1,27.7L275,32.1L274.3,35.3L273.9,36L273.3,36.4L270.8,36.9L248.6,36.8L247.6,36.6L246.9,36.1L246,35.2L245.8,34.5L245.9,33.3L245.6,32.2L245.7,27.8L245.5,26.7ZM104.6,28.5L105,27.5L105.1,26.7L105.5,25.7L106.5,25.1L107.7,24.8L131.1,24.8L132.3,24.9L133.2,25.1L133.9,25.6L134.2,26L134.5,26.6L134,29.1L134.2,34L133.9,34.5L133,35.1L132.1,35.1L131.6,34.7L131.2,33.3L131.2,31.7L131.4,30L131.2,29L130.7,28.3L129.6,27.7L110.7,27.6L109.7,27.8L108.6,28.2L107.5,28.9L107.1,30.1L107.6,31.6L107.5,32.5L107.8,33.3L107.8,34.1L107.5,34.6L106.7,34.7L105.4,34.3L105.2,33.6L104.6,32.5ZM248.1,27.7L248.1,28.2L248.6,29.8L248.2,31.5L248.3,32.2L248.6,32.6L249.5,33.3L250.7,33.8L270,33.9L271.4,33.6L271.7,33.2L272.2,32.2L272.2,28.7L272.1,27.6L271.8,26.6L271.3,26.2L270.8,26L251.8,25.9L250.6,26.1L248.6,27Z" />
-        </svg>
-        <div class="hero-rule"></div>
-        <div class="tag-bar">
-          <span>SMB2/3</span>
-          <span class="tag-dot">&#8226;</span>
-          <span>ONNX STEMS</span>
-          <span class="tag-dot">&#8226;</span>
-          <span>Q-LINK</span>
-          <span class="tag-dot">&#8226;</span>
-          <span>WEB :8765</span>
-        </div>
-      </div>
-    </header>
+  <svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true">
+    <defs>
+      <symbol id="cb-wordmark" viewBox="0 0 497.9 42.1">
+        <text x="249" y="34" text-anchor="middle" fill="none" stroke="#e11d48" stroke-width="2" font-family="system-ui,-apple-system,'Segoe UI',Roboto,sans-serif" font-weight="800" font-size="40" letter-spacing="8">CRATEBRIDGE</text>
+      </symbol>
+    </defs>
+  </svg>
 
-    <div class="warn-banner">
-      <svg class="warn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
-        <line x1="12" y1="9" x2="12" y2="13" />
-        <line x1="12" y1="17" x2="12.01" y2="17" />
-      </svg>
-      <span>WARNING: First launch of CrateBridge will wipe project data, remember to SAVE before launching CrateBridge for the first time. Subsequent launches will not wipe project data.</span>
+  <!-- 1. Top Sticky Navigation -->
+  <nav class="topnav" aria-label="Primary">
+    <div class="container topnav-inner">
+      <a class="brand-link" href="#top" aria-label="CrateBridge home">
+        <svg class="brand-wordmark" viewBox="0 0 497.9 42.1" role="img" aria-label="CRATEBRIDGE">
+          <use href="#cb-wordmark"/>
+        </svg>
+      </a>
+      <div class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#platforms">Platforms</a>
+        <a href="#models">Stem Models</a>
+        <a href="#quickstart">Quick Start</a>
+        <a href="#install">Install</a>
+      </div>
+      <div class="nav-actions">
+        <span id="releaseBadge" class="pill">Loading release...</span>
+        <a class="btn btn-sm" href="https://github.com/Cosmo-K-444/CrateBridge" target="_blank" rel="noopener">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.19-3.08-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a10.9 10.9 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.08 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.13 0 1.54-.01 2.78-.01 3.16 0 .31.21.67.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/>
+          </svg>
+          GitHub
+        </a>
+      </div>
     </div>
+  </nav>
 
-    <section id="fsCard" class="card">
-      <h2>
-        <svg class="h2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M6 2h9l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z" />
-          <line x1="9" y1="6" x2="9" y2="9" />
-          <line x1="12" y1="6" x2="12" y2="9" />
-          <line x1="15" y1="7" x2="15" y2="9" />
+  <!-- 2. Hero Section -->
+  <header id="top" class="hero">
+    <svg class="bg-layer" viewBox="0 0 1600 620" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <defs>
+        <pattern id="cb-tech-grid" width="48" height="48" patternUnits="userSpaceOnUse">
+          <path d="M 48 0 L 0 0 0 48" fill="none" stroke="#3a3d45" stroke-width="0.7" opacity="0.22"/>
+        </pattern>
+      </defs>
+      <rect width="1600" height="620" fill="url(#cb-tech-grid)"/>
+      <g fill="#1c1e25" stroke="#3a3d45" stroke-width="1.2" opacity="0.75">
+        <rect x="44" y="290" width="58" height="52" rx="7"/><rect x="112" y="290" width="58" height="52" rx="7"/><rect x="180" y="290" width="58" height="52" rx="7"/>
+        <rect x="44" y="352" width="58" height="52" rx="7"/><rect x="112" y="352" width="58" height="52" rx="7" stroke="#e11d48" stroke-width="1.6"/><rect x="180" y="352" width="58" height="52" rx="7"/>
+        <rect x="44" y="414" width="58" height="52" rx="7" stroke="#f02753" stroke-width="1.5"/><rect x="112" y="414" width="58" height="52" rx="7"/><rect x="180" y="414" width="58" height="52" rx="7"/>
+        <rect x="1362" y="290" width="58" height="52" rx="7"/><rect x="1430" y="290" width="58" height="52" rx="7" stroke="#e11d48" stroke-width="1.6"/><rect x="1498" y="290" width="58" height="52" rx="7"/>
+        <rect x="1362" y="352" width="58" height="52" rx="7"/><rect x="1430" y="352" width="58" height="52" rx="7"/><rect x="1498" y="352" width="58" height="52" rx="7" stroke="#f02753" stroke-width="1.5"/>
+        <rect x="1362" y="414" width="58" height="52" rx="7"/><rect x="1430" y="414" width="58" height="52" rx="7"/><rect x="1498" y="414" width="58" height="52" rx="7"/>
+      </g>
+      <line x1="0" y1="504" x2="1600" y2="504" stroke="#e11d48" stroke-width="1.2" opacity="0.22"/>
+    </svg>
+    <div class="container">
+      <div class="hero-frame">
+        <svg class="hero-svg-decor" viewBox="0 0 1080 380" preserveAspectRatio="none" aria-hidden="true">
+          <g fill="none" stroke-linecap="round">
+            <circle cx="96" cy="190" r="88" stroke="#3a3d45" stroke-width="1" stroke-dasharray="5 9" opacity="0.42"/>
+            <path d="M 32 246 A 84 84 0 0 1 154 126" stroke="#e11d48" stroke-width="1.6" opacity="0.42"/>
+            <circle cx="984" cy="190" r="88" stroke="#3a3d45" stroke-width="1" stroke-dasharray="5 9" opacity="0.42"/>
+            <path d="M 926 126 A 84 84 0 0 1 1048 246" stroke="#e11d48" stroke-width="1.6" opacity="0.42"/>
+          </g>
+          <g fill="none" stroke-width="2" stroke-linecap="square">
+            <path d="M 16 40 L 16 16 L 40 16" stroke="#e11d48" opacity="0.9"/>
+            <path d="M 1040 16 L 1064 16 L 1064 40" stroke="#3a3d45" opacity="0.95"/>
+            <path d="M 16 340 L 16 364 L 40 364" stroke="#3a3d45" opacity="0.95"/>
+            <path d="M 1040 364 L 1064 364 L 1064 340" stroke="#e11d48" opacity="0.9"/>
+          </g>
         </svg>
-        1. Target MPC SD / USB Drive
-      </h2>
-      <div class="row">
-        <button id="pickFolderBtn" type="button" class="accent">Select SD / USB Folder</button>
-        <span id="targetLabel" class="path-readout">No folder selected</span>
-        <span id="modeBadge" class="badge hidden"></span>
+        <div class="hero-inner">
+          <svg class="hero-wordmark" viewBox="0 0 497.9 42.1" role="img" aria-label="CRATEBRIDGE">
+            <use href="#cb-wordmark"/>
+          </svg>
+          <p class="hero-sub">Overlay-first SMB2/3 browsing, on-device ONNX stem separation, live audio preview, and Web Companion for standalone MPC.</p>
+          <div class="hero-ctas">
+            <a class="btn accent" href="#install">Install via Browser</a>
+            <a class="btn" href="#quickstart">Quick Start</a>
+            <a class="btn btn-ghost" href="https://github.com/Cosmo-K-444/CrateBridge/releases" target="_blank" rel="noopener">GitHub Releases</a>
+          </div>
+          <div class="hero-tags">
+            <span class="tag-pill">SMB2/3</span>
+            <span class="tag-pill">ONNX STEMS</span>
+            <span class="tag-pill">Q-LINK</span>
+            <span class="tag-pill">WEB :8765</span>
+            <span class="tag-pill">ARM64</span>
+          </div>
+        </div>
       </div>
-      <div id="fsStatus" class="status hidden"></div>
-    </section>
+    </div>
+  </header>
 
-    <section id="modelsCard" class="card hidden">
-      <h2>
-        <svg class="h2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <line x1="4" y1="12" x2="4" y2="12" />
-          <line x1="8" y1="8" x2="8" y2="16" />
-          <line x1="12" y1="4" x2="12" y2="20" />
-          <line x1="16" y1="7" x2="16" y2="17" />
-          <line x1="20" y1="10" x2="20" y2="14" />
+  <!-- 3. Key Features Grid -->
+  <section id="features" class="band">
+    <div class="container">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">Architecture &amp; Capabilities</div>
+          <h2 class="sec-title">Key Features</h2>
+        </div>
+      </div>
+      <div class="features-grid">
+        <article class="feat-card">
+          <div class="feat-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>
+            </svg>
+          </div>
+          <h3>Overlay-First Runtime</h3>
+          <p><code>cb_restore.so</code>, <code>libcratebridge_vfs.so</code>, <code>libcratebridge_dispswap.so</code>, and <code>libcratebridge_audio.so</code> keep <code>/</code> and <code>/etc</code> untouched.</p>
+        </article>
+        <article class="feat-card">
+          <div class="feat-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/>
+            </svg>
+          </div>
+          <h3>SMB2/3 &amp; Local Storage</h3>
+          <p>Userspace <code>libsmb2</code> with no SMB1 and no kernel mounts. Adds a Network option inside stock MPC Save/Load.</p>
+        </article>
+        <article class="feat-card">
+          <div class="feat-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 12h2l3-7 4 14 4-10 3 5 2-2h2"/>
+            </svg>
+          </div>
+          <h3>On-Device Stem Separation</h3>
+          <p>Optional ONNX models executed directly on standalone MPC hardware via <code>libonnxruntime.so</code>.</p>
+        </article>
+        <article class="feat-card">
+          <div class="feat-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="4" y1="10" x2="4" y2="14"/><line x1="8" y1="6" x2="8" y2="18"/><line x1="12" y1="3" x2="12" y2="21"/><line x1="16" y1="7" x2="16" y2="17"/><line x1="20" y1="10" x2="20" y2="14"/>
+            </svg>
+          </div>
+          <h3>Live Audio &amp; Waveforms</h3>
+          <p><code>audio.shm</code> mixing, 512-bin async waveform preview, drag-to-pan zoom, and Q-Link Bank 1/2 sync.</p>
+        </article>
+        <article class="feat-card">
+          <div class="feat-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/>
+            </svg>
+          </div>
+          <h3>Save / Warp / Key to C</h3>
+          <p>Export <code>&lt;name&gt;_new.wav</code> with <code>S</code>/<code>E</code> markers using Rubber Band R3 and Signalsmith Stretch.</p>
+        </article>
+        <article class="feat-card">
+          <div class="feat-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/>
+            </svg>
+          </div>
+          <h3>Favorites, # Tags &amp; Kit Builder</h3>
+          <p>Manage <code>.cratebridge-tags.json</code>, build <code>.xpm</code> drum kits on-device, and inspect MPC assets.</p>
+        </article>
+        <article class="feat-card">
+          <div class="feat-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+            </svg>
+          </div>
+          <h3>Web Companion</h3>
+          <p>Port <code>:8765</code> with Mounts, Tags, and System tabs, drag-and-drop uploads, screenshot browser, and ZIP downloads.</p>
+        </article>
+        <article class="feat-card">
+          <div class="feat-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+            </svg>
+          </div>
+          <h3>Credential Vault</h3>
+          <p>Remote SMB2/3 credentials stored encrypted at rest via <code>libsodium</code>.</p>
+        </article>
+        <article class="feat-card">
+          <div class="feat-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            </svg>
+          </div>
+          <h3>Cold-Boot Auto-Restore</h3>
+          <p><code>/etc</code>-free signed restore flow brings CrateBridge back cleanly across standalone reboots.</p>
+        </article>
+        <article class="feat-card">
+          <div class="feat-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+            </svg>
+          </div>
+          <h3>In-App Release Updater</h3>
+          <p>SHA-256 verified downloads with rollback backup, Check Now, and Auto-Update controls.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. Tested Platforms -->
+  <section id="platforms" class="band band-panel">
+    <div class="container">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">Hardware Verification</div>
+          <h2 class="sec-title">Tested Platforms</h2>
+        </div>
+      </div>
+      <div class="platforms-grid">
+        <article class="plat-card">
+          <div class="plat-top">
+            <div style="display:flex;align-items:center;gap:12px;">
+              <svg width="42" height="36" viewBox="0 0 42 36" fill="none" aria-hidden="true">
+                <rect x="1" y="1" width="40" height="34" rx="4" fill="#16171b" stroke="#3a3d45" stroke-width="1.5"/>
+                <rect x="6" y="6" width="16" height="9" rx="1.5" fill="#1e2026" stroke="#e11d48" stroke-width="1"/>
+                <g fill="#262932" stroke="#3a3d45" stroke-width="0.8">
+                  <rect x="6" y="19" width="4" height="3.5" rx="0.6"/><rect x="11.5" y="19" width="4" height="3.5" rx="0.6"/><rect x="17" y="19" width="4" height="3.5" rx="0.6"/><rect x="22.5" y="19" width="4" height="3.5" rx="0.6"/>
+                  <rect x="6" y="24.5" width="4" height="3.5" rx="0.6"/><rect x="11.5" y="24.5" width="4" height="3.5" rx="0.6" stroke="#e11d48"/><rect x="17" y="24.5" width="4" height="3.5" rx="0.6"/><rect x="22.5" y="24.5" width="4" height="3.5" rx="0.6"/>
+                </g>
+                <circle cx="32" cy="10" r="2.2" fill="#3a3d45"/><circle cx="32" cy="17" r="2.2" fill="#3a3d45"/><circle cx="32" cy="24" r="3" stroke="#e11d48" stroke-width="1.2"/>
+              </svg>
+              <h3 class="plat-title">MPC One G2</h3>
+            </div>
+            <span class="plat-chip">Tested through v0.1.8</span>
+          </div>
+          <ul class="plat-specs">
+            <li><span>CPU</span>8-core ARM</li>
+            <li><span>Memory</span>4 GB RAM</li>
+            <li><span>Storage</span>64 GB internal (<code>/storage</code>)</li>
+            <li><span>Firmware</span>MPC OS 3.11.0</li>
+          </ul>
+        </article>
+        <article class="plat-card">
+          <div class="plat-top">
+            <div style="display:flex;align-items:center;gap:12px;">
+              <svg width="46" height="36" viewBox="0 0 46 36" fill="none" aria-hidden="true">
+                <rect x="1" y="1" width="44" height="34" rx="4" fill="#16171b" stroke="#3a3d45" stroke-width="1.5"/>
+                <rect x="6" y="5" width="22" height="10" rx="1.5" fill="#1e2026" stroke="#e11d48" stroke-width="1"/>
+                <g fill="#262932" stroke="#3a3d45" stroke-width="0.8">
+                  <rect x="6" y="19" width="4.5" height="3.5" rx="0.6"/><rect x="12" y="19" width="4.5" height="3.5" rx="0.6"/><rect x="18" y="19" width="4.5" height="3.5" rx="0.6" stroke="#f02753"/><rect x="24" y="19" width="4.5" height="3.5" rx="0.6"/>
+                  <rect x="6" y="24.5" width="4.5" height="3.5" rx="0.6" stroke="#e11d48"/><rect x="12" y="24.5" width="4.5" height="3.5" rx="0.6"/><rect x="18" y="24.5" width="4.5" height="3.5" rx="0.6"/><rect x="24" y="24.5" width="4.5" height="3.5" rx="0.6"/>
+                </g>
+                <circle cx="36" cy="9" r="2.2" fill="#3a3d45"/><circle cx="36" cy="15.5" r="2.2" fill="#3a3d45"/><circle cx="36" cy="24" r="3.2" stroke="#3fb96f" stroke-width="1.2"/>
+              </svg>
+              <h3 class="plat-title">MPC Live III</h3>
+            </div>
+            <span class="plat-chip">Tested through v0.1.8</span>
+          </div>
+          <ul class="plat-specs">
+            <li><span>CPU</span>8-core ARM</li>
+            <li><span>Memory</span>8 GB RAM</li>
+            <li><span>Storage</span>128 GB + SATA/NVMe (<code>/nvme</code>)</li>
+            <li><span>Pads</span>MPCe 3D pads</li>
+          </ul>
+        </article>
+      </div>
+      <div class="plat-note">
+        <strong>User drive auto-detection:</strong> Automatically resolves <code>/storage</code> on MPC One G2 and <code>/nvme</code> on MPC Live III. Toggle <strong>Show System</strong> (<code>/synths</code>) in Settings (default hidden).
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. Stem Separation Models -->
+  <section id="models" class="band band-stems">
+    <svg class="bg-layer" viewBox="0 0 1600 680" preserveAspectRatio="none" aria-hidden="true">
+      <g fill="none" stroke-linecap="round" opacity="0.28">
+        <path d="M 0 130 C 260 40, 480 220, 800 130 S 1340 40, 1600 140" stroke="#e11d48" stroke-width="3"/>
+        <path d="M 0 230 C 300 320, 560 150, 860 250 S 1320 330, 1600 220" stroke="#f2ead8" stroke-width="2"/>
+        <path d="M 0 360 C 240 260, 520 450, 840 340 S 1300 260, 1600 360" stroke="#f02753" stroke-width="3.2"/>
+        <path d="M 0 470 C 290 560, 580 390, 880 480 S 1340 560, 1600 450" stroke="#3fb96f" stroke-width="2.2"/>
+        <path d="M 0 570 C 280 490, 540 650, 820 560 S 1320 490, 1600 570" stroke="#f59e0b" stroke-width="2"/>
+      </g>
+    </svg>
+    <div class="container">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">ONNX Model Catalog</div>
+          <h2 class="sec-title">Stem Separation Models</h2>
+        </div>
+        <div class="runtime-pill">
+          <span class="dot" aria-hidden="true"></span>
+          <code>libonnxruntime.so</code>
+          <span>ONNX Runtime v1.32.0 &middot; MIT &middot; ~25.9 MiB &middot; <code>models-v1</code></span>
+        </div>
+      </div>
+
+      <div class="stems-grid">
+        <article class="stem-card">
+          <div class="stem-card-top"><div><h3 class="stem-name">2-Stem (UVR-MDX-NET-Voc_FT)</h3><span class="stem-id">2stem</span></div><span class="stem-size">~63.7 MiB</span></div>
+          <div class="stem-badges"><span class="stem-badge count">2 stems</span><span class="stem-badge">vocals</span><span class="stem-badge">accompaniment</span></div>
+        </article>
+        <article class="stem-card">
+          <div class="stem-card-top"><div><h3 class="stem-name">HTDemucs (4-Stem)</h3><span class="stem-id">htdemucs</span></div><span class="stem-size">~290.2 MiB</span></div>
+          <div class="stem-badges"><span class="stem-badge count">4 stems</span><span class="stem-badge">drums</span><span class="stem-badge">bass</span><span class="stem-badge">other</span><span class="stem-badge">vocals</span></div>
+        </article>
+        <article class="stem-card">
+          <div class="stem-card-top"><div><h3 class="stem-name">HTDemucs Fine-Tuned (4-Stem)</h3><span class="stem-id">htdemucs_ft</span></div><span class="stem-size">~773.4 MiB</span></div>
+          <div class="stem-badges"><span class="stem-badge count">4 stems</span><span class="stem-badge">drums</span><span class="stem-badge">bass</span><span class="stem-badge">other</span><span class="stem-badge">vocals</span></div>
+        </article>
+        <article class="stem-card">
+          <div class="stem-card-top"><div><h3 class="stem-name">Spleeter 2-Stem</h3><span class="stem-id">spleeter_2stems</span></div><span class="stem-size">~75.0 MiB</span></div>
+          <div class="stem-badges"><span class="stem-badge count">2 stems</span><span class="stem-badge">vocals</span><span class="stem-badge">accompaniment</span></div>
+        </article>
+        <article class="stem-card">
+          <div class="stem-card-top"><div><h3 class="stem-name">Spleeter 4-Stem</h3><span class="stem-id">spleeter_4stems</span></div><span class="stem-size">~150.0 MiB</span></div>
+          <div class="stem-badges"><span class="stem-badge count">4 stems</span><span class="stem-badge fmt">4 split .onnx</span><span class="stem-badge">vocals</span><span class="stem-badge">drums</span><span class="stem-badge">bass</span><span class="stem-badge">other</span></div>
+        </article>
+        <article class="stem-card">
+          <div class="stem-card-top"><div><h3 class="stem-name">Spleeter 5-Stem</h3><span class="stem-id">spleeter_5stems</span></div><span class="stem-size">~187.5 MiB</span></div>
+          <div class="stem-badges"><span class="stem-badge count">5 stems</span><span class="stem-badge">vocals</span><span class="stem-badge">piano</span><span class="stem-badge">drums</span><span class="stem-badge">bass</span><span class="stem-badge">other</span></div>
+        </article>
+        <article class="stem-card">
+          <div class="stem-card-top"><div><h3 class="stem-name">DrumSep v2 (4-Stem)</h3><span class="stem-id">drumsep_v2</span></div><span class="stem-size">~160.3 MiB</span></div>
+          <div class="stem-badges"><span class="stem-badge count">4 stems</span><span class="stem-badge">kick</span><span class="stem-badge">snare</span><span class="stem-badge">cymbals</span><span class="stem-badge">toms</span></div>
+        </article>
+        <article class="stem-card">
+          <div class="stem-card-top"><div><h3 class="stem-name">DrumSep (MDX23C 6-Stem)</h3><span class="stem-id">drumsep_6stems</span></div><span class="stem-size">~417.4 MiB</span></div>
+          <div class="stem-badges"><span class="stem-badge count">6 stems</span><span class="stem-badge">kick</span><span class="stem-badge">snare</span><span class="stem-badge">toms</span><span class="stem-badge">hh</span><span class="stem-badge">ride</span><span class="stem-badge">crash</span></div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. Quick Start Guide -->
+  <section id="quickstart" class="band band-quickstart">
+    <svg class="bg-layer" viewBox="0 0 1600 680" preserveAspectRatio="none" aria-hidden="true">
+      <g fill="none" stroke-width="1.6" opacity="0.34">
+        <path d="M 0 60 L 120 60 L 165 105 L 280 105" stroke="#e11d48"/><circle cx="280" cy="105" r="4" fill="#e11d48"/>
+        <path d="M 0 120 L 85 120 L 130 165 L 210 165" stroke="#e11d48"/><circle cx="210" cy="165" r="4" fill="#e11d48"/>
+        <path d="M 1600 610 L 1460 610 L 1410 560 L 1290 560" stroke="#3fb96f"/><circle cx="1290" cy="560" r="4" fill="#3fb96f"/>
+        <path d="M 1600 545 L 1500 545 L 1450 495 L 1350 495" stroke="#3fb96f"/><circle cx="1350" cy="495" r="4" fill="#3fb96f"/>
+      </g>
+    </svg>
+    <div class="container">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">5-Step Setup</div>
+          <h2 class="sec-title">Quick Start</h2>
+        </div>
+      </div>
+      <div class="timeline">
+        <div class="step-card">
+          <div class="step-num">01</div>
+          <div class="step-body">
+            <h3><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#e11d48" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2h9l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z"/></svg>Install to Drive</h3>
+            <p>Select your MPC SD / USB / internal drive below in the Web Installer (Chromium browser), pick optional stem models, and click Install.</p>
+          </div>
+        </div>
+        <div class="step-card">
+          <div class="step-num">02</div>
+          <div class="step-body">
+            <h3><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#e11d48" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>Reboot MPC Once</h3>
+            <p>Insert the drive into MPC and reboot once before first launch so the runtime loads cleanly.</p>
+          </div>
+        </div>
+        <div class="step-card">
+          <div class="step-num">03</div>
+          <div class="step-body">
+            <h3><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#e11d48" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"/></svg>Launch in Overlay Mode</h3>
+            <p>Open CrateBridge from Launchers. After cold-boot restore sets up, subsequent launches open straight in overlay mode without restarting <code>acvs</code>.</p>
+          </div>
+        </div>
+        <div class="step-card">
+          <div class="step-num">04</div>
+          <div class="step-body">
+            <h3><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#e11d48" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10"/></svg>Connect Places &amp; Web Companion</h3>
+            <p>Add SMB2/3 shares in Places (encrypted in vault), browse local User storage (<code>/storage</code> on G2, <code>/nvme</code> on Live III), or open Web Companion on port <code>:8765</code>.</p>
+          </div>
+        </div>
+        <div class="step-card">
+          <div class="step-num">05</div>
+          <div class="step-body">
+            <h3><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#3fb96f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>Keep Updated</h3>
+            <p>Update directly from Settings with SHA-256 verification; shows a one-button Exit reboot prompt only when <code>.so</code> add-ins change.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 7. Web Installer Section -->
+  <section id="install" class="band band-panel">
+    <div class="container">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">Direct Browser Install</div>
+          <h2 class="sec-title">Web Installer</h2>
+        </div>
+      </div>
+      <div class="installer-stack">
+        <section id="fsCard" class="card">
+          <h2>
+            <svg class="h2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 2h9l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z"/>
+              <line x1="9" y1="6" x2="9" y2="9"/><line x1="12" y1="6" x2="12" y2="9"/><line x1="15" y1="7" x2="15" y2="9"/>
+            </svg>
+            1. Target MPC SD / USB Drive
+          </h2>
+          <div class="row">
+            <button id="pickFolderBtn" type="button" class="accent">Select SD / USB Folder</button>
+            <span id="targetLabel" class="path-readout">No folder selected</span>
+            <span id="modeBadge" class="badge hidden"></span>
+          </div>
+          <div id="fsStatus" class="status hidden"></div>
+        </section>
+
+        <section id="modelsCard" class="card hidden">
+          <h2>
+            <svg class="h2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="4" y1="12" x2="4" y2="12"/><line x1="8" y1="8" x2="8" y2="16"/><line x1="12" y1="4" x2="12" y2="20"/><line x1="16" y1="7" x2="16" y2="17"/><line x1="20" y1="10" x2="20" y2="14"/>
+            </svg>
+            2. Optional Stem Separation Models
+          </h2>
+          <div id="modelsList" class="models-list"></div>
+          <div class="row" style="justify-content: space-between;">
+            <span class="status" id="totalSizeLabel">Total download: --</span>
+            <button id="installBtn" type="button" class="accent" disabled>Install CrateBridge</button>
+          </div>
+          <progress id="progressBar" value="0" max="100" class="hidden"></progress>
+          <div id="installStatus" class="status"></div>
+          <div id="corsFallbacks" class="fallback-links hidden"></div>
+        </section>
+
+        <section id="browserFallbackCard" class="card hidden">
+          <h2>
+            <svg class="h2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            Direct Download Installer
+          </h2>
+          <div class="row">
+            <a id="directZipLink" class="btn accent" href="./CrateBridge-mpc-arm64.zip" download>Download CrateBridge-mpc-arm64.zip</a>
+            <a id="releaseNotesLink" class="btn" href="https://github.com/Cosmo-K-444/CrateBridge/releases" target="_blank" rel="noopener">Release Notes</a>
+          </div>
+          <ol>
+            <li>Download <code>CrateBridge-mpc-arm64.zip</code>.</li>
+            <li>Extract its contents into <code>Launchers/CrateBridge/</code> on your MPC SD/USB drive.</li>
+            <li>Insert the drive into your MPC and open CrateBridge from Launcher.</li>
+          </ol>
+        </section>
+      </div>
+    </div>
+  </section>
+
+  <!-- 8. Footer -->
+  <footer>
+    <div class="container footer-inner">
+      <a class="brand-link" href="#top" aria-label="Back to top">
+        <svg class="footer-wordmark" viewBox="0 0 497.9 42.1" role="img" aria-label="CRATEBRIDGE">
+          <use href="#cb-wordmark"/>
         </svg>
-        2. Optional Stem Separation Models
-      </h2>
-      <div id="modelsList" class="models-list"></div>
-      <div class="row" style="justify-content: space-between;">
-        <span class="status" id="totalSizeLabel">Total download: --</span>
-        <button id="installBtn" type="button" class="accent" disabled>Install CrateBridge</button>
+      </a>
+      <div class="footer-links">
+        <a href="https://github.com/Cosmo-K-444/CrateBridge/blob/main/LICENSE" target="_blank" rel="noopener">GPL-3.0</a>
+        <a href="https://github.com/Cosmo-K-444/CrateBridge" target="_blank" rel="noopener">Repository</a>
+        <a href="https://github.com/Cosmo-K-444/CrateBridge/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/Cosmo-K-444/CrateBridge/releases/tag/models-v1" target="_blank" rel="noopener">models-v1</a>
       </div>
-      <progress id="progressBar" value="0" max="100" class="hidden"></progress>
-      <div id="installStatus" class="status"></div>
-      <div id="corsFallbacks" class="fallback-links hidden"></div>
-    </section>
+    </div>
+  </footer>
 
-    <section id="browserFallbackCard" class="card hidden">
-      <h2>
-        <svg class="h2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-          <polyline points="7 10 12 15 17 10" />
-          <line x1="12" y1="15" x2="12" y2="3" />
-        </svg>
-        Direct Download Installer
-      </h2>
-      <div class="row">
-        <a id="directZipLink" class="btn accent" href="./CrateBridge-mpc-arm64.zip" download>Download CrateBridge-mpc-arm64.zip</a>
-        <a id="releaseNotesLink" class="btn" href="https://github.com/Cosmo-K-444/CrateBridge/releases" target="_blank" rel="noopener">Release Notes</a>
-      </div>
-      <ol>
-        <li>Download <code>CrateBridge-mpc-arm64.zip</code>.</li>
-        <li>Extract its contents into <code>Launchers/CrateBridge/</code> on your MPC SD/USB drive.</li>
-        <li>Insert the drive into your MPC and open CrateBridge from Launcher.</li>
-      </ol>
-    </section>
-  </div>
-
+  <script>
+    fetch('https://raw.githubusercontent.com/Cosmo-K-444/CrateBridge/97af791a893dde0bbd707e0691fa0d148c92c0d0/assets/banner.svg')
+      .then(function (r) { return r.ok ? r.text() : ''; })
+      .then(function (svg) {
+        if (!svg) return;
+        var m = svg.match(/<path\s+fill="#e11d48"\s+fill-rule="evenodd"\s+d="([^"]+)"\s*\/>/);
+        if (!m) return;
+        var sym = document.getElementById('cb-wordmark');
+        if (!sym) return;
+        sym.innerHTML = '';
+        var p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        p.setAttribute('fill', '#e11d48');
+        p.setAttribute('fill-rule', 'evenodd');
+        p.setAttribute('d', m[1]);
+        sym.appendChild(p);
+      })
+      .catch(function () {});
+  </script>
   <script type="module" src="./installer.js"></script>
 </body>
 </html>
