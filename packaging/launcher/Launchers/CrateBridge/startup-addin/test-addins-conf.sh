@@ -203,7 +203,9 @@ exit 0
 EOF
 chmod +x "${RUN_TEST_DIR}/watchdog.sh"
 
-# 5a: Listed in 90-mpc-addins.conf, shim.ready missing -> refuses systemctl stop.
+# 5a: Listed in 90-mpc-addins.conf with existing .so on disk, shim.ready missing -> refuses systemctl stop.
+mkdir -p "${ADDIN_DST}"
+: > "${ADDIN_DST}/libcratebridge_dispswap.so"
 rm -f "${RUN_SYS_LOG}" "${RUN_APP_LOG}" "${RUN_STATUS}" "${RUN_READY}" "${RUN_PROC}/${MOCK_MPC_PID}/maps"
 cat > "${RUN_SD}/acvs.service.d/90-mpc-addins.conf" <<EOF
 [Service]
@@ -222,6 +224,15 @@ if [ -f "${RUN_SYS_LOG}" ] && grep -q '^stop ' "${RUN_SYS_LOG}"; then
   echo "FAIL: run.sh called systemctl stop when dispswap is in 90-mpc-addins.conf" >&2
   exit 1
 fi
+
+# 5a-missing: Listed in 90-mpc-addins.conf but .so missing on disk -> does not lock out standalone launch.
+rm -f "${ADDIN_DST}/libcratebridge_dispswap.so" "${RUN_SYS_LOG}" "${RUN_APP_LOG}" "${RUN_STATUS}" "${RUN_READY}"
+PATH="${FAKE_BIN}:${PATH}" AZ0X_SCRIPT_SRCDIR="${RUN_TEST_DIR}" \
+  CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+  CB_PROC_ROOT="${RUN_PROC}" CB_SHIM_READY_FILE="${RUN_READY}" CB_STATUS_FILE="${RUN_STATUS}" \
+  CB_SHIM_WAIT_RETRIES=0 sh "${RUN_SH}" >/dev/null 2>&1
+grep -q '^stop acvs$' "${RUN_SYS_LOG}"
+grep -q -- '--mode takeover' "${RUN_APP_LOG}"
 
 # 5b: Mapped in /proc/<pid>/maps (no 90-mpc-addins.conf), shim.ready missing -> refuses systemctl stop.
 rm -f "${RUN_SD}/acvs.service.d/90-mpc-addins.conf" "${RUN_SYS_LOG}" "${RUN_APP_LOG}" "${RUN_STATUS}" "${RUN_READY}"

@@ -446,26 +446,69 @@ static int test_bit_ul(int bit, const unsigned long *bits) {
 
 static void open_grab_touch(void) {
   if (g_touch_fd >= 0) return;
+  IoctlFn ri = get_real_ioctl();
+  if (!ri) return;
+  int best_score = -1;
+  int best_fd = -1;
+  int best_mt = 0;
+  int best_min_x = 0, best_max_x = 4095, best_min_y = 0, best_max_y = 4095;
   for (int idx = 0; idx < 32; ++idx) {
     char path[64];
     snprintf(path, sizeof(path), "/dev/input/event%d", idx);
     int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) continue;
 
-    unsigned long abs_bits[(ABS_MAX / (sizeof(unsigned long) * 8u)) + 2u];
-    memset(abs_bits, 0, sizeof(abs_bits));
-    IoctlFn ri = get_real_ioctl();
-    if (!ri || ri(fd, EVIOCGBIT(EV_ABS, sizeof(abs_bits)), abs_bits) < 0) {
+    char name[256];
+    memset(name, 0, sizeof(name));
+    (void)ri(fd, EVIOCGNAME(sizeof(name) - 1u), name);
+    int skip_name = 0;
+    for (size_t i = 0u; name[i] != '\0'; ++i) {
+      char c = name[i];
+      if (c >= 'A' && c <= 'Z') name[i] = (char)(c + ('a' - 'A'));
+    }
+    if (strstr(name, "mouse") != NULL || strstr(name, "virtual") != NULL) {
+      skip_name = 1;
+    }
+    if (skip_name) {
       close(fd);
       continue;
     }
+
+    unsigned long ev_bits[(EV_MAX / (sizeof(unsigned long) * 8u)) + 2u];
+    unsigned long abs_bits[(ABS_MAX / (sizeof(unsigned long) * 8u)) + 2u];
+    unsigned long key_bits[(KEY_MAX / (sizeof(unsigned long) * 8u)) + 2u];
+    unsigned long prop_bits[(INPUT_PROP_MAX / (sizeof(unsigned long) * 8u)) + 2u];
+    memset(ev_bits, 0, sizeof(ev_bits));
+    memset(abs_bits, 0, sizeof(abs_bits));
+    memset(key_bits, 0, sizeof(key_bits));
+    memset(prop_bits, 0, sizeof(prop_bits));
+
+    if (ri(fd, EVIOCGBIT(0, sizeof(ev_bits)), ev_bits) < 0 ||
+        !test_bit_ul(EV_ABS, ev_bits) || !test_bit_ul(EV_KEY, ev_bits)) {
+      close(fd);
+      continue;
+    }
+    if (ri(fd, EVIOCGBIT(EV_ABS, sizeof(abs_bits)), abs_bits) < 0 ||
+        ri(fd, EVIOCGBIT(EV_KEY, sizeof(key_bits)), key_bits) < 0) {
+      close(fd);
+      continue;
+    }
+    (void)ri(fd, EVIOCGPROP(sizeof(prop_bits)), prop_bits);
+
+    int has_btn_touch = test_bit_ul(BTN_TOUCH, key_bits);
     int is_mt = test_bit_ul(ABS_MT_POSITION_X, abs_bits) &&
                 test_bit_ul(ABS_MT_POSITION_Y, abs_bits);
     int is_st = test_bit_ul(ABS_X, abs_bits) && test_bit_ul(ABS_Y, abs_bits);
-    if (!is_mt && !is_st) {
+    if (!has_btn_touch || (!is_mt && !is_st)) {
       close(fd);
       continue;
     }
+    int score = (is_mt ? 10 : 5) + (test_bit_ul(INPUT_PROP_DIRECT, prop_bits) ? 20 : 0);
+    if (score <= best_score) {
+      close(fd);
+      continue;
+    }
+
     struct input_absinfo ax, ay;
     memset(&ax, 0, sizeof(ax));
     memset(&ay, 0, sizeof(ay));
@@ -480,17 +523,29 @@ static void open_grab_touch(void) {
       close(fd);
       continue;
     }
-    g_touch_fd = fd;
-    g_touch_is_mt = is_mt;
+    if (best_fd >= 0) {
+      (void)ri(best_fd, EVIOCGRAB, (unsigned long)0);
+      close(best_fd);
+    }
+    best_score = score;
+    best_fd = fd;
+    best_mt = is_mt;
+    best_min_x = ax.minimum;
+    best_max_x = (ax.maximum > ax.minimum) ? ax.maximum : 4095;
+    best_min_y = ay.minimum;
+    best_max_y = (ay.maximum > ay.minimum) ? ay.maximum : 4095;
+  }
+  if (best_fd >= 0) {
+    g_touch_fd = best_fd;
+    g_touch_is_mt = best_mt;
     g_touch_slot = 0;
-    g_touch_min_x = ax.minimum;
-    g_touch_max_x = (ax.maximum > ax.minimum) ? ax.maximum : 4095;
-    g_touch_min_y = ay.minimum;
-    g_touch_max_y = (ay.maximum > ay.minimum) ? ay.maximum : 4095;
+    g_touch_min_x = best_min_x;
+    g_touch_max_x = best_max_x;
+    g_touch_min_y = best_min_y;
+    g_touch_max_y = best_max_y;
     g_touch_raw_x = g_touch_min_x;
     g_touch_raw_y = g_touch_min_y;
     g_touch_pressed = 0;
-    break;
   }
 }
 

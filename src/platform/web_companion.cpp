@@ -274,7 +274,7 @@ std::string build_store_zip(const std::vector<ZipInputEntry>& entries) {
 }
 
 std::string fnv1a_drive_id(const LocalDriveInfo& d) {
-  if (d.mount_path == "/storage" || d.volume_id == "user") {
+  if (d.mount_path == "/nvme" || d.mount_path == "/storage" || d.volume_id == "user") {
     return "user";
   }
   std::uint64_t h = 14695981039346656037ULL;

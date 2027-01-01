@@ -182,8 +182,17 @@ apply_staged_update() {
     return 1
   }
 
-  ADDIN_DST="${CB_ADDIN_DST:-/data/mpc-addins/cratebridge}"
+  ADDIN_DST="${CB_ADDIN_DST:-}"
   VFS_RT_LIB="/tmp/cratebridge-vfs-runtime/lib"
+  if [ -z "${ADDIN_DST}" ]; then
+    if [ -d /data/mpc-addins ] && [ -w /data/mpc-addins ]; then
+      ADDIN_DST="/data/mpc-addins/cratebridge"
+    elif [ -d /data ] && [ -w /data ]; then
+      ADDIN_DST="/data/mpc-addins/cratebridge"
+    else
+      ADDIN_DST="${VFS_RT_LIB}"
+    fi
+  fi
   SO_CHANGED=0
   DAEMON_CHANGED=0
 
@@ -234,6 +243,7 @@ apply_staged_update() {
 
   if [ "${SO_CHANGED}" -eq 1 ]; then
     log "add-in .so changed; staging .so files safely without stopping acvs (Restart MPC required)"
+    mkdir -p "${ADDIN_DST}" 2>/dev/null || true
     if [ -d "${ADDIN_DST}" ] && [ -w "${ADDIN_DST}" ]; then
       [ -f "${SCRIPT_DIR}/lib/libcratebridge_dispswap.so" ] && cp -f "${SCRIPT_DIR}/lib/libcratebridge_dispswap.so" "${ADDIN_DST}/" 2>/dev/null || true
       [ -f "${SCRIPT_DIR}/lib/libcratebridge_audio.so" ] && cp -f "${SCRIPT_DIR}/lib/libcratebridge_audio.so" "${ADDIN_DST}/" 2>/dev/null || true
@@ -241,6 +251,8 @@ apply_staged_update() {
     fi
     if [ -d "${VFS_RT_LIB}" ] && [ -w "${VFS_RT_LIB}" ]; then
       [ -f "${SCRIPT_DIR}/lib/libcratebridge_vfs.so" ] && cp -f "${SCRIPT_DIR}/lib/libcratebridge_vfs.so" "${VFS_RT_LIB}/" 2>/dev/null || true
+      [ -f "${SCRIPT_DIR}/lib/libcratebridge_dispswap.so" ] && cp -f "${SCRIPT_DIR}/lib/libcratebridge_dispswap.so" "${VFS_RT_LIB}/" 2>/dev/null || true
+      [ -f "${SCRIPT_DIR}/lib/libcratebridge_audio.so" ] && cp -f "${SCRIPT_DIR}/lib/libcratebridge_audio.so" "${VFS_RT_LIB}/" 2>/dev/null || true
     fi
     : > /tmp/cratebridge.reboot-mpc-required 2>/dev/null || true
   else
@@ -394,10 +406,24 @@ dispswap_listed_in_addins_conf() {
   for CONF in \
     "${RUN_SYSTEMD_DIR}/${CONF_UNIT}.service.d/90-mpc-addins.conf" \
     "${ETC_SYSTEMD_DIR}/${CONF_UNIT}.service.d/90-mpc-addins.conf"; do
-    if [ -f "${CONF}" ] && \
-       grep -Eq '^[[:space:]]*(#[[:space:]]*lib:|Environment=.*LD_PRELOAD=).*libcratebridge_dispswap\.so' "${CONF}" 2>/dev/null; then
-      return 0
-    fi
+    [ -f "${CONF}" ] || continue
+    PATHS="$(awk '
+      /^[[:space:]]*(#[[:space:]]*lib:|Environment=.*LD_PRELOAD=)/ {
+        line = $0
+        sub(/^[^=]*=/, "", line)
+        sub(/^#[[:space:]]*lib:[[:space:]]*/, "", line)
+        gsub(/"/, "", line)
+        n = split(line, a, /[:[:space:]]+/)
+        for (i = 1; i <= n; i++) {
+          if (a[i] ~ /libcratebridge_dispswap\.so$/) print a[i]
+        }
+      }
+    ' "${CONF}" 2>/dev/null || true)"
+    for SO_P in ${PATHS}; do
+      if [ -f "${SO_P}" ]; then
+        return 0
+      fi
+    done
   done
   return 1
 }

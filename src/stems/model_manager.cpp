@@ -965,7 +965,8 @@ std::string StemModelManager::choose_writable_models_dir(
   const LocalDriveInfo* best_any = nullptr;
   for (const auto& drv : drives) {
     if (drv.read_only || drv.mount_path.empty()) continue;
-    const bool is_user = (drv.volume_id == "user" || drv.mount_path == "/storage");
+    const bool is_user =
+        (drv.volume_id == "user" || drv.mount_path == "/nvme" || drv.mount_path == "/storage");
     if (is_user && (!best_user || drv.free_bytes > best_user->free_bytes)) {
       best_user = &drv;
     }
@@ -987,7 +988,8 @@ std::string StemModelManager::choose_writable_runtime_dir(
     if (drv.read_only || drv.mount_path.empty()) continue;
     struct statvfs stv{};
     if (::statvfs(drv.mount_path.c_str(), &stv) == 0 && (stv.f_flag & ST_NOEXEC) == 0) {
-      const bool is_user = (drv.volume_id == "user" || drv.mount_path == "/storage");
+      const bool is_user =
+        (drv.volume_id == "user" || drv.mount_path == "/nvme" || drv.mount_path == "/storage");
       if (is_user && (!best_user_exec || drv.free_bytes > best_user_exec->free_bytes)) {
         best_user_exec = &drv;
       }

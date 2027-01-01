@@ -330,7 +330,7 @@ void OverlayBackend::drain_input_socket() {
       touch_queue_.push(touch_raw_x_, touch_raw_y_, touch_pressed_);
     } else if (pkt.kind == CB_DS_MSG_MIDI && pkt.a > 0u && pkt.a <= sizeof(pkt.data)) {
       ForwardedMidiChunk chunk;
-      chunk.port_id = (pkt.b == 1u) ? "hw:1,0,1" : "hw:1,0,0";
+      chunk.port_id = (pkt.b == 1u) ? "private" : "public";
       chunk.bytes.assign(pkt.data, pkt.data + pkt.a);
       std::lock_guard<std::mutex> lock(input_mutex_);
       if (!pending_midi_.empty() &&

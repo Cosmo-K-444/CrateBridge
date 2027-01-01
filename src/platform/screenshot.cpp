@@ -19,7 +19,8 @@ namespace fs = std::filesystem;
 std::string resolve_default_screenshots_dir(const std::vector<LocalDriveInfo>& drives) {
   for (const auto& d : drives) {
     if (!d.present || d.read_only || d.mount_path.empty()) continue;
-    if (d.volume_id == "user" || d.mount_path == "/storage" || d.label == "User") {
+    if (d.volume_id == "user" || d.mount_path == "/nvme" ||
+        d.mount_path == "/storage" || d.label == "User" || d.label == "Internal") {
       return (fs::path(d.mount_path) / "CrateBridge" / "screenshots").string();
     }
   }

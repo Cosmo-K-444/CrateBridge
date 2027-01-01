@@ -172,6 +172,10 @@ static int card0_is_acva3(void) {
   return ok;
 }
 
+static int card0_exists(void) {
+  return (access("/proc/asound/card0/id", R_OK) == 0);
+}
+
 static void query_pcm_card_device(snd_pcm_t *pcm, const char *open_name,
                                   int *out_card, int *out_dev) {
   *out_card = -1;
@@ -204,7 +208,7 @@ static void query_pcm_card_device(snd_pcm_t *pcm, const char *open_name,
     if (!s) continue;
     if (strstr(s, "ACVA3") != NULL ||
         strstr(s, "hw:0,0") != NULL ||
-        (strcmp(s, "default") == 0 && card0_is_acva3())) {
+        (strcmp(s, "default") == 0 && (card0_is_acva3() || card0_exists()))) {
       *out_card = 0;
       *out_dev = 0;
       return;

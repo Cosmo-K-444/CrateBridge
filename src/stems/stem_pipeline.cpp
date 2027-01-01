@@ -191,7 +191,8 @@ std::string StemPipeline::choose_temp_root(const std::vector<LocalDriveInfo>& dr
   const LocalDriveInfo* best_any = nullptr;
   for (const auto& d : drives) {
     if (d.read_only || d.mount_path.empty()) continue;
-    const bool is_user = (d.volume_id == "user" || d.mount_path == "/storage");
+    const bool is_user =
+        (d.volume_id == "user" || d.mount_path == "/nvme" || d.mount_path == "/storage");
     if (is_user && (!best_user || d.free_bytes > best_user->free_bytes)) best_user = &d;
     if (!best_any || d.free_bytes > best_any->free_bytes) best_any = &d;
   }

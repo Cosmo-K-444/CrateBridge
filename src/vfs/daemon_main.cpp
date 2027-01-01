@@ -188,6 +188,25 @@ struct ResolvedFavorite {
   std::string sub_rel;
 };
 
+bool profiles_equal(const std::vector<cratebridge::SourceProfile>& a,
+                    const std::vector<cratebridge::SourceProfile>& b) {
+  if (a.size() != b.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (a[i].id != b[i].id ||
+        a[i].kind != b[i].kind ||
+        a[i].label != b[i].label ||
+        a[i].host != b[i].host ||
+        a[i].share != b[i].share ||
+        a[i].subpath != b[i].subpath ||
+        a[i].username != b[i].username ||
+        a[i].guest != b[i].guest ||
+        a[i].secret_vault_key != b[i].secret_vault_key) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool favorites_equal(const std::vector<cratebridge::FavoriteEntry>& a,
                      const std::vector<cratebridge::FavoriteEntry>& b) {
   if (a.size() != b.size()) return false;
@@ -388,7 +407,8 @@ struct DaemonContext {
   }
 
   void reload_favorites_if_changed() {
-    bool changed = false;
+    bool fav_changed = false;
+    bool mounts_changed = false;
     if (!state.settings_path.empty()) {
       std::error_code ec;
       auto mt = fs::last_write_time(state.settings_path, ec);
@@ -398,11 +418,38 @@ struct DaemonContext {
         settings_size = sz;
         has_settings_mtime = true;
         auto loaded = cratebridge::AppSettings::load_from_file(state.settings_path);
-        if (loaded.ok() && !favorites_equal(state.settings.favorites, loaded.value.favorites)) {
-          state.settings.favorites = std::move(loaded.value.favorites);
-          changed = true;
+        if (loaded.ok()) {
+          state.settings.vault_dont_ask_again = loaded.value.vault_dont_ask_again;
+          if (!profiles_equal(state.settings.profiles, loaded.value.profiles)) {
+            state.settings.profiles = std::move(loaded.value.profiles);
+            mounts_changed = true;
+          }
+          if (!favorites_equal(state.settings.favorites, loaded.value.favorites)) {
+            state.settings.favorites = std::move(loaded.value.favorites);
+            fav_changed = true;
+          }
         }
       }
+    }
+    if (!vault.is_unlocked() && state.settings.vault_dont_ask_again && vault.is_dont_ask_again_enabled()) {
+      if (vault.try_auto_unlock().ok()) {
+        mounts_changed = true;
+      }
+    }
+    if (mounts_changed) {
+      for (auto& m : mounts) {
+        if (m.source) {
+          m.source->disconnect();
+          m.source.reset();
+        }
+        m.connected = false;
+      }
+      build_mount_table();
+      fav_changed = true;
+      cratebridge::Logger::instance().log(
+          cratebridge::LogLevel::Info, "vfs-daemon",
+          "reloaded mount profiles count=" + std::to_string(mounts.size()) +
+              " vault_unlocked=" + (vault.is_unlocked() ? "yes" : "no"));
     }
     if (!state.tags_path.empty()) {
       std::error_code ec;
@@ -415,11 +462,11 @@ struct DaemonContext {
         auto tloaded = cratebridge::TagStore::load_from_file(state.tags_path);
         if (tloaded.ok()) {
           state.tags = std::move(tloaded.value);
-          changed = true;
+          fav_changed = true;
         }
       }
     }
-    if (changed) {
+    if (fav_changed) {
       ++favorites_gen;
       build_favorites_table();
       meta_clear_favorites();
@@ -455,7 +502,9 @@ struct DaemonContext {
         pf.group_key = "local:" + f.local_root;
         std::string raw_mount = (f.local_root == "/storage")
                                     ? std::string("User")
-                                    : fs::path(f.local_root).filename().string();
+                                    : ((f.local_root == "/nvme")
+                                           ? std::string("Internal")
+                                           : fs::path(f.local_root).filename().string());
         if (raw_mount.empty()) raw_mount = "local";
         pf.mount_label = cratebridge::vfs::normalize_favorites_mount_label(raw_mount);
         if (pf.mount_label.empty()) pf.mount_label = "local";
@@ -714,6 +763,8 @@ struct DaemonContext {
   }
 
   void build_mount_table() {
+    mounts.clear();
+    by_folder.clear();
     meta_clear();
     std::set<std::string> used;
     for (std::size_t i = 0; i < state.settings.profiles.size(); ++i) {

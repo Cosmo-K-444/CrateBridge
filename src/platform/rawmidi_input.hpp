@@ -83,6 +83,8 @@ class RawMidiInput {
     int last_qlink_cc[4] = {-1, -1, -1, -1};
     std::int64_t last_cc_log_ms[4] = {0, 0, 0, 0};
     std::int64_t last_private_log_ms = 0;
+    std::int64_t last_note_log_ms = 0;
+    bool first_rx_logged = false;
   };
 
   void push_unmapped(const std::string& entry);
@@ -92,7 +94,7 @@ class RawMidiInput {
 
   std::vector<RawMidiPortInfo> discovered_ports_;
   std::vector<PortState> open_ports_;
-  PortState test_port_{nullptr, "test", "test", 0, {0, 0}, 0, false, {}, {-1, -1, -1, -1}, {0, 0, 0, 0}, 0};
+  PortState test_port_{nullptr, "test", "test", 0, {0, 0}, 0, false, {}, {-1, -1, -1, -1}, {0, 0, 0, 0}, 0, 0, false};
   std::map<std::string, PortState> forwarded_ports_;
   bool private_qlink_seen_ = false;
   bool shift_held_ = false;

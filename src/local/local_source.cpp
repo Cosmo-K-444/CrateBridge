@@ -52,7 +52,7 @@ std::vector<LocalDriveInfo> LocalSource::discover_drives() {
     info.label = label;
     info.mount_path = path;
     info.present = true;
-    info.volume_id = (path == "/storage") ? std::string("user") : label;
+    info.volume_id = (path == "/storage" || path == "/nvme") ? std::string("user") : label;
     struct statvfs vfs{};
     const bool ro_vfs = (::statvfs(path.c_str(), &vfs) == 0 && (vfs.f_flag & ST_RDONLY) != 0);
     const bool no_write = (::access(path.c_str(), W_OK | X_OK) != 0);
@@ -89,7 +89,18 @@ std::vector<LocalDriveInfo> LocalSource::discover_drives() {
   };
   scan_parent("/media");
   scan_parent("/mnt");
-  add_candidate("User", "/storage");
+  const std::size_t pre_nvme_count = drives.size();
+  add_candidate("Internal", "/nvme");
+  const bool have_writable_nvme =
+      (drives.size() > pre_nvme_count && !drives.back().read_only);
+  std::error_code st_ec;
+  const bool skip_empty_ro_storage =
+      have_writable_nvme && fs::exists("/storage", st_ec) &&
+      fs::is_directory("/storage", st_ec) && fs::is_empty("/storage", st_ec) &&
+      (::access("/storage", W_OK | X_OK) != 0);
+  if (!skip_empty_ro_storage) {
+    add_candidate("User", "/storage");
+  }
 
   // Also check legacy fixed MPC paths (deduplicated via canonical path).
   struct Candidate { const char* label; const char* path; };

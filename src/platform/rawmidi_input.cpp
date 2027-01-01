@@ -56,6 +56,12 @@ bool is_configured_exit_note(std::uint8_t note) {
   return cb_ds_is_exit_note(&kExitNotes, note) != 0;
 }
 
+bool is_private_port_identity(const std::string& device_id, const std::string& name) {
+  return (device_id == "private") ||
+         (device_id.find(",0,1") != std::string::npos) ||
+         (name.find("Private") != std::string::npos);
+}
+
 }  // namespace
 
 int RawMidiInput::decode_relative_cc(std::uint8_t d2) {
@@ -354,6 +360,17 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
                                                         std::size_t len) {
   std::vector<MappedEvent> events;
   bytes_rx_.fetch_add(len);
+  if (len > 0 && !ps.first_rx_logged && ps.device_id != "test") {
+    ps.first_rx_logged = true;
+    std::ostringstream ss;
+    ss << "first rx on " << ps.device_id << " (" << ps.name << ") len=" << len << " bytes=";
+    const std::size_t show = std::min<std::size_t>(len, 8u);
+    for (std::size_t k = 0; k < show; ++k) {
+      if (k > 0) ss << ' ';
+      ss << hex_byte(data[k]);
+    }
+    Logger::instance().log(LogLevel::Info, "rawmidi", ss.str());
+  }
 
   for (std::size_t i = 0; i < len; ++i) {
     std::uint8_t b = data[i];
@@ -456,12 +473,11 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
       if (delta != 0) {
         events.push_back(ControlMap::map(HardwareControlId::DataEncoderTurn, delta, shift_held_));
       }
-    } else if (msg_type == 0x90u && d1 == 111u && d2 == 127u) {
+    } else if (msg_type == 0x90u && (d1 == 58u || d1 == 111u) && d2 > 0u) {
       events.push_back(ControlMap::map(HardwareControlId::DataEncoderPush, 1, shift_held_));
     } else if (msg_type == 0xB0u && d1 >= 16u && d1 <= 19u) {
       int qidx = static_cast<int>(d1 - 16u);
-      const bool is_private = (ps.device_id == "hw:1,0,1") ||
-                              (ps.name.find("Private") != std::string::npos);
+      const bool is_private = is_private_port_identity(ps.device_id, ps.name);
       if (midi_file_log_enabled()) {
         const std::int64_t now_ms = steady_now_ms();
         if (now_ms - ps.last_cc_log_ms[qidx] >= 100) {
@@ -495,11 +511,10 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
         }
       }
     } else {
-      bool is_private = (ps.device_id == "hw:1,0,1") ||
-                        (ps.name.find("Private") != std::string::npos);
+      bool is_private = is_private_port_identity(ps.device_id, ps.name);
       if (msg_type == 0xB0u) {
         const std::int64_t now_ms = steady_now_ms();
-        if (now_ms - ps.last_private_log_ms >= 80) {
+        if (now_ms - ps.last_private_log_ms >= 250) {
           ps.last_private_log_ms = now_ms;
           std::ostringstream ss;
           ss << "[" << ps.device_id << "] " << (is_private ? "priv " : "")
@@ -507,9 +522,7 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
              << " val=" << static_cast<int>(d2) << " (0x" << hex_byte(d2) << ")";
           std::string msg = ss.str();
           push_unmapped(msg);
-          if (midi_file_log_enabled()) {
-            Logger::instance().log(LogLevel::Debug, "rawmidi", msg);
-          }
+          Logger::instance().log(LogLevel::Info, "rawmidi", "unmapped " + msg);
         }
       } else {
         std::ostringstream ss;
@@ -526,7 +539,13 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
         }
         std::string msg = ss.str();
         push_unmapped(msg);
-        if (midi_file_log_enabled()) {
+        if (msg_type == 0x90u || msg_type == 0x80u) {
+          const std::int64_t now_ms = steady_now_ms();
+          if (now_ms - ps.last_note_log_ms >= 50) {
+            ps.last_note_log_ms = now_ms;
+            Logger::instance().log(LogLevel::Info, "rawmidi", "unmapped " + msg);
+          }
+        } else if (midi_file_log_enabled()) {
           Logger::instance().log(LogLevel::Debug, "rawmidi", msg);
         }
       }
@@ -546,7 +565,7 @@ std::vector<MappedEvent> RawMidiInput::feed_bytes_from(const std::string& port_i
   auto& ps = forwarded_ports_[port_id];
   if (ps.device_id.empty()) {
     ps.device_id = port_id;
-    ps.name = (port_id == "hw:1,0,1") ? "Private" : port_id;
+    ps.name = is_private_port_identity(port_id, "") ? "Private" : port_id;
   }
   return parse_port_bytes(ps, data, len);
 }

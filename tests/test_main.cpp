@@ -768,27 +768,55 @@ void test_vault_controls_ui_web_and_kit_builder() {
   CHECK(midi.feed_bytes(unmapped_msg, sizeof(unmapped_msg)).empty());
   CHECK(!midi.recent_unmapped(4).empty());
   CHECK(midi.recent_unmapped(4).back().find("CC99 val=42") != std::string::npos);
-  // Logging isolation: with CRATEBRIDGE_MIDI_LOG unset, mapped CC 16-19, unmapped msgs,
-  // and unmapped Private CCs never emit Logger::log() entries (pure in-memory ring only).
+  // Logging isolation & unmapped button/CC logging: mapped CC 16-19 never emit
+  // Logger::log() entries without CRATEBRIDGE_MIDI_LOG, while "private" / "hw:0,0,1"
+  // decode relative Q-Links and unmapped Note/CC (e.g. Live III Note 123) log cleanly.
   {
     RawMidiInput isolated;
     Logger::instance().log(LogLevel::Debug, "test", "rawmidi_isolation_sentinel");
     const std::uint8_t q1_cc[] = {0xB0, 16, 1};
-    auto qevs = isolated.feed_bytes_from("hw:1,0,1", q1_cc, sizeof(q1_cc));
+    auto qevs = isolated.feed_bytes_from("private", q1_cc, sizeof(q1_cc));
     CHECK(qevs.size() == 1u && qevs[0].action == ControlAction::AdjustSeekOffset && qevs[0].value == 1);
+    auto qevs0 = isolated.feed_bytes_from("hw:0,0,1", q1_cc, sizeof(q1_cc));
+    CHECK(qevs0.size() == 1u && qevs0[0].action == ControlAction::AdjustSeekOffset && qevs0[0].value == 1);
+    const std::uint8_t w58[] = {0x90, 58, 127};
+    auto wevs = isolated.feed_bytes_from("hw:0,0,1", w58, sizeof(w58));
+    CHECK(wevs.size() == 1u && wevs[0].action == ControlAction::OpenOrSelect);
+    auto logs_mapped = Logger::instance().recent_lines(8);
+    bool mapped_cc_logged = false;
+    for (const auto& s : logs_mapped) {
+      if (s.find("CC16") != std::string::npos) mapped_cc_logged = true;
+    }
+    CHECK(!mapped_cc_logged);
     const std::uint8_t priv_unmapped[] = {0xB0, 70, 5};
     CHECK(isolated.feed_bytes_from("hw:1,0,1", priv_unmapped, sizeof(priv_unmapped)).empty());
+    const std::uint8_t note_123[] = {0x90, 123, 127};
+    CHECK(isolated.feed_bytes_from("hw:0,0,1", note_123, sizeof(note_123)).empty());
     CHECK(isolated.feed_bytes(unmapped_msg, sizeof(unmapped_msg)).empty());
     auto ring = isolated.recent_unmapped(8);
-    bool saw_priv_cc70 = false, saw_cc99 = false, saw_mapped_cc16 = false;
+    bool saw_priv_cc70 = false, saw_cc99 = false, saw_mapped_cc16 = false, saw_note123 = false;
     for (const auto& s : ring) {
       if (s.find("priv CC70") != std::string::npos) saw_priv_cc70 = true;
       if (s.find("CC99 val=42") != std::string::npos) saw_cc99 = true;
       if (s.find("CC16") != std::string::npos) saw_mapped_cc16 = true;
+      if (s.find("note=123 (0x7B)") != std::string::npos) saw_note123 = true;
     }
-    CHECK(saw_priv_cc70 && saw_cc99 && !saw_mapped_cc16);
+    CHECK(saw_priv_cc70 && saw_cc99 && saw_note123 && !saw_mapped_cc16);
     auto logs_after = Logger::instance().recent_lines(8);
-    CHECK(!logs_after.empty() && logs_after.back().find("rawmidi_isolation_sentinel") != std::string::npos);
+    bool saw_logged_note123 = false;
+    for (const auto& s : logs_after) {
+      if (s.find("unmapped [hw:0,0,1] note=123 (0x7B)") != std::string::npos) saw_logged_note123 = true;
+    }
+    CHECK(saw_logged_note123);
+  }
+  // /nvme internal drive preference for screenshots/stems helpers.
+  {
+    std::vector<LocalDriveInfo> nvme_drives = {
+        {"Internal", "/nvme", "user", true, false, true, true, 1000ULL * 1024ULL * 1024ULL, 5000ULL * 1024ULL * 1024ULL},
+    };
+    CHECK(std::filesystem::path(resolve_default_screenshots_dir(nvme_drives)).generic_string().find("/nvme/CrateBridge/screenshots") != std::string::npos);
+    CHECK(std::filesystem::path(StemModelManager::choose_writable_models_dir(nvme_drives)).generic_string().find("/nvme/CrateBridge/models") != std::string::npos);
+    CHECK(std::filesystem::path(StemPipeline::choose_temp_root(nvme_drives)).generic_string().find("/nvme/CrateBridge/tmp-stems") != std::string::npos);
   }
   const std::uint8_t sysex_msg[] = {0xF0, 0x47, 0x7F, 0x2A, 0xF7};
   CHECK(midi.feed_bytes_from("hw:1,0,1", sysex_msg, sizeof(sysex_msg)).empty());

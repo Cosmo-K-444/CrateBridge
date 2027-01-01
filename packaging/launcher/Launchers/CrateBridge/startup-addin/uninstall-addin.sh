@@ -83,14 +83,16 @@ strip_from_addins_conf() {
   [ -f "${TARGET}" ] || return 0
   TMP_OUT="${TARGET}.cb.rm.$$"
   AWK_RC=0
-  awk -v rm1="${VFS_SO_RUNTIME}" -v rm2="${CB_RESTORE_SO}" -v rm3="${DISPSWAP_SO_DST}" -v rm4="${AUDIO_SO_DST}" '
+  awk -v rm1="${VFS_SO_RUNTIME}" -v rm2="${CB_RESTORE_SO}" -v rm3="${DISPSWAP_SO_DST}" -v rm4="${AUDIO_SO_DST}" \
+      -v rm5="${VFS_RUNTIME_DIR}/lib/libcratebridge_dispswap.so" -v rm6="${VFS_RUNTIME_DIR}/lib/libcratebridge_audio.so" \
+      -v rm7="${VFS_RUNTIME_DIR}/lib/cb_restore.so" '
     function trim(s) {
       sub(/^[ \t\r]+/, "", s)
       sub(/[ \t\r]+$/, "", s)
       return s
     }
     function is_removed(tok) {
-      return (tok == "" || tok == rm1 || tok == rm2 || tok == rm3 || tok == rm4)
+      return (tok == "" || tok == rm1 || tok == rm2 || tok == rm3 || tok == rm4 || tok == rm5 || tok == rm6 || tok == rm7)
     }
     function add_base(tok) {
       if (is_removed(tok) || seen_base[tok]) return
@@ -202,7 +204,7 @@ fi
 rm -rf "${VFS_RUNTIME_DIR}"
 rm -rf "${ADDIN_DST}"
 rm -rf "/run/cratebridge-page" 2>/dev/null || true
-rm -rf "/storage/MPC Documents/Devices/CrateBridge Restore"
+rm -rf "/storage/MPC Documents/Devices/CrateBridge Restore" "/nvme/MPC Documents/Devices/CrateBridge Restore"
 rm -f /tmp/cratebridge-launcher.path /data/cratebridge-launcher.path /data/cratebridge-places.readonly /data/cratebridge-places.disabled
 rm -f /tmp/cratebridge-addin.active /tmp/cratebridge-addin.boundary-checked \
       /tmp/cratebridge-daemon.sock /tmp/cratebridge-boot-restarted
@@ -216,6 +218,8 @@ rm -f /tmp/cratebridge.pid /tmp/cratebridge.bin-stamp /tmp/cratebridge.heartbeat
 if [ "${PURGE_DATA}" -eq 1 ]; then
   rm -rf /storage/CrateBridge/models /storage/CrateBridge/screenshots 2>/dev/null || true
   rmdir /storage/CrateBridge 2>/dev/null || true
+  rm -rf /nvme/CrateBridge/models /nvme/CrateBridge/screenshots 2>/dev/null || true
+  rmdir /nvme/CrateBridge 2>/dev/null || true
   for ROOT_BASE in /media /mnt; do
     [ -d "${ROOT_BASE}" ] || continue
     for DRV in "${ROOT_BASE}"/*; do

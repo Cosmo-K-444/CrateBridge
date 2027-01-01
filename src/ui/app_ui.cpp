@@ -7838,9 +7838,19 @@ void AppUi::fallback_to_user_drive_or_favorites(const std::string& reason) {
   auto drives = LocalSource::discover_drives();
   const LocalDriveInfo* picked = nullptr;
   for (const auto& d : drives) {
-    if (d.present && (d.mount_path == "/storage" || d.volume_id == "user")) {
+    if (d.present && !d.read_only &&
+        (d.mount_path == "/nvme" || d.mount_path == "/storage" || d.volume_id == "user")) {
       picked = &d;
       break;
+    }
+  }
+  if (!picked) {
+    for (const auto& d : drives) {
+      if (d.present &&
+          (d.mount_path == "/nvme" || d.mount_path == "/storage" || d.volume_id == "user")) {
+        picked = &d;
+        break;
+      }
     }
   }
   if (!picked) {
@@ -9319,8 +9329,22 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
               }
             }
             if (!still_present) {
-              open_local_drive("/storage", "Local: User");
-              show_transient_status("Drive removed, switched to User", 3000u);
+              std::string fallback_path = "/storage";
+              std::string fallback_label = "Local: User";
+              for (const auto& d : drives) {
+                if (d.present && !d.read_only &&
+                    (d.mount_path == "/nvme" || d.mount_path == "/storage" || d.volume_id == "user")) {
+                  fallback_path = d.mount_path;
+                  fallback_label = "Local: " + d.label;
+                  break;
+                }
+              }
+              if (fallback_path == "/storage" && !drives.empty() && drives.front().present) {
+                fallback_path = drives.front().mount_path;
+                fallback_label = "Local: " + drives.front().label;
+              }
+              open_local_drive(fallback_path, fallback_label);
+              show_transient_status("Drive removed, switched to Internal", 3000u);
             }
           }
         }

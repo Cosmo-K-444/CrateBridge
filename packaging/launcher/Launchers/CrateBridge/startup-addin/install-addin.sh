@@ -14,18 +14,30 @@ PRELOAD_SO="${SCRIPT_DIR}/lib/libcratebridge_vfs.so"
 SETTINGS_FILE="${SCRIPT_DIR}/cratebridge-settings.json"
 VFS_RUNTIME_DIR="/tmp/cratebridge-vfs-runtime"
 VFS_SO_RUNTIME="${VFS_RUNTIME_DIR}/lib/libcratebridge_vfs.so"
-ADDIN_DST="${CB_ADDIN_DST:-/data/mpc-addins/cratebridge}"
+DEFAULT_ADDIN_DST="/data/mpc-addins/cratebridge"
+ADDIN_DST="${CB_ADDIN_DST:-}"
+if [ -z "${ADDIN_DST}" ]; then
+  if [ -d /data/mpc-addins ] && [ -w /data/mpc-addins ]; then
+    ADDIN_DST="${DEFAULT_ADDIN_DST}"
+  elif [ -d /data ] && [ -w /data ]; then
+    ADDIN_DST="${DEFAULT_ADDIN_DST}"
+  else
+    ADDIN_DST="${VFS_RUNTIME_DIR}/lib"
+  fi
+fi
 DISPSWAP_SO_SRC="${SCRIPT_DIR}/lib/libcratebridge_dispswap.so"
 DISPSWAP_SO_DST="${ADDIN_DST}/libcratebridge_dispswap.so"
 DISPSWAP_SO_ACTIVE=""
-if [ -f "${DISPSWAP_SO_SRC}" ] || [ -f "${DISPSWAP_SO_DST}" ]; then
-  DISPSWAP_SO_ACTIVE="${DISPSWAP_SO_DST}"
-fi
 AUDIO_SO_SRC="${SCRIPT_DIR}/lib/libcratebridge_audio.so"
 AUDIO_SO_DST="${ADDIN_DST}/libcratebridge_audio.so"
 AUDIO_SO_ACTIVE=""
-if [ -f "${AUDIO_SO_SRC}" ] || [ -f "${AUDIO_SO_DST}" ]; then
-  AUDIO_SO_ACTIVE="${AUDIO_SO_DST}"
+if [ "${MODE:-}" != "install" ]; then
+  if [ -f "${DISPSWAP_SO_SRC}" ] || [ -f "${DISPSWAP_SO_DST}" ]; then
+    DISPSWAP_SO_ACTIVE="${DISPSWAP_SO_DST}"
+  fi
+  if [ -f "${AUDIO_SO_SRC}" ] || [ -f "${AUDIO_SO_DST}" ]; then
+    AUDIO_SO_ACTIVE="${AUDIO_SO_DST}"
+  fi
 fi
 VFS_CACHE_DIR="/tmp/cratebridge-vfs-cache"
 DAEMON_SOCK="/tmp/cratebridge-daemon.sock"
@@ -462,6 +474,53 @@ if [ ! -w "${RUN_SYSTEMD_DIR}" ]; then
   exit 1
 fi
 
+# Stage add-in shared libraries before writing 90-mpc-addins.conf so
+# DISPSWAP_SO_ACTIVE / AUDIO_SO_ACTIVE only reference .so files actually on disk.
+install_addin_libs() {
+  TARGET_DIR="$1"
+  mkdir -p "${TARGET_DIR}" 2>/dev/null || return 1
+  [ -w "${TARGET_DIR}" ] || return 1
+  if [ "${INSTALL_DEVICE_SCRIPT}" -eq 1 ] && [ -f "${DEVICE_SRC}/cb_restore.so" ]; then
+    rm -f "${TARGET_DIR}/boot.sh"
+    cp -f "${DEVICE_SRC}/cb_restore.so" "${TARGET_DIR}/cb_restore.so"
+    chmod 755 "${TARGET_DIR}/cb_restore.so"
+    echo "  Addin:   ${TARGET_DIR}/cb_restore.so"
+  fi
+  if [ -f "${DISPSWAP_SO_SRC}" ]; then
+    cp -f "${DISPSWAP_SO_SRC}" "${TARGET_DIR}/libcratebridge_dispswap.so"
+    chmod 755 "${TARGET_DIR}/libcratebridge_dispswap.so"
+    echo "  DispSwp: ${TARGET_DIR}/libcratebridge_dispswap.so"
+  fi
+  if [ -f "${AUDIO_SO_SRC}" ]; then
+    cp -f "${AUDIO_SO_SRC}" "${TARGET_DIR}/libcratebridge_audio.so"
+    chmod 755 "${TARGET_DIR}/libcratebridge_audio.so"
+    echo "  Audio:   ${TARGET_DIR}/libcratebridge_audio.so"
+  fi
+  return 0
+}
+
+DEVICE_SRC="${SCRIPT_DIR}/startup-addin/device-restore"
+if [ -z "${CB_ADDIN_DST:-}" ]; then
+  if ! install_addin_libs "${ADDIN_DST}"; then
+    ADDIN_DST="${VFS_RUNTIME_DIR}/lib"
+    DISPSWAP_SO_DST="${ADDIN_DST}/libcratebridge_dispswap.so"
+    AUDIO_SO_DST="${ADDIN_DST}/libcratebridge_audio.so"
+    install_addin_libs "${ADDIN_DST}" || true
+  fi
+else
+  ADDIN_PARENT="$(dirname "${ADDIN_DST}")"
+  if [ -d "${ADDIN_PARENT}" ] && [ -w "${ADDIN_PARENT}" ]; then
+    install_addin_libs "${ADDIN_DST}" || true
+  fi
+fi
+
+if [ -f "${DISPSWAP_SO_DST}" ]; then
+  DISPSWAP_SO_ACTIVE="${DISPSWAP_SO_DST}"
+fi
+if [ -f "${AUDIO_SO_DST}" ]; then
+  AUDIO_SO_ACTIVE="${AUDIO_SO_DST}"
+fi
+
 # 1. Persist marked block in the attached drive's Developer Mode autorun.sh.
 update_autorun_file "${AUTORUN_PATH}"
 
@@ -480,7 +539,7 @@ fi
 systemctl daemon-reload
 systemctl start cratebridge-daemon.service
 
-# 3. Record Launcher path and install cold-boot Lua Device Script on writable /storage.
+# 3. Record Launcher path and install cold-boot Lua Device Script on writable /nvme or /storage.
 if [ -d /data ] && [ -w /data ]; then
   printf '%s\n' "${SCRIPT_DIR}" > /data/cratebridge-launcher.path
   if [ "${ALLOW_SAVE}" -eq 0 ]; then
@@ -490,44 +549,24 @@ if [ -d /data ] && [ -w /data ]; then
   fi
 fi
 
-DEVICE_SRC="${SCRIPT_DIR}/startup-addin/device-restore"
-DEVICE_DST="/storage/MPC Documents/Devices/CrateBridge Restore"
-if [ "${INSTALL_DEVICE_SCRIPT}" -eq 1 ] && [ -d "${DEVICE_SRC}" ] && [ -d /storage ] && [ -w /storage ]; then
-  mkdir -p "${DEVICE_DST}"
-  if [ -f "${DEVICE_SRC}/cb_restore.ini" ]; then
-    cp -f "${DEVICE_SRC}/cb_restore.ini" "${DEVICE_DST}/cb_restore.ini"
-  elif [ -f "${DEVICE_SRC}/cb_restore.ini.txt" ]; then
-    cp -f "${DEVICE_SRC}/cb_restore.ini.txt" "${DEVICE_DST}/cb_restore.ini"
-  fi
-  cp -f "${DEVICE_SRC}/cb_restore.lua" "${DEVICE_DST}/cb_restore.lua"
-  if [ -f "${DEVICE_SRC}/cb_restore.so" ]; then
-    cp -f "${DEVICE_SRC}/cb_restore.so" "${DEVICE_DST}/cb_restore.so"
-  fi
-  echo "  Device:  ${DEVICE_DST}"
-fi
-
-# 4. Install into OpenMPC Addin Restore directory when present (auto-preloaded on cold boot).
-ADDIN_PARENT="$(dirname "${ADDIN_DST}")"
-if [ "${INSTALL_DEVICE_SCRIPT}" -eq 1 ] && [ -d "${ADDIN_PARENT}" ] && [ -w "${ADDIN_PARENT}" ]; then
-  if [ -f "${DEVICE_SRC}/cb_restore.so" ]; then
-    mkdir -p "${ADDIN_DST}"
-    rm -f "${ADDIN_DST}/boot.sh"
-    cp -f "${DEVICE_SRC}/cb_restore.so" "${ADDIN_DST}/cb_restore.so"
-    chmod 755 "${ADDIN_DST}/cb_restore.so"
-    echo "  Addin:   ${ADDIN_DST}/cb_restore.so"
-  fi
-  if [ -f "${DISPSWAP_SO_SRC}" ]; then
-    mkdir -p "${ADDIN_DST}"
-    cp -f "${DISPSWAP_SO_SRC}" "${DISPSWAP_SO_DST}"
-    chmod 755 "${DISPSWAP_SO_DST}"
-    echo "  DispSwp: ${DISPSWAP_SO_DST}"
-  fi
-  if [ -f "${AUDIO_SO_SRC}" ]; then
-    mkdir -p "${ADDIN_DST}"
-    cp -f "${AUDIO_SO_SRC}" "${AUDIO_SO_DST}"
-    chmod 755 "${AUDIO_SO_DST}"
-    echo "  Audio:   ${AUDIO_SO_DST}"
-  fi
+if [ "${INSTALL_DEVICE_SCRIPT}" -eq 1 ] && [ -d "${DEVICE_SRC}" ]; then
+  for STORAGE_ROOT in /nvme /storage; do
+    [ -d "${STORAGE_ROOT}" ] && [ -w "${STORAGE_ROOT}" ] || continue
+    DEVICE_DST="${STORAGE_ROOT}/MPC Documents/Devices/CrateBridge Restore"
+    if mkdir -p "${DEVICE_DST}" 2>/dev/null; then
+      if [ -f "${DEVICE_SRC}/cb_restore.ini" ]; then
+        cp -f "${DEVICE_SRC}/cb_restore.ini" "${DEVICE_DST}/cb_restore.ini"
+      elif [ -f "${DEVICE_SRC}/cb_restore.ini.txt" ]; then
+        cp -f "${DEVICE_SRC}/cb_restore.ini.txt" "${DEVICE_DST}/cb_restore.ini"
+      fi
+      cp -f "${DEVICE_SRC}/cb_restore.lua" "${DEVICE_DST}/cb_restore.lua"
+      if [ -f "${DEVICE_SRC}/cb_restore.so" ]; then
+        cp -f "${DEVICE_SRC}/cb_restore.so" "${DEVICE_DST}/cb_restore.so"
+      fi
+      echo "  Device:  ${DEVICE_DST}"
+      break
+    fi
+  done
 fi
 
 echo "Installed Cratebridge Places (via /run/systemd/system/ and cold-boot Device Script)."
