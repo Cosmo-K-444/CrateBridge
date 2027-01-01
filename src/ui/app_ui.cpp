@@ -3555,7 +3555,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_t* qb_lbl = make_lbl(ql_ov, "Bank 1", kColAccent);
   lv_obj_set_floating(qb_lbl, true);
   lv_obj_set_style_text_font(qb_lbl, &lv_font_montserrat_14, 0);
-  lv_obj_align(qb_lbl, LV_ALIGN_TOP_LEFT, 2, 0);
+  lv_obj_align(qb_lbl, LV_ALIGN_BOTTOM_LEFT, 2, -2);
   qlink_bank_label_ = qb_lbl;
 
   auto make_qlink_dial = [&](const char* title, int min_v, int max_v, int init_v,
