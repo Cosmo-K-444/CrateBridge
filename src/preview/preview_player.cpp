@@ -234,7 +234,21 @@ void PreviewPlayer::play() {
     return;
   }
   if (!output_.is_open()) {
-    if (!output_.open_preferred().ok()) {
+    Error open_err = output_.open_preferred();
+    {
+      static std::mutex log_mu;
+      static std::string last_open_err;
+      std::lock_guard<std::mutex> lock(log_mu);
+      const std::string cur = open_err.ok() ? std::string() : open_err.message;
+      if (cur != last_open_err) {
+        last_open_err = cur;
+        if (!cur.empty()) {
+          Logger::instance().log(LogLevel::Warn, "audio",
+                                 "output open failed (silent fallback): " + cur);
+        }
+      }
+    }
+    if (!open_err.ok()) {
       // Keep visual playhead, seek, loop, and BPM readout responsive when audio
       // output is unavailable or busy (e.g., MPC holds exclusive ALSA device).
       double dur_sec = meta_.duration_sec;

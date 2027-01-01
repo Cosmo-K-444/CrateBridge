@@ -186,6 +186,7 @@ EOF
   if [ "${DEBUG_LOG}" -eq 1 ]; then
     echo 'Environment="CRATEBRIDGE_VFS_LOG=/tmp/cb-vfs.log"'
     echo 'Environment="CRATEBRIDGE_DISPSWAP_LOG=/tmp/cb-dispswap.log"'
+    echo 'Environment="CRATEBRIDGE_AUDIO_LOG=/tmp/cb-audio.log"'
   fi
   if [ -n "${EXIT_NOTES}" ]; then
     echo "Environment=\"CRATEBRIDGE_EXIT_NOTES=${EXIT_NOTES}\""

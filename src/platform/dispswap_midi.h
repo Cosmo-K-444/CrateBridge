@@ -58,10 +58,11 @@ static inline void cb_ds_parse_exit_notes(const char *env, CbDsExitNotes *cfg) {
   if (!cfg) return;
   cfg->count = 0u;
   if (!env || env[0] == '\0') {
-    /* Verified MPC One G2 Menu button note 52 (0x34).
+    /* Verified Menu notes: 52 (0x34) MPC One G2, 123 (0x7B) MPC Live III.
      * Overridable via CRATEBRIDGE_EXIT_NOTES="n1,n2" or "none". */
     cfg->notes[0] = 52u;
-    cfg->count = 1u;
+    cfg->notes[1] = 123u;
+    cfg->count = 2u;
     return;
   }
   if ((env[0] == 'n' || env[0] == 'N') &&

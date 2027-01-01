@@ -790,24 +790,24 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(!mapped_cc_logged);
     const std::uint8_t priv_unmapped[] = {0xB0, 70, 5};
     CHECK(isolated.feed_bytes_from("hw:1,0,1", priv_unmapped, sizeof(priv_unmapped)).empty());
-    const std::uint8_t note_123[] = {0x90, 123, 127};
-    CHECK(isolated.feed_bytes_from("hw:0,0,1", note_123, sizeof(note_123)).empty());
+    const std::uint8_t note_124[] = {0x90, 124, 127};
+    CHECK(isolated.feed_bytes_from("hw:0,0,1", note_124, sizeof(note_124)).empty());
     CHECK(isolated.feed_bytes(unmapped_msg, sizeof(unmapped_msg)).empty());
     auto ring = isolated.recent_unmapped(8);
-    bool saw_priv_cc70 = false, saw_cc99 = false, saw_mapped_cc16 = false, saw_note123 = false;
+    bool saw_priv_cc70 = false, saw_cc99 = false, saw_mapped_cc16 = false, saw_note124 = false;
     for (const auto& s : ring) {
       if (s.find("priv CC70") != std::string::npos) saw_priv_cc70 = true;
       if (s.find("CC99 val=42") != std::string::npos) saw_cc99 = true;
       if (s.find("CC16") != std::string::npos) saw_mapped_cc16 = true;
-      if (s.find("note=123 (0x7B)") != std::string::npos) saw_note123 = true;
+      if (s.find("note=124 (0x7C)") != std::string::npos) saw_note124 = true;
     }
-    CHECK(saw_priv_cc70 && saw_cc99 && saw_note123 && !saw_mapped_cc16);
+    CHECK(saw_priv_cc70 && saw_cc99 && saw_note124 && !saw_mapped_cc16);
     auto logs_after = Logger::instance().recent_lines(8);
-    bool saw_logged_note123 = false;
+    bool saw_logged_note124 = false;
     for (const auto& s : logs_after) {
-      if (s.find("unmapped [hw:0,0,1] note=123 (0x7B)") != std::string::npos) saw_logged_note123 = true;
+      if (s.find("unmapped [hw:0,0,1] note=124 (0x7C)") != std::string::npos) saw_logged_note124 = true;
     }
-    CHECK(saw_logged_note123);
+    CHECK(saw_logged_note124);
   }
   // /nvme internal drive preference for screenshots/stems helpers.
   {
@@ -1764,6 +1764,12 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(cb_aud_handle_matches_target(0, 1, CB_AUD_ALSA_STREAM_PLAYBACK,
                                        CB_AUD_ALSA_ACCESS_RW_INTER,
                                        CB_AUD_ALSA_FORMAT_S32_LE, 44100u, 2u) == 0);
+    CHECK(cb_aud_handle_matches_target(0, 0, CB_AUD_ALSA_STREAM_PLAYBACK,
+                                       CB_AUD_ALSA_ACCESS_RW_INTER,
+                                       CB_AUD_ALSA_FORMAT_S32_LE, 44100u, 6u) == 1);
+    CHECK(cb_aud_handle_matches_target(0, 0, CB_AUD_ALSA_STREAM_PLAYBACK,
+                                       CB_AUD_ALSA_ACCESS_RW_INTER,
+                                       CB_AUD_ALSA_FORMAT_S32_LE, 44100u, 1u) == 0);
     CHECK(cb_aud_handle_matches_target(0, 0, 1 /* CAPTURE */,
                                        CB_AUD_ALSA_ACCESS_RW_INTER,
                                        CB_AUD_ALSA_FORMAT_S32_LE, 44100u, 2u) == 0);
@@ -1773,6 +1779,29 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(cb_aud_handle_matches_target(0, 0, CB_AUD_ALSA_STREAM_PLAYBACK,
                                        CB_AUD_ALSA_ACCESS_RW_INTER,
                                        CB_AUD_ALSA_FORMAT_S32_LE, 48000u, 2u) == 0);
+
+    // Multi-channel interleaved mixing: preview stereo adds onto ch 0..1 while ch 2..5 stay intact.
+    {
+      ShmAudioOutput mc_shm(CB_AUD_SHM_PATH, true);
+      mc_shm.initialize_shm();
+      mc_shm.set_overlay_visible(true);
+      CbAudioShmHeader* mh = mc_shm.header();
+      std::int32_t* mring = mc_shm.ring_samples();
+      mh->producer_hb_seq = 1u;
+      mring[0] = 10000;
+      mring[1] = 20000;
+      mh->write_idx = 1u;
+      CbAudConsumerState mdsp{};
+      mdsp.env_q15 = CB_AUD_ENV_MAX;
+      std::int32_t mc_in[6] = {100, 200, 300, 400, 500, 600};
+      std::int32_t mc_out[6] = {};
+      CbAudCtrlSnap mctrl = cb_aud_capture_ctrl(mh);
+      cb_aud_mix_and_step_ch(mring, &mctrl, &mdsp, &mh->read_idx,
+                             mc_in, nullptr, nullptr, 1u, 6u,
+                             mc_out, nullptr, nullptr, 1);
+      CHECK(mc_out[0] == 10100 && mc_out[1] == 20200 &&
+            mc_out[2] == 300 && mc_out[3] == 400 && mc_out[4] == 500 && mc_out[5] == 600);
+    }
 
     // Saturation clipping in int64_t mixer (zero signed overflow wraparound).
     CHECK(cb_aud_mix_sample_s32(INT32_MAX - 10, 100000, CB_AUD_ENV_MAX) == INT32_MAX);
@@ -2572,7 +2601,23 @@ void test_vault_controls_ui_web_and_kit_builder() {
     {
       CbDsExitNotes ex_def{};
       cb_ds_parse_exit_notes(nullptr, &ex_def);
-      CHECK(ex_def.count == 1 && ex_def.notes[0] == 52u);
+      CHECK(ex_def.count == 2 && ex_def.notes[0] == 52u && ex_def.notes[1] == 123u);
+      {
+        CbDsMidiState ds_l3{};
+        std::uint8_t p[16]{}, f[16]{};
+        std::size_t plen = 0, flen = 0, strp = 0;
+        int exr = 0;
+        const std::uint8_t menu_l3[6] = {0x90u, 123u, 127u, 0x80u, 123u, 0u};
+        cb_ds_midi_filter_ex(&ds_l3, 1, &ex_def, menu_l3, sizeof(menu_l3),
+                             p, sizeof(p), &plen, f, sizeof(f), &flen, &exr, &strp);
+        CHECK(exr == 1 && plen == 0 && strp == 6);
+        RawMidiInput r_l3;
+        auto mevs = r_l3.feed_bytes_from("private", menu_l3, 3u);
+        CHECK(mevs.size() == 1 && mevs[0].action == ControlAction::ExitOverlay);
+        const std::uint8_t rel_111[3] = {0x80u, 111u, 0u};
+        CHECK(r_l3.feed_bytes_from("private", rel_111, sizeof(rel_111)).empty());
+        CHECK(r_l3.recent_unmapped(4).empty());
+      }
       CbDsExitNotes ex_none{};
       cb_ds_parse_exit_notes("none", &ex_none);
       CHECK(ex_none.count == 0);

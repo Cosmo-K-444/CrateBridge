@@ -453,8 +453,8 @@ std::vector<MappedEvent> RawMidiInput::parse_port_bytes(PortState& ps,
       // Stop button (note 81 / 0x51).
       events.push_back(ControlMap::map(HardwareControlId::StopButton, 1, shift_held_));
     } else if ((msg_type == 0x80u || (msg_type == 0x90u && d2 == 0u)) &&
-               (d1 == 39u || d1 == 0u || d1 == 81u || d1 == 82u ||
-                is_configured_exit_note(d1))) {
+               (d1 == 39u || d1 == 0u || d1 == 58u || d1 == 81u || d1 == 82u ||
+                d1 == 111u || is_configured_exit_note(d1))) {
       // Ignore releases for mapped hardware buttons (do not spam unmapped ring).
     } else if (msg_type == 0x90u && d2 > 0u && d1 >= 36u && d1 <= 51u) {
       events.push_back(ControlMap::map(HardwareControlId::Pad,

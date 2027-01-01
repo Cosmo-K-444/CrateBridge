@@ -12,12 +12,14 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "platform/audio_shm_proto.h"
@@ -52,6 +54,7 @@ typedef struct CbAudSlot {
   int stream;
   int eligible;
   unsigned int access;
+  unsigned int channels;
   char open_name[96];
   CbAudConsumerState dsp;
   uint32_t hb_acc;
@@ -80,6 +83,51 @@ static pthread_t g_watcher_thread;
 static CbAudioShmHeader *g_active_shm = NULL;
 static CbAudShmMap *g_active_map = NULL;
 static uint32_t g_rt_in_hook = 0u;
+
+static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_log_init = 0;
+static char g_log_path[256];
+static size_t g_log_bytes = 0u;
+
+/* Non-RT diagnostic logger gated on CRATEBRIDGE_AUDIO_LOG (never called in snd_pcm_write*). */
+static void cb_aud_log_event(const char *fmt, ...) {
+  pthread_mutex_lock(&g_log_mu);
+  if (!g_log_init) {
+    g_log_init = 1;
+    const char *p = getenv("CRATEBRIDGE_AUDIO_LOG");
+    if (p && p[0] != '\0') {
+      snprintf(g_log_path, sizeof(g_log_path), "%s", p);
+      struct stat st;
+      if (stat(g_log_path, &st) == 0 && st.st_size > 0) {
+        g_log_bytes = (size_t)st.st_size;
+      }
+    }
+  }
+  if (g_log_path[0] == '\0' || g_log_bytes >= 65536u) {
+    pthread_mutex_unlock(&g_log_mu);
+    return;
+  }
+  int fd = open(g_log_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+  if (fd >= 0) {
+    char line[320];
+    int pos = snprintf(line, sizeof(line), "t=%ld ev=", (long)time(NULL));
+    if (pos > 0 && (size_t)pos + 2u < sizeof(line)) {
+      va_list ap;
+      va_start(ap, fmt);
+      int n = vsnprintf(line + pos, sizeof(line) - (size_t)pos - 1u, fmt, ap);
+      va_end(ap);
+      if (n > 0) {
+        size_t avail = sizeof(line) - (size_t)pos - 1u;
+        pos += ((size_t)n < avail) ? n : (int)avail;
+      }
+      line[pos++] = '\n';
+      ssize_t wr = write(fd, line, (size_t)pos);
+      if (wr > 0) g_log_bytes += (size_t)wr;
+    }
+    close(fd);
+  }
+  pthread_mutex_unlock(&g_log_mu);
+}
 
 static void *resolve_alsa_sym(const char *name, const char *ver) {
   void *fn = NULL;
@@ -159,19 +207,6 @@ static int is_mpc_process(void) {
   return match;
 }
 
-static int card0_is_acva3(void) {
-  FILE *f = fopen("/proc/asound/card0/id", "r");
-  if (!f) return 0;
-  char id[64];
-  id[0] = '\0';
-  int ok = 0;
-  if (fgets(id, (int)sizeof(id), f) != NULL) {
-    if (strstr(id, "ACVA3") != NULL) ok = 1;
-  }
-  fclose(f);
-  return ok;
-}
-
 static int card0_exists(void) {
   return (access("/proc/asound/card0/id", R_OK) == 0);
 }
@@ -208,7 +243,10 @@ static void query_pcm_card_device(snd_pcm_t *pcm, const char *open_name,
     if (!s) continue;
     if (strstr(s, "ACVA3") != NULL ||
         strstr(s, "hw:0,0") != NULL ||
-        (strcmp(s, "default") == 0 && (card0_is_acva3() || card0_exists()))) {
+        (card0_exists() &&
+         (strcmp(s, "default") == 0 || strstr(s, "hw:III") != NULL ||
+          strstr(s, "plughw:III") != NULL || strstr(s, "USB Audio") != NULL ||
+          strstr(s, "MPC LIVE") != NULL))) {
       *out_card = 0;
       *out_dev = 0;
       return;
@@ -279,6 +317,9 @@ static void swap_active_shm(CbAudShmMap *next_map) {
     int act = (__atomic_load_n(&g_eligible_count, __ATOMIC_ACQUIRE) > 0) ? 1 : 0;
     cb_aud_atomic_store_u32(&next_map->hdr->consumer_active, (uint32_t)act);
     cb_aud_atomic_inc_u32(&next_map->hdr->consumer_hb_seq);
+    cb_aud_log_event("shm_attach active=%d", act);
+  } else {
+    cb_aud_log_event("shm_detach");
   }
   g_active_map = next_map;
   if (old) {
@@ -374,6 +415,7 @@ CB_AUD_EXPORT int snd_pcm_open(snd_pcm_t **pcm, const char *name, int stream, in
     free_slot->stream = stream;
     free_slot->eligible = 0;
     free_slot->access = 0u;
+    free_slot->channels = 0u;
     if (name && name[0] != '\0') {
       snprintf(free_slot->open_name, sizeof(free_slot->open_name), "%s", name);
     } else {
@@ -383,6 +425,8 @@ CB_AUD_EXPORT int snd_pcm_open(snd_pcm_t **pcm, const char *name, int stream, in
     refresh_eligible_count_locked();
   }
   pthread_mutex_unlock(&g_handles_mu);
+  cb_aud_log_event("pcm_open name=%s stream=%d mode=%d",
+                   (name && name[0] != '\0') ? name : "?", stream, mode);
   return rc;
 }
 
@@ -445,20 +489,28 @@ CB_AUD_EXPORT int snd_pcm_hw_params(snd_pcm_t *pcm, snd_pcm_hw_params_t *params)
       break;
     }
   }
+  int card = -1, dev = -1, eligible = 0;
+  char open_copy[96];
+  open_copy[0] = '\0';
   if (slot) {
-    int card = -1, dev = -1;
     if (ok_params) {
       query_pcm_card_device(pcm, slot->open_name, &card, &dev);
     }
+    snprintf(open_copy, sizeof(open_copy), "%s", slot->open_name);
     slot->stream = stream_val;
     slot->access = access_val;
+    slot->channels = ch_val;
     slot->eligible = ok_params
         ? cb_aud_handle_matches_target(card, dev, stream_val, access_val,
                                        fmt_val, rate_val, ch_val)
         : 0;
+    eligible = slot->eligible;
     refresh_eligible_count_locked();
   }
   pthread_mutex_unlock(&g_handles_mu);
+  cb_aud_log_event("hw_params name=%s card=%d dev=%d stream=%d access=%u fmt=%d rate=%u ch=%u ok=%d eligible=%d",
+                   open_copy[0] ? open_copy : "?", card, dev, stream_val,
+                   access_val, fmt_val, rate_val, ch_val, ok_params, eligible);
   return rc;
 }
 
@@ -489,13 +541,16 @@ static snd_pcm_sframes_t rt_write_common(snd_pcm_t *pcm,
     return is_noninter ? real_wn(pcm, noninter_bufs, size) : real_wi(pcm, inter_buf, size);
   }
 
+  const uint32_t ch = (slot->channels >= CB_AUD_CHANNELS && slot->channels <= CB_AUD_MAX_CHANNELS)
+                          ? slot->channels : CB_AUD_CHANNELS;
+  const uint32_t max_slice = (CB_AUD_SLICE_MAX_FRAMES * CB_AUD_CHANNELS) / ch;
   const int32_t *ring = cb_aud_ring_samples_const(hdr);
   snd_pcm_uframes_t done = 0u;
   snd_pcm_sframes_t final_rc = 0;
 
   while (done < size) {
     snd_pcm_uframes_t rem = size - done;
-    uint32_t slice = (rem > CB_AUD_SLICE_MAX_FRAMES) ? CB_AUD_SLICE_MAX_FRAMES : (uint32_t)rem;
+    uint32_t slice = (rem > max_slice) ? max_slice : (uint32_t)rem;
 
     const CbAudCtrlSnap ctrl = cb_aud_capture_ctrl(hdr);
     uint32_t cur_r = cb_aud_atomic_load_u32(&hdr->read_idx);
@@ -506,13 +561,13 @@ static snd_pcm_sframes_t rt_write_common(snd_pcm_t *pcm,
     if (!need_flush && avail == 0u && slot->dsp.env_q15 == 0u) {
       snd_pcm_sframes_t rc;
       if (is_noninter) {
-        void *ptrs[2] = {
-          (void *)((const int32_t *)noninter_bufs[0] + done),
-          (void *)((const int32_t *)noninter_bufs[1] + done)
-        };
+        void *ptrs[CB_AUD_MAX_CHANNELS];
+        for (uint32_t c = 0u; c < ch; ++c) {
+          ptrs[c] = (void *)((const int32_t *)noninter_bufs[c] + done);
+        }
         rc = real_wn(pcm, ptrs, rem);
       } else {
-        rc = real_wi(pcm, (const void *)(inter_buf + done * 2u), rem);
+        rc = real_wi(pcm, (const void *)(inter_buf + (size_t)done * ch), rem);
       }
       if (rc > 0) {
         slot->hb_acc += (uint32_t)rc;
@@ -540,13 +595,18 @@ static snd_pcm_sframes_t rt_write_common(snd_pcm_t *pcm,
       flush_acked = cb_aud_mix_and_step(ring, &ctrl, &sim, &sim_r,
                                         NULL, in_l, in_r, slice,
                                         NULL, slot->scratch_l, slot->scratch_r, 1);
-      void *out_ptrs[2] = { slot->scratch_l, slot->scratch_r };
+      void *out_ptrs[CB_AUD_MAX_CHANNELS];
+      out_ptrs[0] = slot->scratch_l;
+      out_ptrs[1] = slot->scratch_r;
+      for (uint32_t c = 2u; c < ch; ++c) {
+        out_ptrs[c] = (void *)((const int32_t *)noninter_bufs[c] + done);
+      }
       rc = real_wn(pcm, out_ptrs, slice);
     } else {
-      const int32_t *in_p = inter_buf + done * 2u;
-      flush_acked = cb_aud_mix_and_step(ring, &ctrl, &sim, &sim_r,
-                                        in_p, NULL, NULL, slice,
-                                        slot->scratch_inter, NULL, NULL, 1);
+      const int32_t *in_p = inter_buf + (size_t)done * ch;
+      flush_acked = cb_aud_mix_and_step_ch(ring, &ctrl, &sim, &sim_r,
+                                           in_p, NULL, NULL, slice, ch,
+                                           slot->scratch_inter, NULL, NULL, 1);
       rc = real_wi(pcm, slot->scratch_inter, slice);
     }
 
@@ -557,9 +617,9 @@ static snd_pcm_sframes_t rt_write_common(snd_pcm_t *pcm,
     if ((uint32_t)rc < slice) {
       sim = slot->dsp;
       sim_r = cur_r;
-      flush_acked = cb_aud_mix_and_step(ring, &ctrl, &sim, &sim_r,
-                                        NULL, NULL, NULL, (uint32_t)rc,
-                                        NULL, NULL, NULL, 0);
+      flush_acked = cb_aud_mix_and_step_ch(ring, &ctrl, &sim, &sim_r,
+                                           NULL, NULL, NULL, (uint32_t)rc, ch,
+                                           NULL, NULL, NULL, 0);
     }
     const uint64_t prev_underruns = slot->dsp.underrun_events;
     slot->dsp = sim;

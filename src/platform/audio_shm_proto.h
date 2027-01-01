@@ -22,6 +22,7 @@ extern "C" {
 
 #define CB_AUD_SAMPLE_RATE        44100u
 #define CB_AUD_CHANNELS           2u
+#define CB_AUD_MAX_CHANNELS       16u
 #define CB_AUD_RING_FRAMES        8192u        /* Power of 2 (~185.76 ms) */
 #define CB_AUD_RING_MASK          (CB_AUD_RING_FRAMES - 1u)
 #define CB_AUD_DATA_OFFSET        256u
@@ -177,7 +178,8 @@ static inline int cb_aud_handle_matches_target(int card, int device, int stream,
     return 0;
   }
   if (format != CB_AUD_ALSA_FORMAT_S32_LE) return 0;
-  if (rate != CB_AUD_SAMPLE_RATE || channels != CB_AUD_CHANNELS) return 0;
+  if (rate != CB_AUD_SAMPLE_RATE) return 0;
+  if (channels < CB_AUD_CHANNELS || channels > CB_AUD_MAX_CHANNELS) return 0;
   return 1;
 }
 
@@ -202,19 +204,22 @@ static inline CbAudCtrlSnap cb_aud_capture_ctrl(const CbAudioShmHeader *hdr) {
 /* Single pure RT DSP/ring-step function used by both interleaved/non-interleaved
  * hooks (with write_out=1) and partial-write replay (with write_out=0).
  * Never mutates host input buffers. Returns 1 if flush_ack_gen should be updated. */
-static inline int cb_aud_mix_and_step(const int32_t *ring,
-                                      const CbAudCtrlSnap *ctrl,
-                                      CbAudConsumerState *st,
-                                      uint32_t *io_read_idx,
-                                      const int32_t *in_interleaved,
-                                      const int32_t *in_l,
-                                      const int32_t *in_r,
-                                      uint32_t frames,
-                                      int32_t *out_interleaved,
-                                      int32_t *out_l,
-                                      int32_t *out_r,
-                                      int write_out) {
+static inline int cb_aud_mix_and_step_ch(const int32_t *ring,
+                                         const CbAudCtrlSnap *ctrl,
+                                         CbAudConsumerState *st,
+                                         uint32_t *io_read_idx,
+                                         const int32_t *in_interleaved,
+                                         const int32_t *in_l,
+                                         const int32_t *in_r,
+                                         uint32_t frames,
+                                         uint32_t channels,
+                                         int32_t *out_interleaved,
+                                         int32_t *out_l,
+                                         int32_t *out_r,
+                                         int write_out) {
   if (!ring || !ctrl || !st || !io_read_idx) return 0;
+  const uint32_t ch = (channels >= CB_AUD_CHANNELS && channels <= CB_AUD_MAX_CHANNELS)
+                          ? channels : CB_AUD_CHANNELS;
   const uint32_t write_snap = ctrl->write_idx;
   const uint32_t req_gen = ctrl->flush_req_gen;
   const uint32_t vis = ctrl->overlay_visible;
@@ -273,8 +278,8 @@ static inline int cb_aud_mix_and_step(const int32_t *ring,
       int32_t hl = 0;
       int32_t hr = 0;
       if (in_interleaved) {
-        hl = in_interleaved[(size_t)i * 2u];
-        hr = in_interleaved[(size_t)i * 2u + 1u];
+        hl = in_interleaved[(size_t)i * ch];
+        hr = in_interleaved[(size_t)i * ch + 1u];
       } else if (in_l && in_r) {
         hl = in_l[i];
         hr = in_r[i];
@@ -282,8 +287,12 @@ static inline int cb_aud_mix_and_step(const int32_t *ring,
       const int32_t ml = cb_aud_mix_sample_s32(hl, st->last_l, st->env_q15);
       const int32_t mr = cb_aud_mix_sample_s32(hr, st->last_r, st->env_q15);
       if (out_interleaved) {
-        out_interleaved[(size_t)i * 2u] = ml;
-        out_interleaved[(size_t)i * 2u + 1u] = mr;
+        out_interleaved[(size_t)i * ch] = ml;
+        out_interleaved[(size_t)i * ch + 1u] = mr;
+        for (uint32_t c = 2u; c < ch; ++c) {
+          out_interleaved[(size_t)i * ch + c] =
+              in_interleaved ? in_interleaved[(size_t)i * ch + c] : 0;
+        }
       } else if (out_l && out_r) {
         out_l[i] = ml;
         out_r[i] = mr;
@@ -292,6 +301,24 @@ static inline int cb_aud_mix_and_step(const int32_t *ring,
   }
 
   return flush_acked;
+}
+
+static inline int cb_aud_mix_and_step(const int32_t *ring,
+                                      const CbAudCtrlSnap *ctrl,
+                                      CbAudConsumerState *st,
+                                      uint32_t *io_read_idx,
+                                      const int32_t *in_interleaved,
+                                      const int32_t *in_l,
+                                      const int32_t *in_r,
+                                      uint32_t frames,
+                                      int32_t *out_interleaved,
+                                      int32_t *out_l,
+                                      int32_t *out_r,
+                                      int write_out) {
+  return cb_aud_mix_and_step_ch(ring, ctrl, st, io_read_idx,
+                                in_interleaved, in_l, in_r, frames,
+                                CB_AUD_CHANNELS, out_interleaved, out_l, out_r,
+                                write_out);
 }
 
 #ifdef __cplusplus
