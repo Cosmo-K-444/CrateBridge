@@ -250,11 +250,11 @@ Error RawMidiInput::send_identity_inquiry() {
 
 void RawMidiInput::set_qlink_bank_leds(int bank) {
 #if CRATEBRIDGE_HAVE_ALSA
-  const int b = (bank == 2) ? 2 : 1;
+  const int b = (bank >= 1 && bank <= 3) ? bank : 1;
   const std::uint8_t pkt[12] = {
       0xB0u, 90u, static_cast<std::uint8_t>(b == 1 ? 0x03u : 0x00u),
       0xB0u, 91u, static_cast<std::uint8_t>(b == 2 ? 0x03u : 0x00u),
-      0xB0u, 92u, 0x00u,
+      0xB0u, 92u, static_cast<std::uint8_t>(b == 3 ? 0x03u : 0x00u),
       0xB0u, 93u, 0x00u,
   };
   for (const auto& ps : open_ports_) {

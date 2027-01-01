@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <filesystem>
 #include <vector>
 
@@ -78,6 +79,28 @@ Result<std::string> validate_single_filename(const std::string& name) {
         Error::make(ErrorCode::InvalidPath, "File name must not contain separators or NUL"));
   }
   return Result<std::string>::success(name);
+}
+
+Result<std::string> validate_directory_name(const std::string& raw) {
+  std::size_t b = 0;
+  std::size_t e = raw.size();
+  while (b < e && (raw[b] == ' ' || raw[b] == '\t' || raw[b] == '\r' || raw[b] == '\n')) ++b;
+  while (e > b && (raw[e - 1] == ' ' || raw[e - 1] == '\t' || raw[e - 1] == '\r' || raw[e - 1] == '\n')) --e;
+  const std::string trimmed = raw.substr(b, e - b);
+  auto single = validate_single_filename(trimmed);
+  if (!single.ok()) return single;
+  if (trimmed.back() == '.') {
+    return Result<std::string>::failure(
+        Error::make(ErrorCode::InvalidPath, "Folder name cannot end with '.'"));
+  }
+  static constexpr const char* kBad = ":*?\"<>|";
+  for (unsigned char ch : trimmed) {
+    if (ch < 0x20u || std::strchr(kBad, static_cast<char>(ch)) != nullptr) {
+      return Result<std::string>::failure(
+          Error::make(ErrorCode::InvalidPath, "Folder name contains invalid characters"));
+    }
+  }
+  return Result<std::string>::success(trimmed);
 }
 
 bool is_within_root(const std::string& canonical_root,

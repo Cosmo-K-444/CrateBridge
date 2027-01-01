@@ -240,7 +240,7 @@ void OverlayBackend::set_visible(bool visible) {
     if (hdr_) {
       std::lock_guard<std::mutex> lock(fb_mutex_);
       cb_ds_mark_all_dirty(hdr_);
-      hdr_->qlink_bank_led = static_cast<std::uint32_t>(desired_qlink_bank_ == 2 ? 2 : 1);
+      hdr_->qlink_bank_led = static_cast<std::uint32_t>(std::clamp(desired_qlink_bank_, 1, 3));
       cb_ds_atomic_inc_u32(&hdr_->qlink_bank_seq);
       cb_ds_atomic_inc_u32(&hdr_->frame_seq);
     }
@@ -378,7 +378,7 @@ bool OverlayBackend::take_exit_request() {
 }
 
 void OverlayBackend::set_qlink_bank_led(int bank) {
-  desired_qlink_bank_ = (bank == 2) ? 2 : 1;
+  desired_qlink_bank_ = std::clamp(bank, 1, 3);
   if (!hdr_) return;
   std::lock_guard<std::mutex> lock(fb_mutex_);
   hdr_->qlink_bank_led = static_cast<std::uint32_t>(desired_qlink_bank_);

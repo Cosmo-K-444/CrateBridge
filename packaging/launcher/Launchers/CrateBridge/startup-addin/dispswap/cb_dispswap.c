@@ -1006,11 +1006,11 @@ static void *worker_main(void *arg) {
 
     if (just_activated || (bank_led != 0u && bank_seq != g_last_cb_bank_seq)) {
       g_last_cb_bank_seq = bank_seq;
-      uint32_t b = (bank_led == 2u) ? 2u : 1u;
+      uint32_t b = (bank_led >= 1u && bank_led <= 3u) ? bank_led : 1u;
       uint8_t leds[4] = {
           (uint8_t)(b == 1u ? 0x03u : 0x00u),
           (uint8_t)(b == 2u ? 0x03u : 0x00u),
-          0x00u,
+          (uint8_t)(b == 3u ? 0x03u : 0x00u),
           0x00u,
       };
       apply_cb_bank_leds(leds);

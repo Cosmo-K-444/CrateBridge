@@ -52,7 +52,7 @@ typedef struct CbDsHeader {
   uint32_t pixel_offset; /* Byte offset from file start to XRGB8888 pixels */
   uint32_t frame_seq;    /* Incremented on flush; FUTEX_WAKE target */
   uint32_t client_pid;   /* Out-of-process UI PID */
-  uint32_t qlink_bank_led; /* 0=unchanged, 1=Bank1 (CC 90=0x03), 2=Bank2 (CC 91=0x03) */
+  uint32_t qlink_bank_led; /* 0=unchanged, 1=Bank1 (CC 90=0x03), 2=Bank2 (CC 91=0x03), 3=Bank3 (CC 92=0x03) */
   uint32_t qlink_bank_seq; /* Monotonic bump when qlink_bank_led changes */
   uint32_t reserved;
   uint32_t cell_seq[CB_DS_MAX_CELLS];

@@ -2928,6 +2928,8 @@ void test_vault_controls_ui_web_and_kit_builder() {
       st_ui.set_qlink_bank(QLinkBank::Bank2);
       CHECK(st_ui.qlink_bank() == QLinkBank::Bank2);
       st_ui.handle_control_event(MappedEvent{ControlAction::ToggleQLinkBank, 1, false});
+      CHECK(st_ui.qlink_bank() == QLinkBank::Bank3);
+      st_ui.handle_control_event(MappedEvent{ControlAction::ToggleQLinkBank, 1, false});
       CHECK(st_ui.qlink_bank() == QLinkBank::Bank1);
       // Scroll on Stems must not start playback or hijack selection into Browse.
       st_ui.handle_control_event(MappedEvent{ControlAction::ScrollList, 1, false});
@@ -4040,6 +4042,161 @@ void test_settings_bundle_export_import() {
   fs::remove_all(tmp);
 }
 
+void test_new_folder_stem_trim_and_bank3() {
+  const fs::path tmp = fs::temp_directory_path() / "cratebridge_test_f1_f3";
+  fs::remove_all(tmp);
+  fs::create_directories(tmp / "drv");
+
+  // 1. validate_directory_name + LocalSource::create_directory
+  {
+    CHECK(!validate_directory_name("").ok());
+    CHECK(!validate_directory_name("   ").ok());
+    CHECK(!validate_directory_name(".").ok());
+    CHECK(!validate_directory_name("..").ok());
+    CHECK(!validate_directory_name("a/b").ok());
+    CHECK(!validate_directory_name("a\\b").ok());
+    CHECK(!validate_directory_name("bad:name").ok());
+    CHECK(!validate_directory_name("trail.").ok());
+    auto trim_ok = validate_directory_name("  MyStems  ");
+    CHECK(trim_ok.ok() && trim_ok.value == "MyStems");
+
+    LocalSource ls((tmp / "drv").string(), "User");
+    SourceProfile prof;
+    prof.kind = SourceKind::Local;
+    prof.share = (tmp / "drv").string();
+    CHECK(ls.connect(prof, {}).ok());
+    CHECK(ls.create_directory(Node{"", "", "", NodeKind::Directory}, "Exports").ok());
+    CHECK(fs::is_directory(tmp / "drv" / "Exports"));
+    Error dup = ls.create_directory(Node{"", "", "", NodeKind::Directory}, "Exports");
+    CHECK(!dup.ok() && dup.code == ErrorCode::AlreadyExists);
+    Error bad = ls.create_directory(Node{"", "", "", NodeKind::Directory}, "bad*name");
+    CHECK(!bad.ok() && bad.code == ErrorCode::InvalidPath);
+    CHECK(ls.create_directory(Node{"Exports", "Exports", "", NodeKind::Directory}, "Nested").ok());
+    CHECK(fs::is_directory(tmp / "drv" / "Exports" / "Nested"));
+  }
+
+  // 2 & 3. Modal New Folder + Per-stem S/E + Stems-only Bank 3 + discard fallback
+  {
+    AppState st;
+    st.settings_path = (tmp / "settings.json").string();
+    st.tags_path = (tmp / "tags.json").string();
+    auto audio = create_audio_output();
+    PreviewCache cache(1024 * 1024);
+    PreviewPlayer player(cache, *audio);
+    DrmEvdevBackend drm;
+    drm.initialize_headless(1280, 800, "test");
+    RawMidiInput midi;
+    auto reg = SourceRegistry::create_default();
+    AppServices svc;
+    svc.registry = &reg;
+    svc.audio = audio.get();
+    svc.cache = &cache;
+    svc.player = &player;
+    svc.display = &drm;
+    svc.rawmidi = &midi;
+    AppUi ui(st, svc);
+    ui.attach_display(&drm);
+    CHECK(ui.initialize(1280, 800));
+
+    // Modal New Folder: success auto-enters folder; empty/invalid/duplicate stay open in place.
+    ui.open_copy_dest_folder_for_test((tmp / "drv").string(), "User", "");
+    CHECK(!ui.create_copy_dest_folder_for_test("   "));
+    CHECK(!ui.copy_dest_error_for_test().empty());
+    CHECK(ui.copy_dest_cur_dir_for_test().empty());
+    CHECK(!ui.create_copy_dest_folder_for_test("Bad?Dir"));
+    CHECK(!ui.copy_dest_error_for_test().empty());
+    CHECK(ui.copy_dest_cur_dir_for_test().empty());
+    CHECK(!ui.create_copy_dest_folder_for_test("exports"));  // case-insensitive duplicate
+    CHECK(!ui.copy_dest_error_for_test().empty());
+    CHECK(ui.create_copy_dest_folder_for_test("  NewKit  "));
+    CHECK(ui.copy_dest_error_for_test().empty());
+    CHECK(ui.copy_dest_cur_dir_for_test() == "NewKit");
+    CHECK(fs::is_directory(tmp / "drv" / "NewKit"));
+
+    // Browse screen stays strictly Bank 1 <-> Bank 2.
+    ui.select_source(SourceKind::Local);
+    CHECK(ui.qlink_bank() == QLinkBank::Bank1);
+    ui.toggle_qlink_bank();
+    CHECK(ui.qlink_bank() == QLinkBank::Bank2);
+    ui.toggle_qlink_bank();
+    CHECK(ui.qlink_bank() == QLinkBank::Bank1);
+
+    // Build two 0.5 s stereo stems for Stems screen.
+    auto make_stem = [](const std::string& id, const std::string& lbl, bool already_saved) {
+      StagedStem s;
+      s.id = id;
+      s.label = lbl;
+      s.baked.sample_rate = 44100;
+      s.baked.left.assign(22050, 0.25f);
+      s.baked.right.assign(22050, 0.25f);
+      s.baked_meta.sample_rate = 44100;
+      s.baked_meta.channels = 2;
+      s.baked_meta.frame_count = 22050;
+      s.baked_meta.duration_sec = 0.5;
+      s.saved = already_saved;
+      return s;
+    };
+    ui.open_stems_screen();
+    ui.set_stems_staged_outputs_for_test({
+        make_stem("drums", "Drums", true),
+        make_stem("bass", "Bass", true),
+    });
+    CHECK(ui.stems_selected_index() == 0);
+
+    // Stems cycles Bank 1 -> Bank 2 -> Bank 3 -> Bank 1.
+    ui.set_qlink_bank(QLinkBank::Bank1);
+    ui.toggle_qlink_bank();
+    CHECK(ui.qlink_bank() == QLinkBank::Bank2);
+    ui.toggle_qlink_bank();
+    CHECK(ui.qlink_bank() == QLinkBank::Bank3);
+
+    // Bank 3 Q2/Q3/Q1/Q4 edit only selected stem [0], reset saved ONLY on [0], keep baked uncropped.
+    CHECK(ui.adjust_selected_stem_start(20));
+    CHECK(ui.adjust_selected_stem_end(-20));
+    CHECK(ui.adjust_selected_stem_seek(50));
+    CHECK(ui.adjust_selected_stem_zoom(4));
+    const auto& outs = ui.stems_staged_outputs();
+    CHECK(outs[0].start_ratio > 0.05f && outs[0].end_ratio < 0.95f);
+    CHECK(outs[0].playhead_ratio >= outs[0].start_ratio &&
+          outs[0].playhead_ratio <= outs[0].end_ratio);
+    CHECK(outs[0].view_start > 0.0f || outs[0].view_end < 1.0f);
+    CHECK(!outs[0].saved);
+    CHECK(outs[1].saved);  // untouched saved stem stays saved
+    CHECK(outs[0].baked.frames() == 22050u);  // non-destructive
+
+    // Export slicing returns trimmed copy while keeping in-memory baked buffer full-length.
+    auto exp_buf = AppUi::trim_stem_for_export(outs[0]);
+    CHECK(exp_buf.ok());
+    CHECK(exp_buf.value.frames() > 0u && exp_buf.value.frames() < outs[0].baked.frames());
+    CHECK(outs[0].baked.frames() == 22050u);
+
+    // Leaving Stems auto-resets Bank 3 -> Bank 1.
+    ui.select_source(SourceKind::Local);
+    CHECK(ui.qlink_bank() == QLinkBank::Bank1);
+
+    // Discarding selected stem [0] advances selection to [1]; discarding [1] yields -1 + clean no-op.
+    ui.open_stems_screen();
+    ui.set_qlink_bank(QLinkBank::Bank3);
+    ui.toggle_stem_discard(0);
+    CHECK(ui.stems_selected_index() == 1);
+    ui.toggle_stem_discard(1);
+    CHECK(ui.stems_selected_index() == -1);
+    CHECK(!ui.adjust_selected_stem_seek(1));
+    CHECK(!ui.adjust_selected_stem_start(1));
+    CHECK(!ui.adjust_selected_stem_end(-1));
+    CHECK(!ui.adjust_selected_stem_zoom(1));
+
+    // Toggle Next bank wraps Bank 3 -> Bank 1.
+    ui.toggle_qlink_bank();
+    CHECK(ui.qlink_bank() == QLinkBank::Bank1);
+
+    ui.shutdown();
+    drm.shutdown();
+  }
+
+  fs::remove_all(tmp);
+}
+
 }  // namespace
 
 int main() {
@@ -4053,6 +4210,7 @@ int main() {
   test_mpc_inspector_and_deps();
   test_vault_controls_ui_web_and_kit_builder();
   test_settings_bundle_export_import();
+  test_new_folder_stem_trim_and_bank3();
 
   std::cout << "CrateBridge tests: " << g_checks << " checks, "
             << g_failures << " failures\n";

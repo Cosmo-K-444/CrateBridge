@@ -411,4 +411,35 @@ Error LocalSource::upload_save(const Node&, const std::string&,
                      "Save-in-place is disabled on LocalSource; use Copy/Import to explicit destination");
 }
 
+Error LocalSource::create_directory(const Node& parent_dir, const std::string& dir_name) {
+  if (auth_ != AuthState::Ready || canonical_root_.empty()) {
+    return Error::make(ErrorCode::AuthFailed, "Local source not connected");
+  }
+  auto valid = validate_directory_name(dir_name);
+  if (!valid.ok()) return valid.error;
+
+  auto resolved = resolve_node_path(parent_dir);
+  if (!resolved.ok()) return resolved.error;
+
+  std::error_code ec;
+  if (!fs::is_directory(resolved.value, ec)) {
+    return Error::make(ErrorCode::NotFound, "Destination folder no longer present");
+  }
+  const fs::path target = fs::path(resolved.value) / valid.value;
+  if (fs::exists(target, ec)) {
+    return Error::make(ErrorCode::AlreadyExists, "Folder already exists");
+  }
+  if (!fs::create_directory(target, ec)) {
+    if (ec == std::errc::file_exists) {
+      return Error::make(ErrorCode::AlreadyExists, "Folder already exists");
+    }
+    if (ec == std::errc::permission_denied || ec == std::errc::read_only_file_system) {
+      return Error::make(ErrorCode::PermissionDenied, "Destination is read-only");
+    }
+    return Error::make(ErrorCode::IoError,
+                       ec ? ("Create folder failed: " + ec.message()) : "Create folder failed");
+  }
+  return Error::success();
+}
+
 }  // namespace cratebridge

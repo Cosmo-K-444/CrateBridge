@@ -66,12 +66,7 @@ enum class UiScreen {
 enum class QLinkBank {
   Bank1 = 0,
   Bank2 = 1,
-};
-
-enum class StemsZoomAnchor {
-  Playhead = 0,
-  StartMarker = 1,
-  EndMarker = 2,
+  Bank3 = 2,
 };
 
 // Full 1280x800 Matte Black + Crimson LVGL 10 UI (software rendering, touch primary).
@@ -201,8 +196,26 @@ class AppUi {
   void open_stems_for_entry(int entry_index);
   void return_from_stems_to_caller();
   void set_qlink_bank(QLinkBank bank);
+  void toggle_qlink_bank();
   QLinkBank qlink_bank() const { return qlink_bank_; }
   void toggle_stem_discard(std::size_t idx);
+  int stems_selected_index() const { return stems_selected_idx_; }
+  void select_stem_for_test(int idx) { select_stem_row(idx); }
+  void set_stems_staged_outputs_for_test(std::vector<StagedStem> stems);
+  bool adjust_selected_stem_seek(int delta);
+  bool adjust_selected_stem_start(int delta);
+  bool adjust_selected_stem_end(int delta);
+  bool adjust_selected_stem_zoom(int delta);
+  static Result<StereoFloatBuffer> trim_stem_for_export(const StagedStem& stem);
+  bool create_copy_dest_folder_for_test(const std::string& raw_name);
+  void open_copy_dest_folder_for_test(const std::string& root_path,
+                                       const std::string& label,
+                                       const std::string& sub_dir = "");
+  std::string copy_dest_error_for_test() const { return copy_dest_error_; }
+  std::string copy_dest_cur_dir_for_test() const { return copy_dest_cur_dir_; }
+  void begin_copy_dest_new_folder();
+  void cancel_copy_dest_new_folder();
+  void commit_copy_dest_new_folder();
   bool stems_has_unsaved_outputs() const;
   std::pair<float, float> stems_trim_markers() const {
     return {stems_start_ratio_, stems_end_ratio_};
@@ -456,6 +469,11 @@ class AppUi {
   void rebuild_stems_algo_dropdown();
   void update_stems_controls_ui();
   void play_stop_stem_solo(std::size_t idx);
+  bool is_stem_selectable(std::size_t idx) const;
+  void select_stem_row(int idx, bool clear_err = false);
+  void ensure_valid_selected_stem();
+  void update_stem_row_selection_visuals();
+  bool commit_copy_dest_new_folder_name(const std::string& raw_name);
   void export_stem_single_to_dest(std::size_t idx, bool is_local,
                                   const std::string& dest_id,
                                   const std::string& dest_label,
@@ -729,12 +747,16 @@ class AppUi {
     float stems_view_end = 1.0f;
     std::vector<float> stem_playheads;
     QLinkBank qlink_bank = QLinkBank::Bank1;
+    int stems_selected_idx = -1;
     void* focused_obj = nullptr;
   };
   SaveModalReturnState save_modal_return_{};
   int copy_dest_focus_idx_ = -1;
+  bool copy_creating_folder_ = false;
+  std::string copy_dest_error_;
   CopyDestPurpose copy_dest_purpose_ = CopyDestPurpose::CopyFile;
   std::size_t stems_save_target_idx_ = 0;
+  int stems_selected_idx_ = -1;
   QLinkBank qlink_bank_ = QLinkBank::Bank1;
   StemsZoomAnchor stems_zoom_anchor_ = StemsZoomAnchor::Playhead;
   StemsCallerState stems_caller_{};
@@ -769,7 +791,9 @@ class AppUi {
   StemModelStatus stems_runtime_status_;
   std::vector<std::string> stems_algo_ids_;
   std::vector<StagedStem> stems_outputs_;
+  std::vector<void*> stems_row_widgets_;
   std::vector<void*> stems_wf_widgets_;
+  int stems_row_drag_mode_ = 0;  // 0=seek/pan, 1=S, 2=E
   float stems_progress_ = 0.0f;
   std::string stems_progress_stage_;
   std::string stems_footer_status_;
@@ -977,10 +1001,12 @@ class AppUi {
   void* modal_copy_dest_ = nullptr;
   void* modal_copy_title_ = nullptr;
   void* modal_copy_path_ = nullptr;
+  void* modal_copy_new_folder_btn_ = nullptr;
   void* modal_copy_back_btn_ = nullptr;
   void* modal_copy_here_btn_ = nullptr;
   void* modal_copy_dest_list_ = nullptr;
   void* modal_copy_name_ta_ = nullptr;
+  void* modal_copy_folder_ta_ = nullptr;
   void* modal_copy_vault_chk_ = nullptr;
   void* modal_copy_overwrite_ = nullptr;
   void* modal_copy_overwrite_label_ = nullptr;

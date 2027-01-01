@@ -14,6 +14,12 @@
 
 namespace cratebridge {
 
+enum class StemsZoomAnchor {
+  Playhead = 0,
+  StartMarker = 1,
+  EndMarker = 2,
+};
+
 struct StagedStem {
   std::string id;
   std::string label;
@@ -22,6 +28,11 @@ struct StagedStem {
   AudioMetadata baked_meta;
   std::vector<WaveformPeak> peaks;
   float playhead_ratio = 0.0f;
+  float start_ratio = 0.0f;
+  float end_ratio = 1.0f;
+  float view_start = 0.0f;
+  float view_end = 1.0f;
+  StemsZoomAnchor zoom_anchor = StemsZoomAnchor::Playhead;
   bool discarded = false;
   bool saved = false;
   std::string last_saved_path;

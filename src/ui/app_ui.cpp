@@ -2591,8 +2591,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
 
   // Stems Controls Row
   lv_obj_t* bk_b = make_btn(ps, "Bank 1", 86, 38, kColBtn, [](lv_event_t* e) {
-    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-    self->set_qlink_bank(self->qlink_bank_ == QLinkBank::Bank1 ? QLinkBank::Bank2 : QLinkBank::Bank1);
+    static_cast<AppUi*>(lv_event_get_user_data(e))->toggle_qlink_bank();
   }, this);
   lv_obj_align(bk_b, LV_ALIGN_TOP_LEFT, 0, 170);
   stems_bank_btn_ = bk_b;
@@ -2983,9 +2982,18 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_align(cd_hdr, LV_ALIGN_TOP_LEFT, 0, 2);
   modal_copy_title_ = cd_hdr;
 
+  lv_obj_t* cd_nf = make_btn(cd, LV_SYMBOL_PLUS " Folder", 112, 34, kColPanel, [](lv_event_t* e) {
+    static_cast<AppUi*>(lv_event_get_user_data(e))->begin_copy_dest_new_folder();
+  }, this);
+  lv_obj_align(cd_nf, LV_ALIGN_TOP_RIGHT, -112, 0);
+  lv_obj_set_hidden(cd_nf, true);
+  modal_copy_new_folder_btn_ = cd_nf;
+
   lv_obj_t* cd_back = make_btn(cd, LV_SYMBOL_LEFT " Back", 104, 34, kColPanel, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     if (!self || !self->copy_step_folders_) return;
+    self->cancel_copy_dest_new_folder();
+    self->copy_dest_error_.clear();
     if (self->copy_dest_cur_dir_.empty()) {
       self->copy_step_folders_ = false;
       self->copy_dest_selected_dir_.clear();
@@ -3036,6 +3044,20 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   }, LV_EVENT_FOCUSED, this);
   lv_obj_set_hidden(cd_name_ta, true);
   modal_copy_name_ta_ = cd_name_ta;
+
+  lv_obj_t* cd_folder_ta = lv_textarea_create(cd);
+  style_textarea(cd_folder_ta);
+  lv_obj_set_size(cd_folder_ta, 548, 40);
+  lv_textarea_set_placeholder_text(cd_folder_ta, "Folder name");
+  lv_obj_align(cd_folder_ta, LV_ALIGN_TOP_LEFT, 0, 310);
+  lv_obj_add_event_cb(cd_folder_ta, [](lv_event_t* e) {
+    if (lv_event_get_code(e) == LV_EVENT_FOCUSED) {
+      auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+      self->show_keyboard_for(lv_event_get_target(e), false);
+    }
+  }, LV_EVENT_FOCUSED, this);
+  lv_obj_set_hidden(cd_folder_ta, true);
+  modal_copy_folder_ta_ = cd_folder_ta;
 
   lv_obj_t* cd_cancel = make_btn(cd, "Cancel", 140, 44, kColPanel, [](lv_event_t* e) {
     static_cast<AppUi*>(lv_event_get_user_data(e))->hide_copy_dest_modal();
@@ -3517,9 +3539,27 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
     const bool on_stems = (self->active_screen_ == UiScreen::Stems);
+    const bool bank3 = (self->qlink_bank_ == QLinkBank::Bank3) && on_stems;
     const bool bank2 = (self->qlink_bank_ == QLinkBank::Bank2) &&
                        (on_stems || self->active_screen_ == UiScreen::Browse);
     float r = static_cast<float>(lv_arc_get_value(a)) / 100.0f;
+    if (bank3) {
+      const int sel = self->stems_selected_idx_;
+      if (sel >= 0 && self->is_stem_selectable(static_cast<std::size_t>(sel))) {
+        auto& st = self->stems_outputs_[static_cast<std::size_t>(sel)];
+        st.playhead_ratio = std::clamp(r, st.start_ratio, st.end_ratio);
+        st.zoom_anchor = StemsZoomAnchor::Playhead;
+        self->ensure_ratio_visible_in_view(st.view_start, st.view_end, st.playhead_ratio, true);
+        if (!self->stems_source_solo_ && self->stems_playing_stem_id_ == st.id &&
+            self->svc_.player && self->svc_.player->metadata().duration_sec > 0.0) {
+          self->svc_.player->seek(static_cast<double>(st.playhead_ratio) *
+                                  self->svc_.player->metadata().duration_sec);
+        }
+        self->invalidate_stem_row_waveform(static_cast<std::size_t>(sel));
+        self->update_qlink_overlay();
+      }
+      return;
+    }
     if (on_stems) {
       if (!self->stems_source_solo_ ||
           (self->svc_.player && self->svc_.player->loaded_node_id() != "__stems_src__")) {
@@ -3561,8 +3601,29 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
     const bool on_stems = (self->active_screen_ == UiScreen::Stems);
+    const bool bank3 = (self->qlink_bank_ == QLinkBank::Bank3) && on_stems;
     const bool bank2 = (self->qlink_bank_ == QLinkBank::Bank2) &&
                        (on_stems || self->active_screen_ == UiScreen::Browse);
+    if (bank3) {
+      const int sel = self->stems_selected_idx_;
+      if (sel >= 0 && self->is_stem_selectable(static_cast<std::size_t>(sel))) {
+        auto& st = self->stems_outputs_[static_cast<std::size_t>(sel)];
+        const double dur = st.baked_meta.duration_sec;
+        const float ms = (dur > 0.05) ? std::max(0.005f, static_cast<float>(0.05 / dur)) : 0.005f;
+        float r = static_cast<float>(lv_arc_get_value(a)) / 100.0f;
+        st.start_ratio = std::clamp(r, 0.0f, std::max(0.0f, st.end_ratio - ms));
+        st.playhead_ratio = std::clamp(st.playhead_ratio, st.start_ratio, st.end_ratio);
+        st.zoom_anchor = StemsZoomAnchor::StartMarker;
+        st.saved = false;
+        if (!self->stems_source_solo_ && self->stems_playing_stem_id_ == st.id && self->svc_.player) {
+          self->svc_.player->set_playback_region_ratios(st.start_ratio, st.end_ratio);
+        }
+        self->invalidate_stem_row_waveform(static_cast<std::size_t>(sel));
+        self->update_stems_controls_ui();
+        self->update_qlink_overlay();
+      }
+      return;
+    }
     if (bank2) {
       float r = static_cast<float>(lv_arc_get_value(a)) / 100.0f;
       if (on_stems) {
@@ -3603,8 +3664,29 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
     const bool on_stems = (self->active_screen_ == UiScreen::Stems);
+    const bool bank3 = (self->qlink_bank_ == QLinkBank::Bank3) && on_stems;
     const bool bank2 = (self->qlink_bank_ == QLinkBank::Bank2) &&
                        (on_stems || self->active_screen_ == UiScreen::Browse);
+    if (bank3) {
+      const int sel = self->stems_selected_idx_;
+      if (sel >= 0 && self->is_stem_selectable(static_cast<std::size_t>(sel))) {
+        auto& st = self->stems_outputs_[static_cast<std::size_t>(sel)];
+        const double dur = st.baked_meta.duration_sec;
+        const float ms = (dur > 0.05) ? std::max(0.005f, static_cast<float>(0.05 / dur)) : 0.005f;
+        float r = static_cast<float>(lv_arc_get_value(a)) / 100.0f;
+        st.end_ratio = std::clamp(r, std::min(1.0f, st.start_ratio + ms), 1.0f);
+        st.playhead_ratio = std::clamp(st.playhead_ratio, st.start_ratio, st.end_ratio);
+        st.zoom_anchor = StemsZoomAnchor::EndMarker;
+        st.saved = false;
+        if (!self->stems_source_solo_ && self->stems_playing_stem_id_ == st.id && self->svc_.player) {
+          self->svc_.player->set_playback_region_ratios(st.start_ratio, st.end_ratio);
+        }
+        self->invalidate_stem_row_waveform(static_cast<std::size_t>(sel));
+        self->update_stems_controls_ui();
+        self->update_qlink_overlay();
+      }
+      return;
+    }
     if (bank2) {
       float r = static_cast<float>(lv_arc_get_value(a)) / 100.0f;
       if (on_stems) {
@@ -3646,8 +3728,30 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     auto* a = static_cast<lv_obj_t*>(lv_event_get_target(e));
     const bool on_stems = (self->active_screen_ == UiScreen::Stems);
+    const bool bank3 = (self->qlink_bank_ == QLinkBank::Bank3) && on_stems;
     const bool bank2 = (self->qlink_bank_ == QLinkBank::Bank2) &&
                        (on_stems || self->active_screen_ == UiScreen::Browse);
+    if (bank3) {
+      const int sel = self->stems_selected_idx_;
+      if (sel >= 0 && self->is_stem_selectable(static_cast<std::size_t>(sel))) {
+        auto& st = self->stems_outputs_[static_cast<std::size_t>(sel)];
+        int z10 = std::clamp(static_cast<int>(lv_arc_get_value(a)), 10, 320);
+        float target_span = 10.0f / static_cast<float>(z10);
+        float anchor = st.playhead_ratio;
+        if (st.zoom_anchor == StemsZoomAnchor::StartMarker) anchor = st.start_ratio;
+        else if (st.zoom_anchor == StemsZoomAnchor::EndMarker) anchor = st.end_ratio;
+        float left_frac = (st.view_end > st.view_start)
+                              ? ((anchor - st.view_start) / (st.view_end - st.view_start))
+                              : 0.5f;
+        left_frac = std::clamp(left_frac, 0.0f, 1.0f);
+        float ns = std::clamp(anchor - left_frac * target_span, 0.0f, 1.0f - target_span);
+        st.view_start = ns;
+        st.view_end = std::min(1.0f, ns + target_span);
+        self->invalidate_stem_row_waveform(static_cast<std::size_t>(sel));
+        self->update_qlink_overlay();
+      }
+      return;
+    }
     if (bank2) {
       int z10 = std::clamp(static_cast<int>(lv_arc_get_value(a)), 10, 320);
       float target_span = 10.0f / static_cast<float>(z10);
@@ -3716,7 +3820,9 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_align_to(abc_btn, num_btn, LV_ALIGN_OUT_RIGHT_MID, 8, 0);
 
   lv_obj_t* hide_btn = make_btn(kbt, LV_SYMBOL_CLOSE " Hide", 104, 34, kColCard, [](lv_event_t* e) {
-    static_cast<AppUi*>(lv_event_get_user_data(e))->hide_keyboard();
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    if (self && self->copy_creating_folder_) self->cancel_copy_dest_new_folder();
+    else if (self) self->hide_keyboard();
   }, this);
   lv_obj_align(hide_btn, LV_ALIGN_RIGHT_MID, 0, 0);
   kb_toolbar_ = kbt;
@@ -3738,8 +3844,20 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_hidden(kb, true);
   lv_obj_add_event_cb(kb, [](lv_event_t* e) {
     lv_event_code_t code = lv_event_get_code(e);
-    if (code == LV_EVENT_READY || code == LV_EVENT_CANCEL) {
-      static_cast<AppUi*>(lv_event_get_user_data(e))->hide_keyboard();
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    if (!self) return;
+    if (code == LV_EVENT_READY) {
+      lv_obj_t* ta = self->keyboard_
+                         ? lv_keyboard_get_textarea(static_cast<lv_obj_t*>(self->keyboard_))
+                         : nullptr;
+      if (ta && ta == self->modal_copy_folder_ta_) {
+        self->commit_copy_dest_new_folder();
+        return;
+      }
+      self->hide_keyboard();
+    } else if (code == LV_EVENT_CANCEL) {
+      if (self->copy_creating_folder_) self->cancel_copy_dest_new_folder();
+      else self->hide_keyboard();
     }
   }, LV_EVENT_ALL, this);
   keyboard_ = kb;
@@ -3764,7 +3882,7 @@ void AppUi::show_keyboard_for(void* textarea, bool prefer_numeric) {
   }
   lv_obj_move_foreground(kb);
 
-  if (ta == modal_copy_name_ta_ && modal_copy_dest_) {
+  if ((ta == modal_copy_name_ta_ || ta == modal_copy_folder_ta_) && modal_copy_dest_) {
     lv_obj_t* cd = static_cast<lv_obj_t*>(modal_copy_dest_);
     active_kb_panel_ = cd;
     lv_obj_set_height(cd, 368);
@@ -3800,14 +3918,21 @@ void AppUi::hide_keyboard() {
       lv_obj_t* cd = static_cast<lv_obj_t*>(modal_copy_dest_);
       lv_obj_set_height(cd, 444);
       lv_obj_center(cd);
+      const bool show_ta =
+          copy_creating_folder_ ||
+          (modal_copy_name_ta_ && !lv_obj_is_hidden(static_cast<lv_obj_t*>(modal_copy_name_ta_)));
       if (modal_copy_name_ta_) {
         lv_obj_t* name_ta = static_cast<lv_obj_t*>(modal_copy_name_ta_);
-        const bool show_name = !lv_obj_is_hidden(name_ta);
         lv_obj_align(name_ta, LV_ALIGN_TOP_LEFT, 0, 310);
         lv_obj_remove_state(name_ta, LV_STATE_FOCUSED);
-        if (modal_copy_dest_list_) {
-          lv_obj_set_height(static_cast<lv_obj_t*>(modal_copy_dest_list_), show_name ? 240 : 292);
-        }
+      }
+      if (modal_copy_folder_ta_) {
+        lv_obj_t* f_ta = static_cast<lv_obj_t*>(modal_copy_folder_ta_);
+        lv_obj_align(f_ta, LV_ALIGN_TOP_LEFT, 0, 310);
+        lv_obj_remove_state(f_ta, LV_STATE_FOCUSED);
+      }
+      if (modal_copy_dest_list_) {
+        lv_obj_set_height(static_cast<lv_obj_t*>(modal_copy_dest_list_), show_ta ? 240 : 292);
       }
     } else if (active_kb_panel_ == file_list_) {
       lv_obj_set_height(static_cast<lv_obj_t*>(file_list_), 800 - 68 - 104 - 116);
@@ -4912,6 +5037,7 @@ void AppUi::snapshot_save_modal_return_state() {
   snap.stems_view_start = stems_view_start_;
   snap.stems_view_end = stems_view_end_;
   snap.qlink_bank = qlink_bank_;
+  snap.stems_selected_idx = stems_selected_idx_;
   snap.stem_playheads.reserve(stems_outputs_.size());
   for (const auto& s : stems_outputs_) {
     snap.stem_playheads.push_back(s.playhead_ratio);
@@ -4957,6 +5083,8 @@ void AppUi::restore_save_modal_return_state() {
     }
   }
   qlink_bank_ = snap.qlink_bank;
+  stems_selected_idx_ = snap.stems_selected_idx;
+  ensure_valid_selected_stem();
 
 #if CRATEBRIDGE_HAVE_LVGL
   if (file_list_) {
@@ -5175,16 +5303,182 @@ void AppUi::show_copy_dest_modal() {
     }
   }
   copy_step_folders_ = false;
+  copy_creating_folder_ = false;
+  copy_dest_error_.clear();
   copy_dest_cur_dir_.clear();
   copy_dest_selected_dir_.clear();
   copy_dest_last_tap_dir_.clear();
   copy_dest_last_tap_ms_ = 0;
   copy_dest_subdirs_.clear();
+  if (modal_copy_folder_ta_) {
+    lv_textarea_set_text(static_cast<lv_obj_t*>(modal_copy_folder_ta_), "");
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_folder_ta_), true);
+  }
   copy_list_gen_++;
   rebuild_copy_dest_modal_contents();
   lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_dest_), false);
   lv_obj_move_foreground(static_cast<lv_obj_t*>(modal_copy_dest_));
 #endif
+}
+
+void AppUi::begin_copy_dest_new_folder() {
+  if (!copy_step_folders_ || copy_dest_read_only_) return;
+  copy_dest_error_.clear();
+  copy_creating_folder_ = true;
+#if CRATEBRIDGE_HAVE_LVGL
+  if (modal_copy_name_ta_) {
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_name_ta_), true);
+  }
+  if (modal_copy_vault_chk_) {
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_vault_chk_), true);
+  }
+  if (modal_copy_folder_ta_) {
+    lv_textarea_set_text(static_cast<lv_obj_t*>(modal_copy_folder_ta_), "");
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_folder_ta_), false);
+    show_keyboard_for(modal_copy_folder_ta_, false);
+  }
+  rebuild_copy_dest_modal_contents();
+#endif
+}
+
+void AppUi::cancel_copy_dest_new_folder() {
+  copy_creating_folder_ = false;
+#if CRATEBRIDGE_HAVE_LVGL
+  if (modal_copy_folder_ta_) {
+    lv_textarea_set_text(static_cast<lv_obj_t*>(modal_copy_folder_ta_), "");
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_folder_ta_), true);
+  }
+  if (modal_copy_name_ta_) {
+    const bool show_name = (copy_dest_purpose_ == CopyDestPurpose::StemsSaveSingle ||
+                            copy_dest_purpose_ == CopyDestPurpose::BrowseSaveBaked ||
+                            copy_dest_purpose_ == CopyDestPurpose::SettingsExport);
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_name_ta_), !show_name);
+  }
+  if (modal_copy_vault_chk_ && copy_dest_purpose_ == CopyDestPurpose::SettingsExport) {
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_vault_chk_), false);
+  }
+  hide_keyboard();
+#endif
+}
+
+bool AppUi::commit_copy_dest_new_folder_name(const std::string& raw_name) {
+  if (!copy_step_folders_ || copy_dest_read_only_) {
+    copy_dest_error_ = "Destination is read-only";
+    rebuild_copy_dest_modal_contents();
+    return false;
+  }
+  auto valid = validate_directory_name(raw_name);
+  if (!valid.ok()) {
+    copy_dest_error_ = valid.error.message;
+    if (raw_name.find_first_not_of(" \t\r\n") == std::string::npos) {
+      copy_dest_error_ = "Enter a folder name";
+    }
+    hide_keyboard();
+    rebuild_copy_dest_modal_contents();
+    return false;
+  }
+  const std::string dir_name = valid.value;
+  auto to_low = [](std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+  };
+  const std::string low_want = to_low(dir_name);
+  for (const auto& sub : copy_dest_subdirs_) {
+    if (to_low(sub.name) == low_want) {
+      copy_dest_error_ = "Folder already exists";
+      hide_keyboard();
+      rebuild_copy_dest_modal_contents();
+      return false;
+    }
+  }
+  const std::string parent_dir = clean_subpath(copy_dest_cur_dir_);
+  const std::string new_rel = parent_dir.empty() ? dir_name : (parent_dir + "/" + dir_name);
+
+  if (copy_dest_is_local_) {
+    LocalSource ls(copy_dest_root_id_, copy_dest_label_);
+    SourceProfile prof;
+    prof.kind = SourceKind::Local;
+    prof.share = copy_dest_root_id_;
+    Error err = ls.connect(prof, {});
+    if (err.ok()) {
+      err = ls.create_directory(Node{parent_dir, parent_dir, "", NodeKind::Directory}, dir_name);
+    }
+    if (!err.ok()) {
+      copy_dest_error_ = err.message;
+      hide_keyboard();
+      rebuild_copy_dest_modal_contents();
+      return false;
+    }
+    copy_dest_error_.clear();
+    cancel_copy_dest_new_folder();
+    copy_dest_cur_dir_ = new_rel;
+    refresh_copy_dest_folders();
+    return true;
+  }
+
+  auto it = mounted_sources_.find(copy_dest_root_id_);
+  if (it == mounted_sources_.end() || !it->second ||
+      it->second->auth_state() != AuthState::Ready) {
+    copy_dest_error_ = "Destination not connected";
+    hide_keyboard();
+    rebuild_copy_dest_modal_contents();
+    return false;
+  }
+  std::shared_ptr<RemoteSource> dst_src = it->second;
+  const std::uint64_t gen = ++copy_list_gen_;
+  hide_keyboard();
+#if CRATEBRIDGE_HAVE_LVGL
+  if (modal_copy_path_) {
+    lv_label_set_text(static_cast<lv_obj_t*>(modal_copy_path_),
+                      ("Creating " + dir_name + "...").c_str());
+    lv_obj_set_style_text_color(static_cast<lv_obj_t*>(modal_copy_path_),
+                                lv_color_hex(kColMuted), 0);
+  }
+#endif
+  enqueue_worker_task([this, dst_src, parent_dir, dir_name, new_rel, gen]() {
+    auto st_res = dst_src->stat(Node{new_rel, dir_name, parent_dir, NodeKind::Directory});
+    Error err = st_res.ok()
+                    ? Error::make(ErrorCode::AlreadyExists, "Folder already exists")
+                    : dst_src->create_directory(
+                          Node{parent_dir, parent_dir, "", NodeKind::Directory}, dir_name);
+    post_ui_update([this, err, new_rel, gen]() {
+      if (gen != copy_list_gen_ || !copy_step_folders_) return;
+      if (!err.ok()) {
+        copy_dest_error_ = err.message;
+        rebuild_copy_dest_modal_contents();
+        return;
+      }
+      copy_dest_error_.clear();
+      cancel_copy_dest_new_folder();
+      copy_dest_cur_dir_ = new_rel;
+      refresh_copy_dest_folders();
+    });
+  });
+  return true;
+}
+
+void AppUi::commit_copy_dest_new_folder() {
+#if CRATEBRIDGE_HAVE_LVGL
+  std::string raw = modal_copy_folder_ta_ ? ta_text(modal_copy_folder_ta_) : std::string{};
+  (void)commit_copy_dest_new_folder_name(raw);
+#endif
+}
+
+bool AppUi::create_copy_dest_folder_for_test(const std::string& raw_name) {
+  return commit_copy_dest_new_folder_name(raw_name);
+}
+
+void AppUi::open_copy_dest_folder_for_test(const std::string& root_path,
+                                           const std::string& label,
+                                           const std::string& sub_dir) {
+  copy_step_folders_ = true;
+  copy_dest_is_local_ = true;
+  copy_dest_read_only_ = false;
+  copy_dest_root_id_ = root_path;
+  copy_dest_label_ = label;
+  copy_dest_cur_dir_ = clean_subpath(sub_dir);
+  refresh_copy_dest_folders();
 }
 
 void AppUi::rebuild_copy_dest_modal_contents() {
@@ -5196,6 +5490,10 @@ void AppUi::rebuild_copy_dest_modal_contents() {
 
   if (modal_copy_back_btn_) {
     lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_back_btn_), !copy_step_folders_);
+  }
+  if (modal_copy_new_folder_btn_) {
+    const bool show_nf = copy_step_folders_ && !copy_dest_read_only_;
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_new_folder_btn_), !show_nf);
   }
   if (modal_copy_here_btn_) {
     lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_here_btn_), !copy_step_folders_);
@@ -5219,11 +5517,18 @@ void AppUi::rebuild_copy_dest_modal_contents() {
     }
   }
   if (modal_copy_path_) {
-    std::string ptxt = "Select destination";
-    if (copy_step_folders_) {
-      ptxt = copy_dest_label_ + (copy_dest_cur_dir_.empty() ? " /" : (" / " + copy_dest_cur_dir_));
+    lv_obj_t* pl = static_cast<lv_obj_t*>(modal_copy_path_);
+    if (!copy_dest_error_.empty()) {
+      lv_label_set_text(pl, copy_dest_error_.c_str());
+      lv_obj_set_style_text_color(pl, lv_color_hex(kColAccent), 0);
+    } else {
+      std::string ptxt = "Select destination";
+      if (copy_step_folders_) {
+        ptxt = copy_dest_label_ + (copy_dest_cur_dir_.empty() ? " /" : (" / " + copy_dest_cur_dir_));
+      }
+      lv_label_set_text(pl, ptxt.c_str());
+      lv_obj_set_style_text_color(pl, lv_color_hex(kColMuted), 0);
     }
-    lv_label_set_text(static_cast<lv_obj_t*>(modal_copy_path_), ptxt.c_str());
   }
 
   if (!copy_step_folders_) {
@@ -5349,6 +5654,8 @@ void AppUi::rebuild_copy_dest_modal_contents() {
 
 void AppUi::refresh_copy_dest_folders() {
   const std::uint64_t gen = ++copy_list_gen_;
+  if (copy_creating_folder_) cancel_copy_dest_new_folder();
+  copy_dest_error_.clear();
   copy_dest_selected_dir_.clear();
   copy_dest_last_tap_dir_.clear();
   copy_dest_last_tap_ms_ = 0;
@@ -5526,10 +5833,19 @@ void AppUi::commit_copy_here() {
 void AppUi::hide_copy_dest_modal() {
   copy_list_gen_++;
   copy_step_folders_ = false;
+  copy_creating_folder_ = false;
+  copy_dest_error_.clear();
   copy_dest_focus_idx_ = -1;
   copy_dest_purpose_ = CopyDestPurpose::CopyFile;
   hide_keyboard();
 #if CRATEBRIDGE_HAVE_LVGL
+  if (modal_copy_new_folder_btn_) {
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_new_folder_btn_), true);
+  }
+  if (modal_copy_folder_ta_) {
+    lv_textarea_set_text(static_cast<lv_obj_t*>(modal_copy_folder_ta_), "");
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_folder_ta_), true);
+  }
   if (modal_copy_vault_chk_) {
     lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_vault_chk_), true);
   }
@@ -5822,12 +6138,13 @@ void AppUi::update_sidebar_highlight() {
 }
 
 void AppUi::switch_center_panel(UiScreen screen) {
-  if (screen != UiScreen::Stems && screen != UiScreen::Browse &&
-      qlink_bank_ != QLinkBank::Bank1) {
-    qlink_bank_ = QLinkBank::Bank1;
-    last_ql_bank_ = -1;
-  }
+  const bool leave_bank3 = (screen != UiScreen::Stems && qlink_bank_ == QLinkBank::Bank3);
+  const bool leave_bank2 = (screen != UiScreen::Stems && screen != UiScreen::Browse &&
+                            qlink_bank_ != QLinkBank::Bank1);
   active_screen_ = screen;
+  if (leave_bank3 || leave_bank2) {
+    set_qlink_bank(QLinkBank::Bank1);
+  }
 #if CRATEBRIDGE_HAVE_LVGL
   auto toggle = [&](void* p, bool show) {
     if (!p) return;
@@ -6008,9 +6325,11 @@ void AppUi::update_qlink_overlay() {
 #if CRATEBRIDGE_HAVE_LVGL
   if (!qlink_overlay_ || !qlink_overlay_visible_) return;
   const bool on_stems = (active_screen_ == UiScreen::Stems);
+  const bool bank3 = (qlink_bank_ == QLinkBank::Bank3) && on_stems;
   const bool bank2 = (qlink_bank_ == QLinkBank::Bank2) &&
                      (on_stems || active_screen_ == UiScreen::Browse);
-  const int bank_i = bank2 ? 1 : 0;
+  const bool trim_bank = bank2 || bank3;
+  const int bank_i = bank3 ? 2 : (bank2 ? 1 : 0);
   if (bank_i != last_ql_bank_) {
     last_ql_bank_ = bank_i;
     last_ql_seek_ds_ = -999;
@@ -6022,34 +6341,109 @@ void AppUi::update_qlink_overlay() {
     last_ql_end_ds_ = -999;
     last_ql_zoom_x10_ = -999;
     if (qlink_title_1_) lv_label_set_text(static_cast<lv_obj_t*>(qlink_title_1_), "SEEK");
-    if (qlink_title_2_) lv_label_set_text(static_cast<lv_obj_t*>(qlink_title_2_), bank2 ? "START" : "BPM");
-    if (qlink_title_3_) lv_label_set_text(static_cast<lv_obj_t*>(qlink_title_3_), bank2 ? "END" : "PITCH");
-    if (qlink_title_4_) lv_label_set_text(static_cast<lv_obj_t*>(qlink_title_4_), bank2 ? "ZOOM" : "VOL");
+    if (qlink_title_2_) lv_label_set_text(static_cast<lv_obj_t*>(qlink_title_2_), trim_bank ? "START" : "BPM");
+    if (qlink_title_3_) lv_label_set_text(static_cast<lv_obj_t*>(qlink_title_3_), trim_bank ? "END" : "PITCH");
+    if (qlink_title_4_) lv_label_set_text(static_cast<lv_obj_t*>(qlink_title_4_), trim_bank ? "ZOOM" : "VOL");
     if (qlink_bpm_arc_) {
       lv_obj_t* a = static_cast<lv_obj_t*>(qlink_bpm_arc_);
-      lv_arc_set_range(a, bank2 ? 0 : 40, bank2 ? 100 : 220);
-      if (bank2) {
+      lv_arc_set_range(a, trim_bank ? 0 : 40, trim_bank ? 100 : 220);
+      if (trim_bank) {
         lv_obj_set_disabled(a, false);
         lv_obj_set_style_opa(a, LV_OPA_COVER, 0);
       }
     }
-    if (qlink_bpm_val_ && bank2) {
+    if (qlink_bpm_val_ && trim_bank) {
       lv_obj_set_style_opa(static_cast<lv_obj_t*>(qlink_bpm_val_), LV_OPA_COVER, 0);
     }
     if (qlink_pitch_arc_) {
       lv_obj_t* a = static_cast<lv_obj_t*>(qlink_pitch_arc_);
-      lv_arc_set_range(a, bank2 ? 0 : -12, bank2 ? 100 : 12);
-      if (bank2) {
+      lv_arc_set_range(a, trim_bank ? 0 : -12, trim_bank ? 100 : 12);
+      if (trim_bank) {
         lv_obj_set_disabled(a, false);
         lv_obj_set_style_opa(a, LV_OPA_COVER, 0);
       }
     }
-    if (qlink_pitch_val_ && bank2) {
+    if (qlink_pitch_val_ && trim_bank) {
       lv_obj_set_style_opa(static_cast<lv_obj_t*>(qlink_pitch_val_), LV_OPA_COVER, 0);
     }
     if (qlink_vol_arc_) {
-      lv_arc_set_range(static_cast<lv_obj_t*>(qlink_vol_arc_), bank2 ? 10 : 0, bank2 ? 320 : 100);
+      lv_arc_set_range(static_cast<lv_obj_t*>(qlink_vol_arc_), trim_bank ? 10 : 0, trim_bank ? 320 : 100);
     }
+  }
+
+  if (bank3) {
+    const bool has_sel = (stems_selected_idx_ >= 0 &&
+                          is_stem_selectable(static_cast<std::size_t>(stems_selected_idx_)));
+    double s_dur = 0.0;
+    float s_seek = 0.0f;
+    float s_sr = 0.0f;
+    float s_er = 1.0f;
+    float s_vs = 0.0f;
+    float s_ve = 1.0f;
+    if (has_sel) {
+      const StagedStem& st = stems_outputs_[static_cast<std::size_t>(stems_selected_idx_)];
+      s_dur = st.baked_meta.duration_sec;
+      s_sr = st.start_ratio;
+      s_er = st.end_ratio;
+      s_vs = st.view_start;
+      s_ve = st.view_end;
+      s_seek = st.playhead_ratio;
+      if (!stems_source_solo_ && stems_playing_stem_id_ == st.id &&
+          svc_.player && svc_.player->is_playing() && s_dur > 0.0) {
+        s_seek = static_cast<float>(std::clamp(svc_.player->position_ratio(), 0.0, 1.0));
+      }
+    }
+    const double live_sec = std::clamp(static_cast<double>(s_seek) * s_dur, 0.0, s_dur);
+    const int seek_ds = has_sel ? static_cast<int>(std::llround(live_sec * 10.0)) : -1;
+    if (seek_ds != last_ql_seek_ds_) {
+      last_ql_seek_ds_ = seek_ds;
+      if (qlink_seek_arc_) {
+        lv_arc_set_value(static_cast<lv_obj_t*>(qlink_seek_arc_),
+                         has_sel ? static_cast<int>(s_seek * 100.0f + 0.5f) : 0);
+      }
+      if (qlink_seek_val_) {
+        lv_label_set_text(static_cast<lv_obj_t*>(qlink_seek_val_),
+                          has_sel ? format_time_msd(live_sec).c_str() : "--");
+      }
+    }
+    const double s_sec = static_cast<double>(s_sr) * s_dur;
+    const int s_ds = has_sel ? static_cast<int>(std::llround(s_sec * 10.0)) : -1;
+    if (s_ds != last_ql_start_ds_) {
+      last_ql_start_ds_ = s_ds;
+      if (qlink_bpm_arc_) {
+        lv_arc_set_value(static_cast<lv_obj_t*>(qlink_bpm_arc_),
+                         has_sel ? static_cast<int>(s_sr * 100.0f + 0.5f) : 0);
+      }
+      if (qlink_bpm_val_) {
+        lv_label_set_text(static_cast<lv_obj_t*>(qlink_bpm_val_),
+                          has_sel ? format_time_msd(s_sec).c_str() : "--");
+      }
+    }
+    const double e_sec = static_cast<double>(s_er) * s_dur;
+    const int e_ds = has_sel ? static_cast<int>(std::llround(e_sec * 10.0)) : -1;
+    if (e_ds != last_ql_end_ds_) {
+      last_ql_end_ds_ = e_ds;
+      if (qlink_pitch_arc_) {
+        lv_arc_set_value(static_cast<lv_obj_t*>(qlink_pitch_arc_),
+                         has_sel ? static_cast<int>(s_er * 100.0f + 0.5f) : 100);
+      }
+      if (qlink_pitch_val_) {
+        lv_label_set_text(static_cast<lv_obj_t*>(qlink_pitch_val_),
+                          has_sel ? format_time_msd(e_sec).c_str() : "--");
+      }
+    }
+    float span = std::max(0.03125f, s_ve - s_vs);
+    int z10 = has_sel ? std::clamp(static_cast<int>(std::llround((1.0f / span) * 10.0f)), 10, 320) : 10;
+    if (z10 != last_ql_zoom_x10_) {
+      last_ql_zoom_x10_ = z10;
+      if (qlink_vol_arc_) lv_arc_set_value(static_cast<lv_obj_t*>(qlink_vol_arc_), z10);
+      if (qlink_vol_val_) {
+        char buf[16];
+        std::snprintf(buf, sizeof(buf), "%.1fx", static_cast<double>(z10) * 0.1);
+        lv_label_set_text(static_cast<lv_obj_t*>(qlink_vol_val_), buf);
+      }
+    }
+    return;
   }
 
   const double dur_sec =
@@ -7150,9 +7544,11 @@ double AppUi::selected_sample_duration_sec() const {
 
 void AppUi::apply_stem_waveform_seek(std::size_t idx, float stem_ratio) {
   if (idx >= stems_outputs_.size()) return;
-  const float sr = std::clamp(stem_ratio, 0.0f, 1.0f);
-  stems_outputs_[idx].playhead_ratio = sr;
-  if (!stems_source_solo_ && stems_playing_stem_id_ == stems_outputs_[idx].id &&
+  auto& st = stems_outputs_[idx];
+  const float sr = std::clamp(stem_ratio, st.start_ratio, st.end_ratio);
+  st.playhead_ratio = sr;
+  st.zoom_anchor = StemsZoomAnchor::Playhead;
+  if (!stems_source_solo_ && stems_playing_stem_id_ == st.id &&
       svc_.player && svc_.player->metadata().duration_sec > 0.0) {
     svc_.player->seek(static_cast<double>(sr) * svc_.player->metadata().duration_sec);
   }
@@ -9085,7 +9481,8 @@ void AppUi::on_overlay_reentered() {
   refresh_reboot_mpc_modal();
   set_qlink_overlay_visible(false);
   {
-    const int b = (qlink_bank_ == QLinkBank::Bank2) ? 2 : 1;
+    const int b = (qlink_bank_ == QLinkBank::Bank3) ? 3
+                  : ((qlink_bank_ == QLinkBank::Bank2) ? 2 : 1);
     if (svc_.display) svc_.display->set_qlink_bank_led(b);
     if (svc_.rawmidi) svc_.rawmidi->set_qlink_bank_leds(b);
   }
@@ -9328,7 +9725,11 @@ void AppUi::tick(std::uint32_t elapsed_ms) {
       const float sr = static_cast<float>(std::clamp(svc_.player->position_ratio(), 0.0, 1.0));
       for (std::size_t idx = 0; idx < stems_outputs_.size(); ++idx) {
         if (stems_outputs_[idx].id == stems_playing_stem_id_) {
-          stems_outputs_[idx].playhead_ratio = sr;
+          auto& st = stems_outputs_[idx];
+          st.playhead_ratio = std::clamp(sr, st.start_ratio, st.end_ratio);
+          if ((st.view_end - st.view_start) < 0.999f) {
+            ensure_ratio_visible_in_view(st.view_start, st.view_end, st.playhead_ratio);
+          }
           invalidate_stem_row_waveform(idx);
           break;
         }
@@ -9538,10 +9939,12 @@ void AppUi::shutdown() {
   modal_copy_dest_ = nullptr;
   modal_copy_title_ = nullptr;
   modal_copy_path_ = nullptr;
+  modal_copy_new_folder_btn_ = nullptr;
   modal_copy_back_btn_ = nullptr;
   modal_copy_here_btn_ = nullptr;
   modal_copy_dest_list_ = nullptr;
   modal_copy_name_ta_ = nullptr;
+  modal_copy_folder_ta_ = nullptr;
   modal_copy_vault_chk_ = nullptr;
   modal_copy_overwrite_ = nullptr;
   modal_copy_overwrite_label_ = nullptr;
@@ -9585,6 +9988,7 @@ void AppUi::shutdown() {
   stems_sep_btn_ = nullptr;
   stems_sep_btn_label_ = nullptr;
   stems_output_list_ = nullptr;
+  stems_row_widgets_.clear();
   stems_wf_widgets_.clear();
   stems_footer_status_lbl_ = nullptr;
   stems_save_all_btn_ = nullptr;
@@ -9775,19 +10179,184 @@ void AppUi::apply_stems_zoom_delta(float& view_start, float& view_end,
 }
 
 void AppUi::set_qlink_bank(QLinkBank bank) {
-  if (bank == QLinkBank::Bank2 &&
-      active_screen_ != UiScreen::Stems && active_screen_ != UiScreen::Browse) {
+  if (bank == QLinkBank::Bank3 && active_screen_ != UiScreen::Stems) {
+    bank = QLinkBank::Bank1;
+  } else if (bank == QLinkBank::Bank2 &&
+             active_screen_ != UiScreen::Stems && active_screen_ != UiScreen::Browse) {
     bank = QLinkBank::Bank1;
   }
   qlink_bank_ = bank;
   last_ql_bank_ = -1;
   {
-    const int b = (qlink_bank_ == QLinkBank::Bank2) ? 2 : 1;
+    const int b = (qlink_bank_ == QLinkBank::Bank3) ? 3
+                  : ((qlink_bank_ == QLinkBank::Bank2) ? 2 : 1);
     if (svc_.display) svc_.display->set_qlink_bank_led(b);
     if (svc_.rawmidi) svc_.rawmidi->set_qlink_bank_leds(b);
   }
   if (active_screen_ == UiScreen::Stems) update_stems_controls_ui();
   if (qlink_overlay_visible_) update_qlink_overlay();
+}
+
+void AppUi::toggle_qlink_bank() {
+  if (active_screen_ == UiScreen::Stems) {
+    QLinkBank next = QLinkBank::Bank1;
+    if (qlink_bank_ == QLinkBank::Bank1) next = QLinkBank::Bank2;
+    else if (qlink_bank_ == QLinkBank::Bank2) next = QLinkBank::Bank3;
+    set_qlink_bank(next);
+  } else if (active_screen_ == UiScreen::Browse) {
+    set_qlink_bank(qlink_bank_ == QLinkBank::Bank1 ? QLinkBank::Bank2 : QLinkBank::Bank1);
+  }
+}
+
+bool AppUi::is_stem_selectable(std::size_t idx) const {
+  return idx < stems_outputs_.size() &&
+         !stems_outputs_[idx].discarded &&
+         !stems_outputs_[idx].baked.empty();
+}
+
+void AppUi::select_stem_row(int idx, bool clear_err) {
+  (void)clear_err;
+  if (idx < 0 || !is_stem_selectable(static_cast<std::size_t>(idx))) return;
+  if (stems_selected_idx_ == idx) return;
+  stems_selected_idx_ = idx;
+  update_stem_row_selection_visuals();
+  if (qlink_overlay_visible_ && active_screen_ == UiScreen::Stems &&
+      qlink_bank_ == QLinkBank::Bank3) {
+    last_ql_bank_ = -1;
+    update_qlink_overlay();
+  }
+}
+
+void AppUi::ensure_valid_selected_stem() {
+  if (stems_selected_idx_ >= 0 &&
+      is_stem_selectable(static_cast<std::size_t>(stems_selected_idx_))) {
+    return;
+  }
+  stems_selected_idx_ = -1;
+  for (std::size_t i = 0; i < stems_outputs_.size(); ++i) {
+    if (is_stem_selectable(i)) {
+      stems_selected_idx_ = static_cast<int>(i);
+      break;
+    }
+  }
+}
+
+void AppUi::update_stem_row_selection_visuals() {
+#if CRATEBRIDGE_HAVE_LVGL
+  for (std::size_t i = 0; i < stems_row_widgets_.size() && i < stems_outputs_.size(); ++i) {
+    lv_obj_t* row = static_cast<lv_obj_t*>(stems_row_widgets_[i]);
+    if (!row) continue;
+    const StagedStem& st = stems_outputs_[i];
+    const bool playing_this = (svc_.player && (svc_.player->is_playing() || playback_starting_) &&
+                               !stems_source_solo_ && stems_playing_stem_id_ == st.id);
+    const bool selected = (!st.discarded && static_cast<int>(i) == stems_selected_idx_);
+    lv_obj_set_style_bg_color(row, lv_color_hex(selected ? kColSelBg : kColCard), 0);
+    lv_obj_set_style_border_width(row, selected ? 2 : 1, 0);
+    lv_obj_set_style_border_color(
+        row, lv_color_hex(selected ? kColAccentHi : (playing_this ? kColAccent : kColBorder)), 0);
+  }
+#endif
+}
+
+void AppUi::set_stems_staged_outputs_for_test(std::vector<StagedStem> stems) {
+  stems_outputs_ = std::move(stems);
+  stems_selected_idx_ = -1;
+  ensure_valid_selected_stem();
+}
+
+bool AppUi::adjust_selected_stem_seek(int delta) {
+  if (stems_selected_idx_ < 0 || !is_stem_selectable(static_cast<std::size_t>(stems_selected_idx_))) {
+    return false;
+  }
+  const std::size_t idx = static_cast<std::size_t>(stems_selected_idx_);
+  auto& st = stems_outputs_[idx];
+  const double dur = st.baked_meta.duration_sec;
+  const float min_span = (dur > 0.05) ? std::max(0.005f, static_cast<float>(0.05 / dur)) : 0.005f;
+  const float view_span = std::max(min_span, st.view_end - st.view_start);
+  const bool playing_this = (!stems_source_solo_ && stems_playing_stem_id_ == st.id &&
+                             !pending_seek_apply_ &&
+                             ui_clock_ms_ >= last_seek_settle_until_ms_ &&
+                             svc_.player && svc_.player->is_playing() && dur > 0.0);
+  const double live_ratio = playing_this ? svc_.player->position_ratio() : 0.0;
+  apply_qlink_seek_delta(st.playhead_ratio, playing_this, live_ratio, delta, view_span);
+  st.playhead_ratio = std::clamp(st.playhead_ratio, st.start_ratio, st.end_ratio);
+  st.zoom_anchor = StemsZoomAnchor::Playhead;
+  ensure_ratio_visible_in_view(st.view_start, st.view_end, st.playhead_ratio, true);
+  if (playing_this) {
+    pending_seek_ratio_ = st.playhead_ratio;
+    pending_seek_apply_ = true;
+  }
+  invalidate_stem_row_waveform(idx);
+  return true;
+}
+
+bool AppUi::adjust_selected_stem_start(int delta) {
+  if (stems_selected_idx_ < 0 || !is_stem_selectable(static_cast<std::size_t>(stems_selected_idx_))) {
+    return false;
+  }
+  const std::size_t idx = static_cast<std::size_t>(stems_selected_idx_);
+  auto& st = stems_outputs_[idx];
+  const double dur = st.baked_meta.duration_sec;
+  const float min_span = (dur > 0.05) ? std::max(0.005f, static_cast<float>(0.05 / dur)) : 0.005f;
+  const float view_span = std::max(min_span, st.view_end - st.view_start);
+  const float prev = st.start_ratio;
+  apply_stems_start_delta(st.start_ratio, st.end_ratio, min_span, view_span, delta);
+  st.playhead_ratio = std::clamp(st.playhead_ratio, st.start_ratio, st.end_ratio);
+  st.zoom_anchor = StemsZoomAnchor::StartMarker;
+  if (st.start_ratio != prev) {
+    st.saved = false;
+  }
+  ensure_ratio_visible_in_view(st.view_start, st.view_end, st.start_ratio, true);
+  if (!stems_source_solo_ && stems_playing_stem_id_ == st.id && svc_.player) {
+    svc_.player->set_playback_region_ratios(st.start_ratio, st.end_ratio);
+  }
+  invalidate_stem_row_waveform(idx);
+  return true;
+}
+
+bool AppUi::adjust_selected_stem_end(int delta) {
+  if (stems_selected_idx_ < 0 || !is_stem_selectable(static_cast<std::size_t>(stems_selected_idx_))) {
+    return false;
+  }
+  const std::size_t idx = static_cast<std::size_t>(stems_selected_idx_);
+  auto& st = stems_outputs_[idx];
+  const double dur = st.baked_meta.duration_sec;
+  const float min_span = (dur > 0.05) ? std::max(0.005f, static_cast<float>(0.05 / dur)) : 0.005f;
+  const float view_span = std::max(min_span, st.view_end - st.view_start);
+  const float prev = st.end_ratio;
+  apply_stems_end_delta(st.start_ratio, st.end_ratio, min_span, view_span, delta);
+  st.playhead_ratio = std::clamp(st.playhead_ratio, st.start_ratio, st.end_ratio);
+  st.zoom_anchor = StemsZoomAnchor::EndMarker;
+  if (st.end_ratio != prev) {
+    st.saved = false;
+  }
+  ensure_ratio_visible_in_view(st.view_start, st.view_end, st.end_ratio, true);
+  if (!stems_source_solo_ && stems_playing_stem_id_ == st.id && svc_.player) {
+    svc_.player->set_playback_region_ratios(st.start_ratio, st.end_ratio);
+  }
+  invalidate_stem_row_waveform(idx);
+  return true;
+}
+
+bool AppUi::adjust_selected_stem_zoom(int delta) {
+  if (stems_selected_idx_ < 0 || !is_stem_selectable(static_cast<std::size_t>(stems_selected_idx_))) {
+    return false;
+  }
+  const std::size_t idx = static_cast<std::size_t>(stems_selected_idx_);
+  auto& st = stems_outputs_[idx];
+  float anchor = st.playhead_ratio;
+  if (st.zoom_anchor == StemsZoomAnchor::StartMarker) anchor = st.start_ratio;
+  else if (st.zoom_anchor == StemsZoomAnchor::EndMarker) anchor = st.end_ratio;
+  apply_stems_zoom_delta(st.view_start, st.view_end, anchor, 0.03125f, delta);
+  invalidate_stem_row_waveform(idx);
+  return true;
+}
+
+Result<StereoFloatBuffer> AppUi::trim_stem_for_export(const StagedStem& stem) {
+  if (stem.start_ratio <= 0.0f && stem.end_ratio >= 1.0f) {
+    return Result<StereoFloatBuffer>::success(stem.baked);
+  }
+  return StemPipeline::trim_stereo_range(stem.baked, stem.start_ratio, stem.end_ratio, 0.003);
 }
 
 void AppUi::set_stems_markers_for_test(float s, float e) {
@@ -9814,6 +10383,7 @@ void AppUi::toggle_stem_discard(std::size_t idx) {
     stems_playing_stem_id_.clear();
     update_transport_labels();
   }
+  ensure_valid_selected_stem();
   rebuild_stems_output_list();
   update_stems_controls_ui();
 }
@@ -9839,6 +10409,7 @@ void AppUi::clear_stems_outputs() {
     stems_playing_stem_id_.clear();
   }
   stems_outputs_.clear();
+  stems_selected_idx_ = -1;
   StemPipeline::cleanup_session_dir(stems_session_dir_);
   stems_session_dir_.clear();
   stems_need_reseparate_ = false;
@@ -10192,13 +10763,16 @@ void AppUi::update_stems_controls_ui() {
                       stems_has_sample_ ? stems_node_.name.c_str() : "Select a sample");
   }
   if (stems_bank_btn_) {
-    const bool b2 = (qlink_bank_ == QLinkBank::Bank2);
+    const bool active_b = (qlink_bank_ == QLinkBank::Bank2 || qlink_bank_ == QLinkBank::Bank3);
+    const char* blbl = (qlink_bank_ == QLinkBank::Bank3)
+                           ? "Bank 3"
+                           : ((qlink_bank_ == QLinkBank::Bank2) ? "Bank 2" : "Bank 1");
     lv_obj_t* b = static_cast<lv_obj_t*>(stems_bank_btn_);
-    lv_obj_set_style_bg_color(b, lv_color_hex(b2 ? kColAccent : kColBtn), 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(active_b ? kColAccent : kColBtn), 0);
     lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_NONE, 0);
-    lv_obj_set_style_border_color(b, lv_color_hex(b2 ? 0xFB486E : kColBorder), 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(active_b ? 0xFB486E : kColBorder), 0);
     if (stems_bank_btn_label_) {
-      lv_label_set_text(static_cast<lv_obj_t*>(stems_bank_btn_label_), b2 ? "Bank 2" : "Bank 1");
+      lv_label_set_text(static_cast<lv_obj_t*>(stems_bank_btn_label_), blbl);
     }
   }
   if (stems_quality_btn_) {
@@ -10408,6 +10982,8 @@ void AppUi::start_stems_separation(bool bypass_long_guard) {
       }
       stems_session_dir_ = std::move(res.value.session_dir);
       stems_outputs_ = std::move(res.value.stems);
+      stems_selected_idx_ = -1;
+      ensure_valid_selected_stem();
       stems_need_reseparate_ = false;
       stems_footer_status_.clear();
       rebuild_stems_output_list();
@@ -10477,27 +11053,39 @@ void AppUi::start_stems_rebake_worker() {
 
 void AppUi::rebuild_stems_output_list() {
 #if CRATEBRIDGE_HAVE_LVGL
+  stems_row_widgets_.clear();
   stems_wf_widgets_.clear();
   if (!stems_output_list_) return;
   lv_obj_t* list = static_cast<lv_obj_t*>(stems_output_list_);
   const int saved_y = std::max(0, static_cast<int>(lv_obj_get_scroll_y(list)));
   lv_obj_clean(list);
+  ensure_valid_selected_stem();
 
   for (std::size_t i = 0; i < stems_outputs_.size(); ++i) {
     const StagedStem& st = stems_outputs_[i];
     const bool playing_this = (svc_.player && (svc_.player->is_playing() || playback_starting_) &&
                                !stems_source_solo_ && stems_playing_stem_id_ == st.id);
+    const bool selected = (!st.discarded && static_cast<int>(i) == stems_selected_idx_);
 
     lv_obj_t* row = lv_obj_create(list);
     lv_obj_set_size(row, 1018, 68);
-    lv_obj_set_style_bg_color(row, lv_color_hex(kColCard), 0);
-    lv_obj_set_style_border_width(row, 1, 0);
-    lv_obj_set_style_border_color(row, lv_color_hex(playing_this ? kColAccent : kColBorder), 0);
+    lv_obj_set_style_bg_color(row, lv_color_hex(selected ? kColSelBg : kColCard), 0);
+    lv_obj_set_style_border_width(row, selected ? 2 : 1, 0);
+    lv_obj_set_style_border_color(
+        row, lv_color_hex(selected ? kColAccentHi : (playing_this ? kColAccent : kColBorder)), 0);
     lv_obj_set_style_radius(row, 5, 0);
     lv_obj_set_style_pad_hor(row, 10, 0);
     lv_obj_set_style_pad_ver(row, 6, 0);
     lv_obj_set_style_opa(row, st.discarded ? LV_OPA_50 : LV_OPA_COVER, 0);
     lv_obj_set_scrollable(row, false);
+    lv_obj_set_user_data(row, reinterpret_cast<void*>(static_cast<std::uintptr_t>(i)));
+    lv_obj_add_event_cb(row, [](lv_event_t* e) {
+      auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+      std::size_t idx = static_cast<std::size_t>(
+          reinterpret_cast<std::uintptr_t>(lv_obj_get_user_data(static_cast<lv_obj_t*>(lv_event_get_target(e)))));
+      if (self) self->select_stem_row(static_cast<int>(idx), true);
+    }, LV_EVENT_CLICKED, this);
+    stems_row_widgets_.push_back(row);
 
     lv_obj_t* lbl = make_lbl(row, st.label.c_str(), kColText);
     lv_obj_set_style_text_font(lbl, &lv_font_montserrat_16, 0);
@@ -10510,7 +11098,7 @@ void AppUi::rebuild_stems_output_list() {
       lv_obj_align(sv_badge, LV_ALIGN_LEFT_MID, 0, 12);
     }
 
-    // Mini 128-bin waveform
+    // Mini waveform with per-stem zoom window & S/E trim markers
     lv_obj_t* wf = lv_obj_create(row);
     lv_obj_set_size(wf, 480, 48);
     lv_obj_align(wf, LV_ALIGN_LEFT_MID, 122, 0);
@@ -10535,27 +11123,73 @@ void AppUi::rebuild_stems_output_list() {
       const StagedStem& item = self->stems_outputs_[idx];
       lv_area_t area;
       lv_obj_get_coords(wobj, &area);
-      const int w = area.x2 - area.x1 - 4;
+      const int x0 = area.x1 + 2;
+      const int x1 = area.x2 - 2;
+      const int w = x1 - x0;
       const int h = area.y2 - area.y1 - 4;
       if (w <= 4 || h <= 4) return;
       const int mid_y = area.y1 + 2 + h / 2;
+      const float vs = std::clamp(item.view_start, 0.0f, 0.99f);
+      const float ve = std::clamp(item.view_end, vs + 0.005f, 1.0f);
+      const float vspan = ve - vs;
 
       lv_draw_fill_dsc_t fd;
       lv_draw_fill_dsc_init(&fd);
-      draw_waveform_bars(layer, item.peaks, area.x1 + 2, area.x2 - 2, mid_y, h / 2,
-                         0.0f, 1.0f, kColAccent, LV_OPA_COVER, 260, false);
+      draw_waveform_bars(layer, item.peaks, x0, x1, mid_y, h / 2,
+                         vs, ve, kColAccent, LV_OPA_COVER, 260, false);
+
+      auto ratio_to_x = [&](float r) -> int {
+        return x0 + static_cast<int>(std::llround(((r - vs) / vspan) * static_cast<float>(w)));
+      };
+      const int sx = ratio_to_x(item.start_ratio);
+      const int ex = ratio_to_x(item.end_ratio);
+      fd.color = lv_color_hex(0x050507);
+      fd.opa = LV_OPA_60;
+      if (sx > x0) {
+        lv_area_t ls{x0, area.y1 + 2, std::min(x1, sx), area.y2 - 2};
+        lv_draw_fill(layer, &fd, &ls);
+      }
+      if (ex < x1) {
+        lv_area_t rs{std::max(x0, ex), area.y1 + 2, x1, area.y2 - 2};
+        lv_draw_fill(layer, &fd, &rs);
+      }
+
       if (self->stems_has_sample_) {
         float sr = item.playhead_ratio;
         if (!self->stems_source_solo_ && self->stems_playing_stem_id_ == item.id &&
             self->svc_.player && self->svc_.player->is_playing()) {
           sr = static_cast<float>(std::clamp(self->svc_.player->position_ratio(), 0.0, 1.0));
         }
-        int px = area.x1 + 2 + static_cast<int>(sr * static_cast<float>(w));
-        fd.color = lv_color_hex(kColText);
-        fd.opa = LV_OPA_COVER;
-        lv_area_t ph{px, area.y1 + 2, std::min(area.x2 - 2, px + 2), area.y2 - 2};
-        lv_draw_fill(layer, &fd, &ph);
+        int px = ratio_to_x(sr);
+        if (px >= x0 && px <= x1) {
+          fd.color = lv_color_hex(kColText);
+          fd.opa = LV_OPA_COVER;
+          lv_area_t ph{px, area.y1 + 2, std::min(x1, px + 2), area.y2 - 2};
+          lv_draw_fill(layer, &fd, &ph);
+        }
       }
+
+      auto draw_marker = [&](int mx, std::uint32_t col, const char* letter) {
+        if (mx < x0 - 2 || mx > x1 + 2) return;
+        int cx = std::clamp(mx, x0, x1);
+        fd.color = lv_color_hex(col);
+        fd.opa = LV_OPA_COVER;
+        lv_area_t line_r{std::max(x0, cx - 1), area.y1 + 2, std::min(x1, cx + 1), area.y2 - 2};
+        lv_draw_fill(layer, &fd, &line_r);
+        lv_area_t badge_r{std::clamp(cx - 8, x0, x1 - 16), area.y1 + 2,
+                          std::clamp(cx + 8, x0 + 16, x1), area.y1 + 18};
+        lv_draw_fill(layer, &fd, &badge_r);
+        lv_draw_label_dsc_t ld;
+        lv_draw_label_dsc_init(&ld);
+        ld.color = lv_color_hex(0x0B0B0C);
+        ld.font = &lv_font_montserrat_14;
+        ld.align = LV_TEXT_ALIGN_CENTER;
+        ld.text = letter;
+        lv_area_t ta{badge_r.x1, badge_r.y1, badge_r.x2, badge_r.y2};
+        lv_draw_label(layer, &ld, &ta);
+      };
+      draw_marker(sx, kColPlayBorder, "S");
+      draw_marker(ex, kColAccentHi, "E");
     }, LV_EVENT_DRAW_MAIN, this);
 
     auto stem_wf_touch_cb = [](lv_event_t* e) {
@@ -10565,6 +11199,7 @@ void AppUi::rebuild_stems_output_list() {
       std::size_t idx = static_cast<std::size_t>(
           reinterpret_cast<std::uintptr_t>(lv_obj_get_user_data(wobj)));
       if (idx >= self->stems_outputs_.size()) return;
+      auto& st = self->stems_outputs_[idx];
       lv_indev_t* indev = lv_indev_active();
       if (!indev) return;
       lv_point_t pt{};
@@ -10574,20 +11209,63 @@ void AppUi::rebuild_stems_output_list() {
       const int x0 = area.x1 + 2;
       const int w = area.x2 - area.x1 - 4;
       if (w <= 4) return;
+      const float vs = std::clamp(st.view_start, 0.0f, 0.99f);
+      const float ve = std::clamp(st.view_end, vs + 0.005f, 1.0f);
+      const float vspan = ve - vs;
       auto x_to_stem_ratio = [&](int x) -> float {
-        return std::clamp(static_cast<float>(x - x0) / static_cast<float>(w), 0.0f, 1.0f);
+        float t = std::clamp(static_cast<float>(x - x0) / static_cast<float>(w), 0.0f, 1.0f);
+        return std::clamp(vs + t * vspan, 0.0f, 1.0f);
       };
+      auto ratio_to_x = [&](float r) -> int {
+        return x0 + static_cast<int>(std::llround(((r - vs) / vspan) * static_cast<float>(w)));
+      };
+      const double dur = st.baked_meta.duration_sec;
+      const float min_span = (dur > 0.05) ? std::max(0.005f, static_cast<float>(0.05 / dur)) : 0.005f;
       const lv_event_code_t code = lv_event_get_code(e);
       if (code == LV_EVENT_PRESSED) {
+        self->select_stem_row(static_cast<int>(idx), true);
+        const int sx = ratio_to_x(st.start_ratio);
+        const int ex = ratio_to_x(st.end_ratio);
+        const int hit = AppUi::hit_test_trim_marker(pt.x, sx, ex, 18);
         self->stems_row_wf_idx_ = static_cast<int>(idx);
+        self->stems_row_drag_mode_ = hit;
         self->stems_row_press_x_ = pt.x;
         self->stems_row_press_y_ = pt.y;
-        self->stems_row_drag_decided_ = false;
-        self->stems_row_is_seek_ = false;
-        lv_obj_set_scroll_chain_ver(wobj, true);
+        self->stems_row_drag_decided_ = (hit != 0);
+        self->stems_row_is_seek_ = (hit != 0);
+        lv_obj_set_scroll_chain_ver(wobj, hit == 0);
         return;
       }
       if (self->stems_row_wf_idx_ != static_cast<int>(idx)) return;
+      if (self->stems_row_drag_mode_ == 1 || self->stems_row_drag_mode_ == 2) {
+        const float r = x_to_stem_ratio(pt.x);
+        if (self->stems_row_drag_mode_ == 1) {
+          const float prev = st.start_ratio;
+          st.start_ratio = std::clamp(r, 0.0f, std::max(0.0f, st.end_ratio - min_span));
+          st.zoom_anchor = StemsZoomAnchor::StartMarker;
+          if (st.start_ratio != prev) st.saved = false;
+        } else {
+          const float prev = st.end_ratio;
+          st.end_ratio = std::clamp(r, std::min(1.0f, st.start_ratio + min_span), 1.0f);
+          st.zoom_anchor = StemsZoomAnchor::EndMarker;
+          if (st.end_ratio != prev) st.saved = false;
+        }
+        st.playhead_ratio = std::clamp(st.playhead_ratio, st.start_ratio, st.end_ratio);
+        if (!self->stems_source_solo_ && self->stems_playing_stem_id_ == st.id && self->svc_.player) {
+          self->svc_.player->set_playback_region_ratios(st.start_ratio, st.end_ratio);
+        }
+        self->invalidate_stem_row_waveform(idx);
+        if (code == LV_EVENT_RELEASED) {
+          lv_obj_set_scroll_chain_ver(wobj, true);
+          self->stems_row_wf_idx_ = -1;
+          self->stems_row_drag_mode_ = 0;
+          self->stems_row_drag_decided_ = false;
+          self->stems_row_is_seek_ = false;
+          self->update_stems_controls_ui();
+          if (self->qlink_overlay_visible_) self->update_qlink_overlay();
+        }
+        return;
+      }
       const int dx = pt.x - self->stems_row_press_x_;
       const int dy = pt.y - self->stems_row_press_y_;
       if (code == LV_EVENT_PRESSING) {
@@ -10616,6 +11294,7 @@ void AppUi::rebuild_stems_output_list() {
           self->apply_stem_waveform_seek(idx, x_to_stem_ratio(pt.x));
         }
         self->stems_row_wf_idx_ = -1;
+        self->stems_row_drag_mode_ = 0;
         self->stems_row_drag_decided_ = false;
         self->stems_row_is_seek_ = false;
       }
@@ -10672,6 +11351,7 @@ void AppUi::rebuild_stems_output_list() {
 
 void AppUi::play_stop_stem_solo(std::size_t idx) {
   if (!svc_.player || idx >= stems_outputs_.size()) return;
+  select_stem_row(static_cast<int>(idx), true);
   const std::string target_id = stems_outputs_[idx].id;
   if (!stems_source_solo_ && stems_playing_stem_id_ == target_id &&
       (svc_.player->is_playing() || preview_loading_ || playback_starting_)) {
@@ -10684,14 +11364,15 @@ void AppUi::play_stop_stem_solo(std::size_t idx) {
   stems_source_solo_ = false;
   stems_playing_stem_id_ = target_id;
   loaded_waveform_node_id_ = "__stem:" + target_id;
+  const auto& st = stems_outputs_[idx];
   (void)svc_.player->load_memory_buffer(loaded_waveform_node_id_,
-                                        stems_outputs_[idx].baked,
+                                        st.baked,
                                         stems_source_info_, WarpSettings{}, 0.0);
-  svc_.player->set_playback_region_ratios(0.0f, 1.0f);
+  svc_.player->set_playback_region_ratios(st.start_ratio, st.end_ratio);
   svc_.player->set_loop(state_.settings.preview_loop);
   svc_.player->set_volume(preview_volume_);
-  double start_r = static_cast<double>(std::clamp(stems_outputs_[idx].playhead_ratio, 0.0f, 1.0f));
-  if (start_r >= 0.999) start_r = 0.0;
+  double start_r = static_cast<double>(std::clamp(st.playhead_ratio, st.start_ratio, st.end_ratio));
+  if (start_r >= static_cast<double>(st.end_ratio) - 1e-4) start_r = st.start_ratio;
   start_audio_playback(start_r);
   update_transport_labels();
   rebuild_stems_output_list();
@@ -10703,9 +11384,15 @@ void AppUi::export_stem_single_to_dest(std::size_t idx, bool is_local,
                                        const std::string& dest_subpath,
                                        const std::string& custom_filename) {
   if (idx >= stems_outputs_.size()) return;
+  auto trimmed = trim_stem_for_export(stems_outputs_[idx]);
+  if (!trimmed.ok()) {
+    stems_footer_status_ = "Save failed: " + trimmed.error.message;
+    update_stems_controls_ui();
+    return;
+  }
   const std::string base = fs::path(stems_node_.name).stem().string();
   const std::string stem_lbl = stems_outputs_[idx].label;
-  StereoFloatBuffer buf = stems_outputs_[idx].baked;
+  StereoFloatBuffer buf = std::move(trimmed.value);
   std::string sess = stems_session_dir_;
 
   if (is_local) {
@@ -11754,6 +12441,7 @@ void AppUi::execute_stems_guard_continue() {
 void AppUi::handle_control_event(const MappedEvent& ev) {
   const bool on_stems = (active_screen_ == UiScreen::Stems);
   const bool on_browse = (active_screen_ == UiScreen::Browse);
+  const bool bank3 = (qlink_bank_ == QLinkBank::Bank3) && on_stems;
   const bool bank2 = (qlink_bank_ == QLinkBank::Bank2) && (on_stems || on_browse);
   float min_span = 0.005f;
   if (on_stems && stems_source_meta_.duration_sec > 0.05) {
@@ -11832,9 +12520,7 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
       trigger_stop_action();
       break;
     case ControlAction::ToggleQLinkBank:
-      if (on_stems || on_browse) {
-        set_qlink_bank(qlink_bank_ == QLinkBank::Bank1 ? QLinkBank::Bank2 : QLinkBank::Bank1);
-      }
+      toggle_qlink_bank();
       break;
     case ControlAction::ToggleWarp: {
       bool next = !state_.settings.warp.bpm_warp_enabled;
@@ -11867,6 +12553,13 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
       break;
     }
     case ControlAction::AdjustPreviewVol:
+      if (bank3) {
+        (void)adjust_selected_stem_zoom(ev.value);
+        if (!qlink_overlay_visible_) set_qlink_overlay_visible(true);
+        if (qlink_touched_mask_ == 0) qlink_hide_due_ms_ = ui_clock_ms_ + 2000u;
+        qlink_overlay_dirty_ = true;
+        break;
+      }
       if (bank2) {
         if (on_stems) {
           float anchor = stems_start_ratio_;
@@ -11898,6 +12591,13 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
       qlink_overlay_dirty_ = true;
       break;
     case ControlAction::AdjustSeekOffset: {
+      if (bank3) {
+        (void)adjust_selected_stem_seek(ev.value);
+        if (!qlink_overlay_visible_) set_qlink_overlay_visible(true);
+        if (qlink_touched_mask_ == 0) qlink_hide_due_ms_ = ui_clock_ms_ + 2000u;
+        qlink_overlay_dirty_ = true;
+        break;
+      }
       if (bank2) {
         if (on_stems) stems_zoom_anchor_ = StemsZoomAnchor::Playhead;
         else browse_zoom_anchor_ = StemsZoomAnchor::Playhead;
@@ -11935,6 +12635,13 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
       break;
     }
     case ControlAction::AdjustTargetBpm:
+      if (bank3) {
+        if (adjust_selected_stem_start(ev.value)) stems_controls_dirty_ = true;
+        if (!qlink_overlay_visible_) set_qlink_overlay_visible(true);
+        if (qlink_touched_mask_ == 0) qlink_hide_due_ms_ = ui_clock_ms_ + 2000u;
+        qlink_overlay_dirty_ = true;
+        break;
+      }
       if (bank2) {
         if (on_stems) {
           apply_stems_start_delta(stems_start_ratio_, stems_end_ratio_, min_span, view_span, ev.value);
@@ -11989,6 +12696,13 @@ void AppUi::handle_control_event(const MappedEvent& ev) {
       qlink_overlay_dirty_ = true;
       break;
     case ControlAction::AdjustPitchSemi:
+      if (bank3) {
+        if (adjust_selected_stem_end(ev.value)) stems_controls_dirty_ = true;
+        if (!qlink_overlay_visible_) set_qlink_overlay_visible(true);
+        if (qlink_touched_mask_ == 0) qlink_hide_due_ms_ = ui_clock_ms_ + 2000u;
+        qlink_overlay_dirty_ = true;
+        break;
+      }
       if (bank2) {
         if (on_stems) {
           apply_stems_end_delta(stems_start_ratio_, stems_end_ratio_, min_span, view_span, ev.value);

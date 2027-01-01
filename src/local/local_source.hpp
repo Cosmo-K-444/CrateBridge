@@ -50,6 +50,7 @@ class LocalSource : public RemoteSource {
   Error upload_save(const Node& target_dir, const std::string& file_name,
                     const std::vector<std::uint8_t>& data, bool overwrite,
                     ProgressCallback progress = nullptr) override;
+  Error create_directory(const Node& parent_dir, const std::string& dir_name) override;
 
  private:
   Result<std::string> resolve_node_path(const Node& node) const;
