@@ -213,6 +213,18 @@ class AppUi {
                                        const std::string& sub_dir = "");
   std::string copy_dest_error_for_test() const { return copy_dest_error_; }
   std::string copy_dest_cur_dir_for_test() const { return copy_dest_cur_dir_; }
+  void record_last_save_dest_for_test() { record_last_save_dest(); }
+  std::string copy_here_btn_text_for_test() const;
+  bool kb_select_all_pending_for_test() const { return kb_select_all_pending_; }
+  std::string kb_input_bar_text_for_test() const;
+  void click_kb_clear_for_test();
+  std::string qlink_bank_label_text_for_test() const;
+  void open_qlink_overlay_for_test();
+  void set_stems_source_info_for_test(const SampleMusicalInfo& info) {
+    stems_source_info_ = info;
+    stems_has_sample_ = true;
+  }
+  std::string detected_key_readout_for_test() const { return detected_key_readout(); }
   void begin_copy_dest_new_folder();
   void cancel_copy_dest_new_folder();
   void commit_copy_dest_new_folder();
@@ -407,8 +419,13 @@ class AppUi {
   void set_mount_inline_msg(const std::string& msg, bool is_error);
   void show_keyboard_for(void* textarea, bool prefer_numeric = false);
   void hide_keyboard();
+  void sync_kb_input_bar();
+  void apply_keyboard_char_filters();
+  void select_all_textarea_for_edit(void* textarea);
   void show_copy_dest_modal();
   void hide_copy_dest_modal();
+  void record_last_save_dest();
+  void update_copy_here_btn_label();
   void move_copy_dest_focus(int step);
   void activate_copy_dest_focus();
   void sync_copy_dest_focus_for_row(void* row);
@@ -996,7 +1013,10 @@ class AppUi {
   void* modal_bpm_ = nullptr;
   void* modal_bpm_ta_ = nullptr;
   void* keyboard_ = nullptr;
-  void* kb_toolbar_ = nullptr;
+  void* kb_panel_ = nullptr;
+  void* kb_input_ta_ = nullptr;
+  void* kb_clear_btn_ = nullptr;
+  bool kb_select_all_pending_ = false;
   void* active_kb_panel_ = nullptr;
   void* modal_copy_dest_ = nullptr;
   void* modal_copy_title_ = nullptr;
@@ -1021,6 +1041,7 @@ class AppUi {
   void* modal_tag_del_confirm_ = nullptr;
   void* modal_tag_del_confirm_label_ = nullptr;
   void* qlink_overlay_ = nullptr;
+  void* qlink_bank_label_ = nullptr;
   void* qlink_title_1_ = nullptr;
   void* qlink_title_2_ = nullptr;
   void* qlink_title_3_ = nullptr;
@@ -1038,8 +1059,6 @@ class AppUi {
   void* stems_sample_label_ = nullptr;
   void* stems_change_btn_ = nullptr;
   void* stems_wave_panel_ = nullptr;
-  void* stems_bank_btn_ = nullptr;
-  void* stems_bank_btn_label_ = nullptr;
   void* stems_algo_dd_ = nullptr;
   void* stems_models_btn_ = nullptr;
   void* stems_quality_btn_ = nullptr;

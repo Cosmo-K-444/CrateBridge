@@ -110,6 +110,22 @@ class RemoteSource {
     (void)dir_name;
     return Error::make(ErrorCode::Unsupported, "Directory creation unsupported on this source");
   }
+
+  // Scoped file/directory mutations used solely for MPC VFS overwrite/cleanup
+  // inside writable mounts and favorited folders.
+  virtual Error unlink_file(const Node& node) {
+    (void)node;
+    return Error::make(ErrorCode::Unsupported, "Unlink unsupported on this source");
+  }
+  virtual Error remove_directory(const Node& node) {
+    (void)node;
+    return Error::make(ErrorCode::Unsupported, "Rmdir unsupported on this source");
+  }
+  virtual Error rename_path(const Node& old_node, const std::string& new_rel_path) {
+    (void)old_node;
+    (void)new_rel_path;
+    return Error::make(ErrorCode::Unsupported, "Rename unsupported on this source");
+  }
 };
 
 }  // namespace cratebridge

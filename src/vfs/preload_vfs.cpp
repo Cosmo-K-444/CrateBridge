@@ -1498,7 +1498,9 @@ std::vector<MountDescriptor> query_daemon_mounts() {
       md.dev_major = cratebridge::vfs::kSyntheticDevMajor;
       md.dev_minor = dmin;
       md.dev_number = dnum;
-      md.is_ro = (folder == cratebridge::vfs::kFavoritesFolderName);
+      // Advertise Favorites as RW so MPC enables saves inside favorited folders;
+      // Favorites/ root & #<Tag> virtual paths still stay EROFS in daemon.
+      md.is_ro = false;
       out.push_back(std::move(md));
     }
   }
@@ -3453,14 +3455,64 @@ int mkdirat(int dirfd, const char* pathname, mode_t mode) noexcept {
   return 0;
 }
 
+int remove_virtual_path(const std::string& full_path, bool is_rmdir, const char* hook_name) {
+  if (!allow_save_enabled()) {
+    vfs_log(std::string("hook=") + hook_name + " path=" + full_path + " rc=-1 errno=30(EROFS)");
+    errno = EROFS;
+    return -1;
+  }
+  auto rel = cratebridge::vfs::strip_vfs_prefix(full_path, vfs_root());
+  if (!rel.ok()) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (rel.value.empty() || cratebridge::vfs::is_favorites_root_write_blocked(rel.value)) {
+    vfs_log(std::string("hook=") + hook_name + " path=" + full_path + " rc=-1 errno=30(EROFS)");
+    errno = EROFS;
+    return -1;
+  }
+  bool dropped_temp = false;
+  if (!is_rmdir) {
+    SessionTempInfo tinfo;
+    {
+      std::lock_guard<std::mutex> lock(g_write_mutex);
+      auto it = g_session_temps.find(rel.value);
+      if (it != g_session_temps.end()) {
+        tinfo = std::move(it->second);
+        g_session_temps.erase(it);
+        dropped_temp = true;
+      }
+    }
+    if (dropped_temp && !tinfo.temp_path.empty()) {
+      UnlinkFn ru = real_unlink();
+      if (ru) ru(tinfo.temp_path.c_str());
+    }
+  }
+  nlohmann::json resp;
+  int err = EIO;
+  const char* op_name = is_rmdir ? "rmdir" : "unlink";
+  if (!daemon_rpc({{"op", op_name}, {"path", rel.value}}, resp, err)) {
+    if (dropped_temp && err == ENOENT) {
+      meta_cache_erase(rel.value);
+      vfs_log(std::string("hook=") + hook_name + " path=" + full_path + " rc=0 temp_only=1");
+      return 0;
+    }
+    vfs_log(std::string("hook=") + hook_name + " path=" + full_path + " rc=-1 errno=" + std::to_string(err));
+    errno = err;
+    return -1;
+  }
+  meta_cache_erase(rel.value);
+  vfs_log(std::string("hook=") + hook_name + " path=" + full_path + " rc=0");
+  return 0;
+}
+
 int unlink(const char* pathname) noexcept {
   UnlinkFn ru = real_unlink();
   if (!ru) { errno = EIO; return -1; }
   if (pathname && !g_in_hook && hooks_enabled_for_process() &&
       cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
-    vfs_log(std::string("hook=unlink path=") + pathname + " rc=-1 errno=30(EROFS)");
-    errno = EROFS;
-    return -1;
+    HookGuard guard;
+    return remove_virtual_path(pathname, false, "unlink");
   }
   return ru(pathname);
 }
@@ -3471,9 +3523,8 @@ int unlinkat(int dirfd, const char* pathname, int flags) noexcept {
   std::string full_path;
   if (pathname && !g_in_hook && hooks_enabled_for_process() &&
       resolve_vfs_path_at(dirfd, pathname, full_path)) {
-    vfs_log("hook=unlinkat path=" + full_path + " rc=-1 errno=30(EROFS)");
-    errno = EROFS;
-    return -1;
+    HookGuard guard;
+    return remove_virtual_path(full_path, (flags & AT_REMOVEDIR) != 0, "unlinkat");
   }
   return ru(dirfd, pathname, flags);
 }
@@ -3483,9 +3534,8 @@ int rmdir(const char* pathname) noexcept {
   if (!rr) { errno = EIO; return -1; }
   if (pathname && !g_in_hook && hooks_enabled_for_process() &&
       cratebridge::vfs::is_vfs_path(pathname, vfs_root())) {
-    vfs_log(std::string("hook=rmdir path=") + pathname + " rc=-1 errno=30(EROFS)");
-    errno = EROFS;
-    return -1;
+    HookGuard guard;
+    return remove_virtual_path(pathname, true, "rmdir");
   }
   return rr(pathname);
 }
@@ -3497,44 +3547,72 @@ int rename(const char* oldpath, const char* newpath) noexcept {
       ((oldpath && cratebridge::vfs::is_vfs_path(oldpath, vfs_root())) ||
        (newpath && cratebridge::vfs::is_vfs_path(newpath, vfs_root())))) {
     HookGuard guard;
-    if (allow_save_enabled() && oldpath && newpath &&
-        cratebridge::vfs::is_vfs_path(oldpath, vfs_root()) &&
-        cratebridge::vfs::is_vfs_path(newpath, vfs_root())) {
-      auto old_rel = cratebridge::vfs::strip_vfs_prefix(oldpath, vfs_root());
-      auto new_rel = cratebridge::vfs::strip_vfs_prefix(newpath, vfs_root());
-      if (old_rel.ok() && new_rel.ok() &&
-          cratebridge::vfs::is_same_parent_dir(old_rel.value, new_rel.value)) {
-        SessionTempInfo tinfo;
-        bool found_temp = false;
-        {
-          std::lock_guard<std::mutex> lock(g_write_mutex);
-          auto it = g_session_temps.find(old_rel.value);
-          if (it != g_session_temps.end()) {
-            tinfo = std::move(it->second);
-            g_session_temps.erase(it);
-            found_temp = true;
-          }
-        }
-        if (found_temp) {
-          int err = EIO;
-          if (!daemon_upload_file(new_rel.value, tinfo.temp_path, true, true, err)) {
-            std::lock_guard<std::mutex> lock(g_write_mutex);
-            g_session_temps[old_rel.value] = std::move(tinfo);
-            vfs_log(std::string("hook=rename temp_commit_failed old=") + oldpath +
-                    " new=" + newpath + " errno=" + std::to_string(err));
-            errno = err;
-            return -1;
-          }
-          meta_cache_erase(old_rel.value);
-          vfs_log(std::string("hook=rename temp_commit_ok old=") + oldpath + " new=" + newpath);
-          return 0;
+    if (!allow_save_enabled()) {
+      vfs_log(std::string("hook=rename old=") + (oldpath ? oldpath : "") +
+              " new=" + (newpath ? newpath : "") + " rc=-1 errno=30(EROFS)");
+      errno = EROFS;
+      return -1;
+    }
+    if (!oldpath || !newpath ||
+        !cratebridge::vfs::is_vfs_path(oldpath, vfs_root()) ||
+        !cratebridge::vfs::is_vfs_path(newpath, vfs_root())) {
+      errno = EXDEV;
+      return -1;
+    }
+    auto old_rel = cratebridge::vfs::strip_vfs_prefix(oldpath, vfs_root());
+    auto new_rel = cratebridge::vfs::strip_vfs_prefix(newpath, vfs_root());
+    if (!old_rel.ok() || !new_rel.ok()) {
+      errno = EINVAL;
+      return -1;
+    }
+    if (cratebridge::vfs::is_same_parent_dir(old_rel.value, new_rel.value)) {
+      SessionTempInfo tinfo;
+      bool found_temp = false;
+      {
+        std::lock_guard<std::mutex> lock(g_write_mutex);
+        auto it = g_session_temps.find(old_rel.value);
+        if (it != g_session_temps.end()) {
+          tinfo = std::move(it->second);
+          g_session_temps.erase(it);
+          found_temp = true;
         }
       }
+      if (found_temp) {
+        int err = EIO;
+        if (!daemon_upload_file(new_rel.value, tinfo.temp_path, true, true, err)) {
+          std::lock_guard<std::mutex> lock(g_write_mutex);
+          g_session_temps[old_rel.value] = std::move(tinfo);
+          vfs_log(std::string("hook=rename temp_commit_failed old=") + oldpath +
+                  " new=" + newpath + " errno=" + std::to_string(err));
+          errno = err;
+          return -1;
+        }
+        meta_cache_erase(old_rel.value);
+        meta_cache_erase(new_rel.value);
+        vfs_log(std::string("hook=rename temp_commit_ok old=") + oldpath + " new=" + newpath);
+        return 0;
+      }
     }
-    vfs_log(std::string("hook=rename old=") + (oldpath ? oldpath : "") +
-            " new=" + (newpath ? newpath : "") + " rc=-1 errno=30(EROFS)");
-    errno = EROFS;
-    return -1;
+    if (old_rel.value.empty() || new_rel.value.empty() ||
+        cratebridge::vfs::is_favorites_root_write_blocked(old_rel.value) ||
+        cratebridge::vfs::is_favorites_root_write_blocked(new_rel.value)) {
+      vfs_log(std::string("hook=rename old=") + oldpath + " new=" + newpath + " rc=-1 errno=30(EROFS)");
+      errno = EROFS;
+      return -1;
+    }
+    nlohmann::json resp;
+    int err = EIO;
+    if (!daemon_rpc({{"op", "rename"}, {"path", old_rel.value}, {"new_path", new_rel.value}},
+                    resp, err)) {
+      vfs_log(std::string("hook=rename old=") + oldpath + " new=" + newpath +
+              " rc=-1 errno=" + std::to_string(err));
+      errno = err;
+      return -1;
+    }
+    meta_cache_erase(old_rel.value);
+    meta_cache_erase(new_rel.value);
+    vfs_log(std::string("hook=rename old=") + oldpath + " new=" + newpath + " rc=0");
+    return 0;
   }
   return rr(oldpath, newpath);
 }

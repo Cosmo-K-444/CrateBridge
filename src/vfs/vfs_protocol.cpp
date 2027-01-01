@@ -107,8 +107,7 @@ Result<std::string> strip_vfs_prefix(const std::string& path,
 
 bool is_disallowed_remote_op(const std::string& op) {
   std::string low = to_lower(op);
-  return low == "rename" || low == "move" || low == "unlink" ||
-         low == "delete" || low == "rmdir";
+  return low == "move" || low == "delete";
 }
 
 bool is_mpc_process_name(const std::string& cmdline_or_exe) {

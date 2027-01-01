@@ -46,6 +46,9 @@ class SmbSource : public RemoteSource {
   Error upload_from_file(const Node& target_dir, const std::string& file_name,
                          const std::string& local_src_path, bool overwrite) override;
   Error create_directory(const Node& parent_dir, const std::string& dir_name) override;
+  Error unlink_file(const Node& node) override;
+  Error remove_directory(const Node& node) override;
+  Error rename_path(const Node& old_node, const std::string& new_rel_path) override;
 
   static bool is_smb1_error_message(const std::string& msg);
   static std::string format_errno_message(int rc, const char* libsmb2_msg = nullptr);

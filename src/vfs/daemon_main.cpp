@@ -713,6 +713,26 @@ struct DaemonContext {
 
   void meta_clear() { meta_cache.clear(); }
 
+  void meta_erase(const std::string& norm_path) {
+    meta_cache.erase(norm_path);
+    const std::string prefix = norm_path + "/";
+    for (auto it = meta_cache.begin(); it != meta_cache.end();) {
+      if (it->first.compare(0, prefix.size(), prefix) == 0) {
+        it = meta_cache.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+
+  bool is_local_root_writable(const std::string& local_root) const {
+    if (local_root.empty()) return false;
+    for (const auto& d : cratebridge::LocalSource::discover_drives(true)) {
+      if (d.mount_path == local_root) return d.present && !d.read_only;
+    }
+    return ::access(local_root.c_str(), W_OK) == 0;
+  }
+
   void meta_sweep_if_full(std::chrono::steady_clock::time_point now) {
     if (meta_cache.size() < kMetaCacheMaxEntries) return;
     for (auto it = meta_cache.begin(); it != meta_cache.end();) {
@@ -1325,13 +1345,17 @@ void handle_client(int client_fd, DaemonContext& ctx) {
         return;
       }
       auto rf = ctx.resolve_favorite(norm.value);
-      if (rf.kind != ResolvedFavorite::Kind::Item || !rf.item || !rf.item->entry.is_dir ||
-          rf.sub_rel.empty()) {
+      if (rf.kind != ResolvedFavorite::Kind::Item || rf.group != nullptr ||
+          !rf.item || !rf.item->entry.is_dir || rf.sub_rel.empty()) {
         send_reply({{"ok", false}, {"errno", EROFS},
                     {"error", "cannot create directory here in Favorites"}});
         return;
       }
       if (rf.item->is_local) {
+        if (!ctx.is_local_root_writable(rf.item->entry.local_root)) {
+          send_reply({{"ok", false}, {"errno", EROFS}, {"error", "read-only local drive"}});
+          return;
+        }
         auto lp = ctx.resolve_local_fav_path(*rf.item, rf.sub_rel);
         if (!lp.ok()) {
           send_reply({{"ok", false}, {"errno", error_to_errno(lp.error)}, {"error", lp.error.message}});
@@ -1421,12 +1445,16 @@ void handle_client(int client_fd, DaemonContext& ctx) {
         return;
       }
       auto rf = ctx.resolve_favorite(norm.value);
-      if (rf.kind != ResolvedFavorite::Kind::Item || !rf.item) {
+      if (rf.kind != ResolvedFavorite::Kind::Item || rf.group != nullptr || !rf.item) {
         send_reply({{"ok", false}, {"errno", EROFS},
                     {"error", "cannot create file at virtual Favorites path"}});
         return;
       }
       if (rf.item->is_local) {
+        if (!ctx.is_local_root_writable(rf.item->entry.local_root)) {
+          send_reply({{"ok", false}, {"errno", EROFS}, {"error", "read-only local drive"}});
+          return;
+        }
         auto lp = ctx.resolve_local_fav_path(*rf.item, rf.sub_rel);
         if (!lp.ok()) {
           send_reply({{"ok", false}, {"errno", error_to_errno(lp.error)}, {"error", lp.error.message}});
@@ -1518,6 +1546,204 @@ void handle_client(int client_fd, DaemonContext& ctx) {
     return;
   }
 
+  if (op == "unlink" || op == "rmdir") {
+    const bool want_dir = (op == "rmdir");
+    if (norm.value.empty()) {
+      send_reply({{"ok", false}, {"errno", EROFS}, {"error", "cannot remove VFS root"}});
+      return;
+    }
+    if (is_fav) {
+      if (cratebridge::vfs::is_favorites_root_write_blocked(norm.value)) {
+        send_reply({{"ok", false}, {"errno", EROFS}, {"error", "read-only virtual Favorites root"}});
+        return;
+      }
+      auto rf = ctx.resolve_favorite(norm.value);
+      if (rf.kind != ResolvedFavorite::Kind::Item || rf.group != nullptr ||
+          !rf.item || !rf.item->entry.is_dir || rf.sub_rel.empty()) {
+        send_reply({{"ok", false}, {"errno", EROFS}, {"error", "cannot modify virtual Favorites path"}});
+        return;
+      }
+      if (rf.item->is_local) {
+        if (!ctx.is_local_root_writable(rf.item->entry.local_root)) {
+          send_reply({{"ok", false}, {"errno", EROFS}, {"error", "read-only local drive"}});
+          return;
+        }
+        auto lp = ctx.resolve_local_fav_path(*rf.item, rf.sub_rel);
+        if (!lp.ok()) {
+          send_reply({{"ok", false}, {"errno", error_to_errno(lp.error)}, {"error", lp.error.message}});
+          return;
+        }
+        int rc = want_dir ? ::rmdir(lp.value.c_str()) : ::unlink(lp.value.c_str());
+        if (rc != 0) {
+          int e = errno;
+          send_reply({{"ok", false}, {"errno", e}, {"error", std::strerror(e)}});
+          return;
+        }
+        ctx.meta_erase(norm.value);
+        send_reply({{"ok", true}});
+        return;
+      }
+      DaemonMount& m = ctx.mounts[rf.item->smb_mount_idx];
+      auto conn_err = ctx.ensure_connected(m);
+      if (!conn_err.ok()) {
+        send_reply({{"ok", false}, {"errno", error_to_errno(conn_err)}, {"error", conn_err.message}});
+        return;
+      }
+      std::string full_rel = rf.item->entry.node_id + "/" + rf.sub_rel;
+      cratebridge::Node target = ctx.make_node(m, full_rel, want_dir);
+      cratebridge::Error rm_err = want_dir ? m.source->remove_directory(target)
+                                           : m.source->unlink_file(target);
+      if (!rm_err.ok()) {
+        send_reply({{"ok", false}, {"errno", error_to_errno(rm_err)}, {"error", rm_err.message}});
+        return;
+      }
+      ctx.cache.invalidate(m.folder_name + "/" + full_rel);
+      ctx.meta_erase(norm.value);
+      send_reply({{"ok", true}});
+      return;
+    }
+    std::string rel_inside;
+    DaemonMount* m = ctx.resolve_mount(norm.value, rel_inside);
+    if (!m) {
+      log_rpc(op, norm.value, false, ENOENT, "err=unknown_mount");
+      send_reply({{"ok", false}, {"errno", ENOENT}, {"error", "unknown mount"}});
+      return;
+    }
+    if (rel_inside.empty()) {
+      send_reply({{"ok", false}, {"errno", EROFS}, {"error", "cannot remove mount root"}});
+      return;
+    }
+    auto conn_err = ctx.ensure_connected(*m);
+    if (!conn_err.ok()) {
+      int e = error_to_errno(conn_err);
+      log_rpc(op, norm.value, false, e, "err=" + conn_err.message);
+      send_reply({{"ok", false}, {"errno", e}, {"error", conn_err.message}});
+      return;
+    }
+    std::string full_rel = ctx.join_subpath(m->profile, rel_inside);
+    cratebridge::Node target = ctx.make_node(*m, full_rel, want_dir);
+    cratebridge::Error rm_err = want_dir ? m->source->remove_directory(target)
+                                         : m->source->unlink_file(target);
+    if (!rm_err.ok()) {
+      int e = error_to_errno(rm_err);
+      log_rpc(op, norm.value, false, e, "err=" + rm_err.message);
+      send_reply({{"ok", false}, {"errno", e}, {"error", rm_err.message}});
+      return;
+    }
+    ctx.cache.invalidate(norm.value);
+    ctx.meta_erase(norm.value);
+    log_rpc(op, norm.value, true, 0, want_dir ? "rmdir=1" : "unlink=1");
+    send_reply({{"ok", true}});
+    return;
+  }
+
+  if (op == "rename") {
+    std::string raw_new = j.value("new_path", std::string{});
+    auto norm_new = cratebridge::normalize_relative_path(raw_new);
+    if (!norm_new.ok() || norm.value.empty() || norm_new.value.empty()) {
+      send_reply({{"ok", false}, {"errno", EINVAL}, {"error", "invalid rename path"}});
+      return;
+    }
+    const bool new_fav = cratebridge::vfs::is_favorites_path(norm_new.value);
+    if (is_fav != new_fav) {
+      send_reply({{"ok", false}, {"errno", EXDEV}, {"error", "cross-volume rename unsupported"}});
+      return;
+    }
+    if (is_fav) {
+      if (cratebridge::vfs::is_favorites_root_write_blocked(norm.value) ||
+          cratebridge::vfs::is_favorites_root_write_blocked(norm_new.value)) {
+        send_reply({{"ok", false}, {"errno", EROFS}, {"error", "read-only virtual Favorites root"}});
+        return;
+      }
+      auto rf_old = ctx.resolve_favorite(norm.value);
+      auto rf_new = ctx.resolve_favorite(norm_new.value);
+      if (rf_old.kind != ResolvedFavorite::Kind::Item || rf_new.kind != ResolvedFavorite::Kind::Item ||
+          rf_old.group != nullptr || rf_new.group != nullptr ||
+          !rf_old.item || !rf_new.item || rf_old.item != rf_new.item ||
+          !rf_old.item->entry.is_dir || rf_old.sub_rel.empty() || rf_new.sub_rel.empty()) {
+        send_reply({{"ok", false}, {"errno", EROFS}, {"error", "cannot rename virtual Favorites path"}});
+        return;
+      }
+      if (rf_old.item->is_local) {
+        if (!ctx.is_local_root_writable(rf_old.item->entry.local_root)) {
+          send_reply({{"ok", false}, {"errno", EROFS}, {"error", "read-only local drive"}});
+          return;
+        }
+        auto lp_old = ctx.resolve_local_fav_path(*rf_old.item, rf_old.sub_rel);
+        auto lp_new = ctx.resolve_local_fav_path(*rf_new.item, rf_new.sub_rel);
+        if (!lp_old.ok() || !lp_new.ok()) {
+          send_reply({{"ok", false}, {"errno", EINVAL}, {"error", "invalid local path"}});
+          return;
+        }
+        if (::rename(lp_old.value.c_str(), lp_new.value.c_str()) != 0) {
+          int e = errno;
+          send_reply({{"ok", false}, {"errno", e}, {"error", std::strerror(e)}});
+          return;
+        }
+        ctx.meta_erase(norm.value);
+        ctx.meta_erase(norm_new.value);
+        send_reply({{"ok", true}});
+        return;
+      }
+      DaemonMount& m = ctx.mounts[rf_old.item->smb_mount_idx];
+      auto conn_err = ctx.ensure_connected(m);
+      if (!conn_err.ok()) {
+        send_reply({{"ok", false}, {"errno", error_to_errno(conn_err)}, {"error", conn_err.message}});
+        return;
+      }
+      std::string old_rel = rf_old.item->entry.node_id + "/" + rf_old.sub_rel;
+      std::string new_rel = rf_new.item->entry.node_id + "/" + rf_new.sub_rel;
+      auto rn_err = m.source->rename_path(ctx.make_node(m, old_rel, false), new_rel);
+      if (!rn_err.ok()) {
+        send_reply({{"ok", false}, {"errno", error_to_errno(rn_err)}, {"error", rn_err.message}});
+        return;
+      }
+      ctx.cache.invalidate(m.folder_name + "/" + old_rel);
+      ctx.cache.invalidate(m.folder_name + "/" + new_rel);
+      ctx.meta_erase(norm.value);
+      ctx.meta_erase(norm_new.value);
+      send_reply({{"ok", true}});
+      return;
+    }
+    std::string rel_old, rel_new;
+    DaemonMount* m_old = ctx.resolve_mount(norm.value, rel_old);
+    DaemonMount* m_new = ctx.resolve_mount(norm_new.value, rel_new);
+    if (!m_old || !m_new) {
+      send_reply({{"ok", false}, {"errno", ENOENT}, {"error", "unknown mount"}});
+      return;
+    }
+    if (m_old != m_new) {
+      send_reply({{"ok", false}, {"errno", EXDEV}, {"error", "cross-mount rename unsupported"}});
+      return;
+    }
+    if (rel_old.empty() || rel_new.empty()) {
+      send_reply({{"ok", false}, {"errno", EROFS}, {"error", "cannot rename mount root"}});
+      return;
+    }
+    auto conn_err = ctx.ensure_connected(*m_old);
+    if (!conn_err.ok()) {
+      int e = error_to_errno(conn_err);
+      send_reply({{"ok", false}, {"errno", e}, {"error", conn_err.message}});
+      return;
+    }
+    std::string full_old = ctx.join_subpath(m_old->profile, rel_old);
+    std::string full_new = ctx.join_subpath(m_old->profile, rel_new);
+    auto rn_err = m_old->source->rename_path(ctx.make_node(*m_old, full_old, false), full_new);
+    if (!rn_err.ok()) {
+      int e = error_to_errno(rn_err);
+      log_rpc(op, norm.value, false, e, "err=" + rn_err.message);
+      send_reply({{"ok", false}, {"errno", e}, {"error", rn_err.message}});
+      return;
+    }
+    ctx.cache.invalidate(norm.value);
+    ctx.cache.invalidate(norm_new.value);
+    ctx.meta_erase(norm.value);
+    ctx.meta_erase(norm_new.value);
+    log_rpc(op, norm.value, true, 0, "rename_to=" + norm_new.value);
+    send_reply({{"ok", true}});
+    return;
+  }
+
   if (op == "write_stage") {
     auto put_res = ctx.cache.put(norm.value, req.binary_data);
     if (!put_res.ok()) {
@@ -1601,12 +1827,12 @@ int main(int argc, char** argv) {
 
     std::cout << "smoke ping: ok mounts=" << ctx.mounts.size()
               << " vault_unlocked=" << (ctx.vault.is_unlocked() ? "yes" : "no") << "\n";
-    if (!cratebridge::vfs::is_disallowed_remote_op("unlink") ||
-        !cratebridge::vfs::is_disallowed_remote_op("rename")) {
+    if (!cratebridge::vfs::is_disallowed_remote_op("move") ||
+        !cratebridge::vfs::is_disallowed_remote_op("delete")) {
       std::cerr << "smoke EROFS guard FAILED\n";
       return 1;
     }
-    std::cout << "smoke ro-guard: ok (unlink/rename -> EROFS)\n";
+    std::cout << "smoke ro-guard: ok (move/delete -> EROFS)\n";
 
     std::cout << "smoke list /: ";
     for (std::size_t i = 0; i < ctx.mounts.size(); ++i) {

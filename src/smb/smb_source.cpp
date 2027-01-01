@@ -528,6 +528,7 @@ Error map_smb_open_error(const std::string& err, bool overwrite,
     return Error::make(ErrorCode::PermissionDenied, err, false, label, op);
   }
   if (upper.find("NOT_FOUND") != std::string::npos ||
+      upper.find("NO SUCH") != std::string::npos ||
       upper.find("NO_SUCH") != std::string::npos ||
       upper.find("BAD_NETWORK") != std::string::npos ||
       upper.find("OBJECT_PATH") != std::string::npos ||
@@ -730,6 +731,76 @@ Error SmbSource::create_directory(const Node& parent_dir, const std::string& dir
     return map_smb_open_error(err, false, label_, "create_directory");
   }
   return Error::success();
+}
+
+Error SmbSource::unlink_file(const Node& node) {
+  if (!ctx_ || auth_ != AuthState::Ready) {
+    return Error::make(ErrorCode::AuthFailed, "SMB source not connected");
+  }
+  auto norm = normalize_relative_path(node.id);
+  if (!norm.ok() || norm.value.empty()) {
+    return Error::make(ErrorCode::InvalidPath, "Invalid SMB unlink target");
+  }
+  int rc = smb2_unlink(ctx_, to_smb_path(norm.value).c_str());
+  if (rc < 0) {
+    if (rc == -ENOENT) return Error::make(ErrorCode::NotFound, "Remote file not found");
+    std::string err = format_errno_message(rc, smb2_get_error(ctx_));
+    return map_smb_open_error(err, true, label_, "unlink_file");
+  }
+  return Error::success();
+}
+
+Error SmbSource::remove_directory(const Node& node) {
+  if (!ctx_ || auth_ != AuthState::Ready) {
+    return Error::make(ErrorCode::AuthFailed, "SMB source not connected");
+  }
+  auto norm = normalize_relative_path(node.id);
+  if (!norm.ok() || norm.value.empty()) {
+    return Error::make(ErrorCode::InvalidPath, "Invalid SMB rmdir target");
+  }
+  int rc = smb2_rmdir(ctx_, to_smb_path(norm.value).c_str());
+  if (rc < 0) {
+    if (rc == -ENOENT) return Error::make(ErrorCode::NotFound, "Remote directory not found");
+    std::string err = format_errno_message(rc, smb2_get_error(ctx_));
+    return map_smb_open_error(err, true, label_, "remove_directory");
+  }
+  return Error::success();
+}
+
+Error SmbSource::rename_path(const Node& old_node, const std::string& new_rel_path) {
+  if (!ctx_ || auth_ != AuthState::Ready) {
+    return Error::make(ErrorCode::AuthFailed, "SMB source not connected");
+  }
+  auto old_norm = normalize_relative_path(old_node.id);
+  auto new_norm = normalize_relative_path(new_rel_path);
+  if (!old_norm.ok() || old_norm.value.empty() || !new_norm.ok() || new_norm.value.empty()) {
+    return Error::make(ErrorCode::InvalidPath, "Invalid SMB rename path");
+  }
+  const std::string old_smb = to_smb_path(old_norm.value);
+  const std::string new_smb = to_smb_path(new_norm.value);
+  int rc = smb2_rename(ctx_, old_smb.c_str(), new_smb.c_str());
+  if (rc == 0) return Error::success();
+  if (rc == -ENOENT) return Error::make(ErrorCode::NotFound, "Rename source not found");
+
+  std::string err = format_errno_message(rc, smb2_get_error(ctx_));
+  std::string upper = err;
+  std::transform(upper.begin(), upper.end(), upper.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+  const bool collision = (rc == -EEXIST) ||
+                         (upper.find("EXISTS") != std::string::npos) ||
+                         (upper.find("COLLISION") != std::string::npos);
+  if (collision) {
+    // Match POSIX rename overwrite semantics when destination is an existing non-dir file.
+    struct smb2_stat_64 st{};
+    if (smb2_stat(ctx_, new_smb.c_str(), &st) == 0 && st.smb2_type != SMB2_TYPE_DIRECTORY) {
+      if (smb2_unlink(ctx_, new_smb.c_str()) == 0) {
+        int rc2 = smb2_rename(ctx_, old_smb.c_str(), new_smb.c_str());
+        if (rc2 == 0) return Error::success();
+        err = format_errno_message(rc2, smb2_get_error(ctx_));
+      }
+    }
+  }
+  return map_smb_open_error(err, true, label_, "rename_path");
 }
 
 }  // namespace cratebridge

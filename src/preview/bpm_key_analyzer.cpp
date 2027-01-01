@@ -50,6 +50,29 @@ double BpmKeyAnalyzer::semitone_shift_between(const std::string& orig_key,
   return static_cast<double>(diff);
 }
 
+std::string BpmKeyAnalyzer::transpose_key_name(const std::string& orig_key,
+                                               double semitones) {
+  if (orig_key.empty()) return "";
+  const int semi = static_cast<int>(std::llround(semitones));
+  if (semi == 0) return orig_key;
+  const int pc = key_to_semitone(orig_key);
+  if (pc < 0) return "";
+  std::size_t pos = 1;
+  if (pos < orig_key.size() && (orig_key[pos] == '#' || orig_key[pos] == 'b' || orig_key[pos] == 'B')) {
+    ++pos;
+  }
+  while (pos < orig_key.size() && orig_key[pos] == ' ') ++pos;
+  std::string tail;
+  for (; pos < orig_key.size(); ++pos) {
+    tail.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(orig_key[pos]))));
+  }
+  const bool is_minor = (!tail.empty() && tail[0] == 'm' && tail.rfind("maj", 0) != 0);
+  const int new_pc = ((pc + semi) % 12 + 12) % 12;
+  static const char* const kKeyNames[12] = {
+      "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+  return std::string(kKeyNames[new_pc]) + (is_minor ? "m" : "");
+}
+
 namespace {
 
 bool parse_bpm_from_filename(const std::string& name, double& out_bpm) {

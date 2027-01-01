@@ -1032,11 +1032,11 @@ void test_vault_controls_ui_web_and_kit_builder() {
     CHECK(!vfs::is_vfs_path("/tmp/cratebridge-vfs-other/a.wav"));
     CHECK(vfs::strip_vfs_prefix("/tmp/cratebridge-vfs/smb-1/kick.wav").value == "smb-1/kick.wav");
     CHECK(!vfs::strip_vfs_prefix("/tmp/cratebridge-vfs/../etc/passwd").ok());
-    CHECK(vfs::is_disallowed_remote_op("rename"));
+    CHECK(!vfs::is_disallowed_remote_op("rename"));
     CHECK(vfs::is_disallowed_remote_op("move"));
-    CHECK(vfs::is_disallowed_remote_op("unlink"));
+    CHECK(!vfs::is_disallowed_remote_op("unlink"));
     CHECK(vfs::is_disallowed_remote_op("delete"));
-    CHECK(vfs::is_disallowed_remote_op("rmdir"));
+    CHECK(!vfs::is_disallowed_remote_op("rmdir"));
     CHECK(!vfs::is_disallowed_remote_op("open"));
     CHECK(!vfs::is_disallowed_remote_op("mkdir"));
     CHECK(!vfs::is_disallowed_remote_op("upload_file"));
@@ -4186,9 +4186,68 @@ void test_new_folder_stem_trim_and_bank3() {
     CHECK(!ui.adjust_selected_stem_end(-1));
     CHECK(!ui.adjust_selected_stem_zoom(1));
 
+    // BpmKeyAnalyzer::transpose_key_name (minor preservation, sharp naming, 0-shift passthrough).
+    CHECK(BpmKeyAnalyzer::transpose_key_name("Am", 3.0) == "Cm");
+    CHECK(BpmKeyAnalyzer::transpose_key_name("Dm", -2.0) == "Cm");
+    CHECK(BpmKeyAnalyzer::transpose_key_name("C", 1.0) == "C#");
+    CHECK(BpmKeyAnalyzer::transpose_key_name("Bb", 0.0) == "Bb");
+    CHECK(BpmKeyAnalyzer::transpose_key_name("F#m", -3.0) == "D#m");
+    CHECK(BpmKeyAnalyzer::transpose_key_name("", 2.0).empty());
+
     // Toggle Next bank wraps Bank 3 -> Bank 1.
     ui.toggle_qlink_bank();
     CHECK(ui.qlink_bank() == QLinkBank::Bank1);
+    ui.open_qlink_overlay_for_test();
+    CHECK(ui.qlink_bank_label_text_for_test() == "Bank 1");
+    ui.toggle_qlink_bank();
+    ui.open_qlink_overlay_for_test();
+    CHECK(ui.qlink_bank_label_text_for_test() == "Bank 2");
+    ui.toggle_qlink_bank();
+    ui.open_qlink_overlay_for_test();
+    CHECK(ui.qlink_bank_label_text_for_test() == "Bank 3");
+    ui.toggle_qlink_bank();
+
+    // Live transposed key readout reflects Warp / Key to C / Pitch independently of BPM.
+    SampleMusicalInfo ki;
+    ki.bpm = 120.0;
+    ki.bpm_confidence = 0.9f;
+    ki.bpm_source = ValueSource::Metadata;
+    ki.key = "Am";
+    ki.key_confidence = 0.9f;
+    ki.key_source = ValueSource::Metadata;
+    ui.set_stems_source_info_for_test(ki);
+    CHECK(ui.detected_key_readout_for_test() == "Am");
+    st.settings.warp.bpm_warp_enabled = true;
+    st.settings.warp.pitch_warp_enabled = true;
+    st.settings.warp.target_key = "C";
+    CHECK(ui.detected_key_readout_for_test() == "Cm");
+    ui.handle_control_event(MappedEvent{ControlAction::AdjustPitchSemi, 2, false});
+    CHECK(ui.detected_key_readout_for_test() == "Dm");
+    st.settings.warp.target_bpm = 140.0;  // BPM must not affect transposed key
+    CHECK(ui.detected_key_readout_for_test() == "Dm");
+    st.settings.warp.bpm_warp_enabled = false;
+    CHECK(ui.detected_key_readout_for_test() == "Am");
+
+    // Modal New Folder "Create" label + Cancel back + remembered last folder + kb select/clear.
+    ui.open_copy_dest_folder_for_test((tmp / "drv").string(), "User", "Exports");
+    ui.begin_copy_dest_new_folder();
+    CHECK(ui.copy_here_btn_text_for_test() == "Create");
+    ui.cancel_copy_dest_new_folder();
+    CHECK(ui.copy_here_btn_text_for_test() == "Copy here");
+    ui.open_copy_name_keyboard_for_test();
+    ui.click_kb_clear_for_test();
+    CHECK(!ui.kb_select_all_pending_for_test());
+    CHECK(ui.kb_input_bar_text_for_test().empty());
+    ui.hide_keyboard_for_test();
+
+    // Remembered last folder restores into "User / Exports" across modal reopen.
+    st.settings.favorites.clear();
+    ui.cancel_copy_dest_modal();
+    ui.open_copy_dest_folder_for_test((tmp / "drv").string(), "User", "Exports");
+    ui.record_last_save_dest_for_test();
+    CHECK(st.settings.browse_spots.count("save_dest:__last__") == 1);
+    CHECK(st.settings.browse_spots.at("save_dest:__last__").dir_id.find("Exports") !=
+          std::string::npos);
 
     ui.shutdown();
     drm.shutdown();

@@ -214,22 +214,71 @@ std::string format_audio_meta_short(const AudioMetadata& m) {
   return std::string(buf);
 }
 
-// Custom numeric / IP keyboard map (includes '.' directly for IPv4 entry).
-const char* const kIpNumberMap[] = {
-    "1", "2", "3", LV_SYMBOL_BACKSPACE, "\n",
-    "4", "5", "6", "abc", "\n",
-    "7", "8", "9", "-", "\n",
-    LV_SYMBOL_CLOSE, "0", ".", LV_SYMBOL_OK, ""
+// Stock MPC-style keyboard layouts (alpha lower, alpha upper, #123 symbols/digits).
+const char* const kMpcKbLcMap[] = {
+    "q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "\n",
+    "a", "s", "d", "f", "g", "h", "j", "k", "l", "\n",
+    LV_SYMBOL_UP, "z", "x", "c", "v", "b", "n", "m", LV_SYMBOL_BACKSPACE, "\n",
+    "#123", LV_SYMBOL_CLOSE, " ", "", ""
 };
-const lv_buttonmatrix_ctrl_t kIpNumberCtrl[] = {
+const lv_buttonmatrix_ctrl_t kMpcKbLcCtrl[] = {
     static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
-    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(2),
     static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
-    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(2),
     static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
-    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(2),
     static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
-    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(2),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(2 | LV_BUTTONMATRIX_CTRL_CHECKED | LV_BUTTONMATRIX_CTRL_NO_REPEAT),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(2 | LV_BUTTONMATRIX_CTRL_CHECKED),
+    static_cast<lv_buttonmatrix_ctrl_t>(2 | LV_BUTTONMATRIX_CTRL_CHECKED | LV_BUTTONMATRIX_CTRL_NO_REPEAT),
+    static_cast<lv_buttonmatrix_ctrl_t>(1 | LV_BUTTONMATRIX_CTRL_CHECKED | LV_BUTTONMATRIX_CTRL_NO_REPEAT),
+    static_cast<lv_buttonmatrix_ctrl_t>(5),
+    static_cast<lv_buttonmatrix_ctrl_t>(2 | LV_BUTTONMATRIX_CTRL_HIDDEN),
+};
+
+const char* const kMpcKbUcMap[] = {
+    "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "\n",
+    "A", "S", "D", "F", "G", "H", "J", "K", "L", "\n",
+    LV_SYMBOL_DOWN, "Z", "X", "C", "V", "B", "N", "M", LV_SYMBOL_BACKSPACE, "\n",
+    "#123", LV_SYMBOL_CLOSE, " ", "", ""
+};
+
+const char* const kMpcKbSpecMap[] = {
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "\n",
+    "-", "_", ".", "/", "\\", ":", "*", "?", "\"", "@", "\n",
+    "!", "#", "$", "&", "(", ")", "<", ">", "|", LV_SYMBOL_BACKSPACE, "\n",
+    "ABCD", "+", "=", " ", LV_SYMBOL_CLOSE, "", ""
+};
+const lv_buttonmatrix_ctrl_t kMpcKbSpecCtrl[] = {
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(1 | LV_BUTTONMATRIX_CTRL_CHECKED),
+    static_cast<lv_buttonmatrix_ctrl_t>(2 | LV_BUTTONMATRIX_CTRL_CHECKED | LV_BUTTONMATRIX_CTRL_NO_REPEAT),
+    static_cast<lv_buttonmatrix_ctrl_t>(1), static_cast<lv_buttonmatrix_ctrl_t>(1),
+    static_cast<lv_buttonmatrix_ctrl_t>(3),
+    static_cast<lv_buttonmatrix_ctrl_t>(1 | LV_BUTTONMATRIX_CTRL_CHECKED | LV_BUTTONMATRIX_CTRL_NO_REPEAT),
+    static_cast<lv_buttonmatrix_ctrl_t>(2 | LV_BUTTONMATRIX_CTRL_HIDDEN),
 };
 
 const char* node_symbol(const Node& n, bool is_playing_here) {
@@ -298,6 +347,7 @@ lv_obj_t* make_lbl(lv_obj_t* parent, const char* text, std::uint32_t color) {
 
 void style_textarea(lv_obj_t* ta) {
   lv_textarea_set_one_line(ta, true);
+  lv_textarea_set_text_selection(ta, true);
   lv_obj_set_scroll_dir(ta, LV_DIR_HOR);
   lv_obj_set_style_bg_color(ta, lv_color_hex(kColPanel), 0);
   lv_obj_set_style_bg_opa(ta, LV_OPA_COVER, 0);
@@ -310,6 +360,11 @@ void style_textarea(lv_obj_t* ta) {
   lv_obj_set_style_pad_hor(ta, 10, 0);
   lv_obj_set_style_pad_ver(ta, 6, 0);
   lv_obj_set_style_text_color(ta, lv_color_hex(kColMuted), LV_PART_TEXTAREA_PLACEHOLDER);
+  if (lv_obj_t* lbl = lv_textarea_get_label(ta)) {
+    lv_obj_set_style_bg_color(lbl, lv_color_hex(kColAccent), LV_PART_SELECTED);
+    lv_obj_set_style_bg_opa(lbl, LV_OPA_70, LV_PART_SELECTED);
+    lv_obj_set_style_text_color(lbl, lv_color_hex(0xFFFFFF), LV_PART_SELECTED);
+  }
 
   // Crisp, stable blinking cursor (zero vertical jump).
   lv_obj_set_style_border_width(ta, 2, LV_PART_CURSOR | LV_STATE_FOCUSED);
@@ -2590,13 +2645,6 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   stems_wave_panel_ = swf;
 
   // Stems Controls Row
-  lv_obj_t* bk_b = make_btn(ps, "Bank 1", 86, 38, kColBtn, [](lv_event_t* e) {
-    static_cast<AppUi*>(lv_event_get_user_data(e))->toggle_qlink_bank();
-  }, this);
-  lv_obj_align(bk_b, LV_ALIGN_TOP_LEFT, 0, 170);
-  stems_bank_btn_ = bk_b;
-  stems_bank_btn_label_ = lv_obj_get_child(bk_b, 0);
-
   lv_obj_t* algo_dd = lv_dropdown_create(ps);
   lv_obj_set_size(algo_dd, 230, 38);
   lv_obj_set_style_bg_color(algo_dd, lv_color_hex(kColCard), 0);
@@ -2604,7 +2652,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_style_border_width(algo_dd, 1, 0);
   lv_obj_set_style_border_color(algo_dd, lv_color_hex(kColBorder), 0);
   lv_obj_set_style_radius(algo_dd, 5, 0);
-  lv_obj_align(algo_dd, LV_ALIGN_TOP_LEFT, 94, 170);
+  lv_obj_align(algo_dd, LV_ALIGN_TOP_LEFT, 0, 170);
   lv_obj_add_event_cb(algo_dd, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
     auto* dd = static_cast<lv_obj_t*>(lv_event_get_target(e));
@@ -2622,7 +2670,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_t* mod_b = make_btn(ps, "Models", 84, 38, kColCard, [](lv_event_t* e) {
     static_cast<AppUi*>(lv_event_get_user_data(e))->show_stems_models_modal();
   }, this);
-  lv_obj_align(mod_b, LV_ALIGN_TOP_LEFT, 332, 170);
+  lv_obj_align(mod_b, LV_ALIGN_TOP_LEFT, 238, 170);
   stems_models_btn_ = mod_b;
 
   lv_obj_t* ql_b = make_btn(ps, "Quality: Fast", 116, 38, kColBtn, [](lv_event_t* e) {
@@ -2634,7 +2682,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     if (!self->stems_outputs_.empty()) self->stems_need_reseparate_ = true;
     self->update_stems_controls_ui();
   }, this);
-  lv_obj_align(ql_b, LV_ALIGN_TOP_LEFT, 424, 170);
+  lv_obj_align(ql_b, LV_ALIGN_TOP_LEFT, 330, 170);
   stems_quality_btn_ = ql_b;
   stems_quality_btn_label_ = lv_obj_get_child(ql_b, 0);
 
@@ -2648,7 +2696,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_style_bg_color(sp_bar, lv_color_hex(kColAccent), LV_PART_INDICATOR);
   lv_obj_set_style_bg_opa(sp_bar, LV_OPA_COVER, LV_PART_INDICATOR);
   lv_obj_set_style_radius(sp_bar, 4, LV_PART_INDICATOR);
-  lv_obj_align(sp_bar, LV_ALIGN_TOP_LEFT, 548, 176);
+  lv_obj_align(sp_bar, LV_ALIGN_TOP_LEFT, 454, 176);
   lv_obj_set_hidden(sp_bar, true);
   stems_prog_bar_ = sp_bar;
 
@@ -2656,7 +2704,7 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_size(sp_lbl, 220, 20);
   lv_label_set_long_mode(sp_lbl, LV_LABEL_LONG_MODE_DOTS);
   lv_obj_set_style_text_font(sp_lbl, &lv_font_montserrat_14, 0);
-  lv_obj_align(sp_lbl, LV_ALIGN_TOP_LEFT, 548, 188);
+  lv_obj_align(sp_lbl, LV_ALIGN_TOP_LEFT, 454, 188);
   stems_prog_lbl_ = sp_lbl;
 
   lv_obj_t* can_b = make_btn(ps, "Cancel", 84, 38, kColDanger, [](lv_event_t* e) {
@@ -3060,7 +3108,14 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   modal_copy_folder_ta_ = cd_folder_ta;
 
   lv_obj_t* cd_cancel = make_btn(cd, "Cancel", 140, 44, kColPanel, [](lv_event_t* e) {
-    static_cast<AppUi*>(lv_event_get_user_data(e))->hide_copy_dest_modal();
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    if (!self) return;
+    if (self->copy_creating_folder_) {
+      self->cancel_copy_dest_new_folder();
+      self->rebuild_copy_dest_modal_contents();
+      return;
+    }
+    self->hide_copy_dest_modal();
   }, this);
   lv_obj_align(cd_cancel, LV_ALIGN_BOTTOM_LEFT, 0, 0);
 
@@ -3075,7 +3130,13 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   modal_copy_vault_chk_ = cd_vchk;
 
   lv_obj_t* cd_here = make_btn(cd, "Copy here", 160, 44, kColAccent, [](lv_event_t* e) {
-    static_cast<AppUi*>(lv_event_get_user_data(e))->commit_copy_here();
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    if (!self) return;
+    if (self->copy_creating_folder_) {
+      self->commit_copy_dest_new_folder();
+      return;
+    }
+    self->commit_copy_here();
   }, this);
   lv_obj_align(cd_here, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
   lv_obj_set_hidden(cd_here, true);
@@ -3491,6 +3552,12 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_set_hidden(ql_ov, true);
   qlink_overlay_ = ql_ov;
 
+  lv_obj_t* qb_lbl = make_lbl(ql_ov, "Bank 1", kColAccent);
+  lv_obj_set_floating(qb_lbl, true);
+  lv_obj_set_style_text_font(qb_lbl, &lv_font_montserrat_14, 0);
+  lv_obj_align(qb_lbl, LV_ALIGN_TOP_LEFT, 2, 0);
+  qlink_bank_label_ = qb_lbl;
+
   auto make_qlink_dial = [&](const char* title, int min_v, int max_v, int init_v,
                              lv_event_cb_t cb, void** out_title,
                              void** out_arc, void** out_val) {
@@ -3789,81 +3856,303 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
     self->update_transport_labels();
   }, &qlink_title_4_, &qlink_vol_arc_, &qlink_vol_val_);
 
-  // ---------------- TOUCH ON-SCREEN KEYBOARD (360 px + IP toolbar) ----------------
-  lv_obj_t* kbt = lv_obj_create(scr);
-  lv_obj_set_size(kbt, W, 44);
-  lv_obj_align(kbt, LV_ALIGN_BOTTOM_MID, 0, -360);
-  lv_obj_set_style_bg_color(kbt, lv_color_hex(kColPanel), 0);
-  lv_obj_set_style_border_width(kbt, 1, 0);
-  lv_obj_set_style_border_side(kbt, LV_BORDER_SIDE_TOP, 0);
-  lv_obj_set_style_border_color(kbt, lv_color_hex(kColBorder), 0);
-  lv_obj_set_style_radius(kbt, 0, 0);
-  lv_obj_set_style_pad_hor(kbt, 12, 0);
-  lv_obj_set_style_pad_ver(kbt, 4, 0);
-  lv_obj_set_scrollable(kbt, false);
-  lv_obj_set_hidden(kbt, true);
+  // ---------------- TOUCH ON-SCREEN KEYBOARD (Stock MPC Style, y=396..800) ----------------
+  lv_obj_t* kbp = lv_obj_create(scr);
+  lv_obj_set_size(kbp, W, 404);
+  lv_obj_align(kbp, LV_ALIGN_BOTTOM_MID, 0, 0);
+  lv_obj_set_style_bg_color(kbp, lv_color_hex(0x141518), 0);
+  lv_obj_set_style_bg_opa(kbp, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(kbp, 1, 0);
+  lv_obj_set_style_border_side(kbp, LV_BORDER_SIDE_TOP, 0);
+  lv_obj_set_style_border_color(kbp, lv_color_hex(0x2A2D34), 0);
+  lv_obj_set_style_radius(kbp, 0, 0);
+  lv_obj_set_style_pad_all(kbp, 8, 0);
+  lv_obj_set_scrollable(kbp, false);
+  lv_obj_set_hidden(kbp, true);
+  kb_panel_ = kbp;
 
-  lv_obj_t* num_btn = make_btn(kbt, "123 / IP", 120, 34, kColCard, [](lv_event_t* e) {
+  // Integrated full-width taller light input bar + circular 'x' clear button
+  lv_obj_t* kbin_wrap = lv_obj_create(kbp);
+  lv_obj_set_size(kbin_wrap, W - 16, 54);
+  lv_obj_align(kbin_wrap, LV_ALIGN_TOP_LEFT, 0, 0);
+  lv_obj_set_style_bg_color(kbin_wrap, lv_color_hex(0xE6E8EC), 0);
+  lv_obj_set_style_bg_opa(kbin_wrap, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(kbin_wrap, 0, 0);
+  lv_obj_set_style_radius(kbin_wrap, 6, 0);
+  lv_obj_set_style_pad_all(kbin_wrap, 0, 0);
+  lv_obj_set_scrollable(kbin_wrap, false);
+
+  lv_obj_t* kbin_ta = lv_textarea_create(kbin_wrap);
+  lv_textarea_set_one_line(kbin_ta, true);
+  lv_textarea_set_text_selection(kbin_ta, true);
+  lv_obj_set_size(kbin_ta, W - 76, 46);
+  lv_obj_align(kbin_ta, LV_ALIGN_LEFT_MID, 10, 0);
+  lv_obj_set_style_bg_opa(kbin_ta, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(kbin_ta, 0, 0);
+  lv_obj_set_style_text_color(kbin_ta, lv_color_hex(0x141518), 0);
+  lv_obj_set_style_text_font(kbin_ta, &lv_font_montserrat_20, 0);
+  lv_obj_set_style_pad_ver(kbin_ta, 8, 0);
+  lv_obj_set_style_pad_hor(kbin_ta, 2, 0);
+  lv_obj_set_style_bg_opa(kbin_ta, LV_OPA_TRANSP, LV_PART_CURSOR);
+  lv_obj_set_style_border_width(kbin_ta, 2, LV_PART_CURSOR);
+  lv_obj_set_style_border_side(kbin_ta, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR);
+  lv_obj_set_style_border_color(kbin_ta, lv_color_hex(0x141518), LV_PART_CURSOR);
+  if (lv_obj_t* klbl = lv_textarea_get_label(kbin_ta)) {
+    lv_obj_set_style_bg_color(klbl, lv_color_hex(kColAccent), LV_PART_SELECTED);
+    lv_obj_set_style_bg_opa(klbl, LV_OPA_40, LV_PART_SELECTED);
+  }
+  lv_obj_set_clickable(kbin_ta, false);
+  kb_input_ta_ = kbin_ta;
+
+  lv_obj_t* kb_clr = lv_button_create(kbin_wrap);
+  lv_obj_set_size(kb_clr, 36, 36);
+  lv_obj_align(kb_clr, LV_ALIGN_RIGHT_MID, -10, 0);
+  lv_obj_set_style_bg_color(kb_clr, lv_color_hex(0xB8BDC6), 0);
+  lv_obj_set_style_bg_color(kb_clr, lv_color_hex(0x9AA0AA), LV_STATE_PRESSED);
+  lv_obj_set_style_border_width(kb_clr, 0, 0);
+  lv_obj_set_style_radius(kb_clr, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_shadow_width(kb_clr, 0, 0);
+  lv_obj_t* kb_clr_lbl = lv_label_create(kb_clr);
+  lv_label_set_text(kb_clr_lbl, LV_SYMBOL_CLOSE);
+  lv_obj_set_style_text_color(kb_clr_lbl, lv_color_hex(0x141518), 0);
+  lv_obj_set_style_text_font(kb_clr_lbl, &lv_font_montserrat_16, 0);
+  lv_obj_center(kb_clr_lbl);
+  lv_obj_add_event_cb(kb_clr, [](lv_event_t* e) {
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-    if (self->keyboard_) {
-      lv_keyboard_set_mode(static_cast<lv_obj_t*>(self->keyboard_), LV_KEYBOARD_MODE_NUMBER);
+    if (!self || !self->keyboard_) return;
+    lv_obj_t* ta = lv_keyboard_get_textarea(static_cast<lv_obj_t*>(self->keyboard_));
+    self->kb_select_all_pending_ = false;
+    if (ta) {
+      lv_textarea_set_text(ta, "");
+      lv_textarea_clear_selection(ta);
     }
-  }, this);
-  lv_obj_align(num_btn, LV_ALIGN_LEFT_MID, 0, 0);
+    self->sync_kb_input_bar();
+  }, LV_EVENT_CLICKED, this);
+  kb_clear_btn_ = kb_clr;
 
-  lv_obj_t* abc_btn = make_btn(kbt, "ABC", 90, 34, kColCard, [](lv_event_t* e) {
-    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-    if (self->keyboard_) {
-      lv_keyboard_set_mode(static_cast<lv_obj_t*>(self->keyboard_), LV_KEYBOARD_MODE_TEXT_LOWER);
-    }
-  }, this);
-  lv_obj_align_to(abc_btn, num_btn, LV_ALIGN_OUT_RIGHT_MID, 8, 0);
-
-  lv_obj_t* hide_btn = make_btn(kbt, LV_SYMBOL_CLOSE " Hide", 104, 34, kColCard, [](lv_event_t* e) {
-    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-    if (self && self->copy_creating_folder_) self->cancel_copy_dest_new_folder();
-    else if (self) self->hide_keyboard();
-  }, this);
-  lv_obj_align(hide_btn, LV_ALIGN_RIGHT_MID, 0, 0);
-  kb_toolbar_ = kbt;
-
-  lv_obj_t* kb = lv_keyboard_create(scr);
-  lv_obj_set_size(kb, W, 360);
+  lv_obj_t* kb = lv_keyboard_create(kbp);
+  lv_obj_set_size(kb, W - 16, 326);
   lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, 0);
-  lv_obj_set_style_bg_color(kb, lv_color_hex(kColBg), 0);
-  lv_obj_set_style_bg_color(kb, lv_color_hex(kColCard), LV_PART_ITEMS);
-  lv_obj_set_style_bg_color(kb, lv_color_hex(kColPressed), LV_PART_ITEMS | LV_STATE_PRESSED);
-  lv_obj_set_style_text_color(kb, lv_color_hex(kColText), LV_PART_ITEMS);
-  lv_obj_set_style_border_width(kb, 1, LV_PART_ITEMS);
-  lv_obj_set_style_border_color(kb, lv_color_hex(kColBorder), LV_PART_ITEMS);
+  lv_obj_set_style_bg_color(kb, lv_color_hex(0x141518), 0);
+  lv_obj_set_style_bg_opa(kb, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(kb, 0, 0);
+  lv_obj_set_style_pad_all(kb, 0, 0);
+  lv_obj_set_style_pad_row(kb, 7, 0);
+  lv_obj_set_style_pad_column(kb, 7, 0);
+  lv_obj_set_style_bg_color(kb, lv_color_hex(0x2C3036), LV_PART_ITEMS);
+  lv_obj_set_style_bg_color(kb, lv_color_hex(0x464B54), LV_PART_ITEMS | LV_STATE_PRESSED);
+  lv_obj_set_style_bg_color(kb, lv_color_hex(0x202328), LV_PART_ITEMS | LV_STATE_CHECKED);
+  lv_obj_set_style_bg_color(kb, lv_color_hex(0x1F2227), LV_PART_ITEMS | LV_STATE_DISABLED);
+  lv_obj_set_style_opa(kb, LV_OPA_40, LV_PART_ITEMS | LV_STATE_DISABLED);
+  lv_obj_set_style_text_color(kb, lv_color_hex(0xFFFFFF), LV_PART_ITEMS);
+  lv_obj_set_style_text_color(kb, lv_color_hex(0x707580), LV_PART_ITEMS | LV_STATE_DISABLED);
+  lv_obj_set_style_border_width(kb, 0, LV_PART_ITEMS);
+  lv_obj_set_style_shadow_width(kb, 0, LV_PART_ITEMS);
   lv_obj_set_style_text_font(kb, &lv_font_montserrat_24, LV_PART_ITEMS);
-  lv_obj_set_style_radius(kb, 3, LV_PART_ITEMS);
-  lv_obj_set_style_pad_row(kb, 8, 0);
-  lv_obj_set_style_pad_column(kb, 8, 0);
-  lv_keyboard_set_map(kb, LV_KEYBOARD_MODE_NUMBER, kIpNumberMap, kIpNumberCtrl);
-  lv_obj_set_hidden(kb, true);
+  lv_obj_set_style_radius(kb, 5, LV_PART_ITEMS);
+  lv_keyboard_set_map(kb, LV_KEYBOARD_MODE_TEXT_LOWER, kMpcKbLcMap, kMpcKbLcCtrl);
+  lv_keyboard_set_map(kb, LV_KEYBOARD_MODE_TEXT_UPPER, kMpcKbUcMap, kMpcKbLcCtrl);
+  lv_keyboard_set_map(kb, LV_KEYBOARD_MODE_SPECIAL, kMpcKbSpecMap, kMpcKbSpecCtrl);
+  lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_LOWER);
+  lv_obj_remove_event_cb(kb, lv_keyboard_def_event_cb);
   lv_obj_add_event_cb(kb, [](lv_event_t* e) {
     lv_event_code_t code = lv_event_get_code(e);
     auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
-    if (!self) return;
-    if (code == LV_EVENT_READY) {
-      lv_obj_t* ta = self->keyboard_
-                         ? lv_keyboard_get_textarea(static_cast<lv_obj_t*>(self->keyboard_))
-                         : nullptr;
-      if (ta && ta == self->modal_copy_folder_ta_) {
-        self->commit_copy_dest_new_folder();
+    lv_obj_t* obj = static_cast<lv_obj_t*>(lv_event_get_current_target(e));
+    if (!self || !obj) return;
+    if (code == LV_EVENT_VALUE_CHANGED) {
+      const std::uint32_t btn_id = lv_buttonmatrix_get_selected_button(obj);
+      if (btn_id == LV_BUTTONMATRIX_BUTTON_NONE) return;
+      const char* txt = lv_buttonmatrix_get_button_text(obj, btn_id);
+      if (!txt || txt[0] == '\0') return;
+      if (std::strcmp(txt, "#123") == 0) {
+        lv_keyboard_set_mode(obj, LV_KEYBOARD_MODE_SPECIAL);
+        self->apply_keyboard_char_filters();
         return;
       }
-      self->hide_keyboard();
+      if (std::strcmp(txt, "ABCD") == 0) {
+        lv_keyboard_set_mode(obj, LV_KEYBOARD_MODE_TEXT_LOWER);
+        self->apply_keyboard_char_filters();
+        return;
+      }
+      if (std::strcmp(txt, LV_SYMBOL_UP) == 0) {
+        lv_keyboard_set_mode(obj, LV_KEYBOARD_MODE_TEXT_UPPER);
+        self->apply_keyboard_char_filters();
+        return;
+      }
+      if (std::strcmp(txt, LV_SYMBOL_DOWN) == 0) {
+        lv_keyboard_set_mode(obj, LV_KEYBOARD_MODE_TEXT_LOWER);
+        self->apply_keyboard_char_filters();
+        return;
+      }
+      if (std::strcmp(txt, LV_SYMBOL_CLOSE) == 0) {
+        if (self->copy_creating_folder_) self->cancel_copy_dest_new_folder();
+        else self->hide_keyboard();
+        return;
+      }
+      lv_obj_t* ta = lv_keyboard_get_textarea(obj);
+      if (!ta) return;
+      if (std::strcmp(txt, LV_SYMBOL_BACKSPACE) == 0) {
+        if (self->kb_select_all_pending_) {
+          lv_textarea_set_text(ta, "");
+          lv_textarea_clear_selection(ta);
+          self->kb_select_all_pending_ = false;
+        } else {
+          lv_textarea_delete_char(ta);
+        }
+        self->sync_kb_input_bar();
+        return;
+      }
+      if (self->kb_select_all_pending_) {
+        lv_textarea_set_text(ta, "");
+        lv_textarea_clear_selection(ta);
+        self->kb_select_all_pending_ = false;
+      }
+      lv_textarea_add_text(ta, txt);
+      self->sync_kb_input_bar();
     } else if (code == LV_EVENT_CANCEL) {
       if (self->copy_creating_folder_) self->cancel_copy_dest_new_folder();
       else self->hide_keyboard();
     }
   }, LV_EVENT_ALL, this);
   keyboard_ = kb;
+
+  // Crimson borderless DO IT confirm button aligned over the bottom-right 2/10 matrix slot
+  lv_obj_t* doit_b = lv_button_create(kbp);
+  lv_obj_set_size(doit_b, 246, 76);
+  lv_obj_align(doit_b, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+  lv_obj_set_style_bg_color(doit_b, lv_color_hex(kColAccent), 0);
+  lv_obj_set_style_bg_color(doit_b, lv_color_hex(0xB4122D), LV_STATE_PRESSED);
+  lv_obj_set_style_border_width(doit_b, 0, 0);
+  lv_obj_set_style_radius(doit_b, 5, 0);
+  lv_obj_set_style_shadow_width(doit_b, 0, 0);
+  lv_obj_t* doit_lbl = lv_label_create(doit_b);
+  lv_label_set_text(doit_lbl, "DO IT");
+  lv_obj_set_style_text_color(doit_lbl, lv_color_hex(0xFFFFFF), 0);
+  lv_obj_set_style_text_font(doit_lbl, &lv_font_montserrat_20, 0);
+  lv_obj_center(doit_lbl);
+  lv_obj_add_event_cb(doit_b, [](lv_event_t* e) {
+    auto* self = static_cast<AppUi*>(lv_event_get_user_data(e));
+    if (!self) return;
+    lv_obj_t* ta = self->keyboard_
+                       ? lv_keyboard_get_textarea(static_cast<lv_obj_t*>(self->keyboard_))
+                       : nullptr;
+    if (ta && ta == self->modal_copy_folder_ta_) {
+      self->commit_copy_dest_new_folder();
+      return;
+    }
+    self->hide_keyboard();
+  }, LV_EVENT_CLICKED, this);
 #else
   (void)width;
   (void)height;
+#endif
+}
+
+namespace {
+std::uint32_t utf8_char_count(const char* s) {
+  if (!s) return 0;
+  std::uint32_t n = 0;
+  while (*s) {
+    if ((static_cast<unsigned char>(*s) & 0xC0u) != 0x80u) ++n;
+    ++s;
+  }
+  return n;
+}
+}  // namespace
+
+void AppUi::sync_kb_input_bar() {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (!kb_input_ta_ || !keyboard_) return;
+  lv_obj_t* mirror = static_cast<lv_obj_t*>(kb_input_ta_);
+  lv_obj_t* ta = lv_keyboard_get_textarea(static_cast<lv_obj_t*>(keyboard_));
+  if (!ta) {
+    lv_textarea_set_text(mirror, "");
+    return;
+  }
+  const char* raw = lv_textarea_get_text(ta);
+  std::string disp = raw ? std::string(raw) : std::string{};
+  if (lv_textarea_get_password_mode(ta)) {
+    disp.assign(utf8_char_count(disp.c_str()), '*');
+  }
+  lv_textarea_set_text(mirror, disp.c_str());
+  lv_textarea_set_cursor_pos(mirror, lv_textarea_get_cursor_pos(ta));
+  if (lv_obj_t* ml = lv_textarea_get_label(mirror)) {
+    const std::uint32_t len = utf8_char_count(disp.c_str());
+    if (kb_select_all_pending_ && len > 0) {
+      lv_label_set_text_selection_start(ml, 0);
+      lv_label_set_text_selection_end(ml, len);
+    } else {
+      lv_label_set_text_selection_start(ml, LV_LABEL_TEXT_SELECTION_OFF);
+      lv_label_set_text_selection_end(ml, LV_LABEL_TEXT_SELECTION_OFF);
+    }
+  }
+#endif
+}
+
+void AppUi::apply_keyboard_char_filters() {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (!keyboard_) return;
+  lv_obj_t* kb = static_cast<lv_obj_t*>(keyboard_);
+  lv_buttonmatrix_clear_button_ctrl_all(kb, LV_BUTTONMATRIX_CTRL_DISABLED);
+  lv_obj_t* ta = lv_keyboard_get_textarea(kb);
+  const char* const* map = lv_buttonmatrix_get_map(kb);
+  if (!ta || !map) return;
+
+  const bool is_name = (ta == modal_copy_name_ta_ || ta == modal_copy_folder_ta_);
+  const bool is_bpm = (ta == modal_bpm_ta_);
+  const bool is_host = (ta == mount_host_ta_);
+  if (!is_name && !is_bpm && !is_host) return;
+
+  std::uint32_t btn_i = 0;
+  for (std::size_t mi = 0; map[mi] != nullptr && map[mi][0] != '\0'; ++mi) {
+    const char* txt = map[mi];
+    if (std::strcmp(txt, "\n") == 0) continue;
+    const bool is_ctrl =
+        (std::strcmp(txt, "#123") == 0 || std::strcmp(txt, "ABCD") == 0 ||
+         std::strcmp(txt, LV_SYMBOL_UP) == 0 || std::strcmp(txt, LV_SYMBOL_DOWN) == 0 ||
+         std::strcmp(txt, LV_SYMBOL_BACKSPACE) == 0 || std::strcmp(txt, LV_SYMBOL_CLOSE) == 0);
+    if (!is_ctrl && txt[1] == '\0') {
+      const unsigned char ch = static_cast<unsigned char>(txt[0]);
+      bool disable = false;
+      if (is_name) {
+        disable = (std::strchr("/\\:*?\"<>|", ch) != nullptr);
+      } else if (is_bpm) {
+        disable = !((ch >= '0' && ch <= '9') || ch == '.');
+      } else if (is_host) {
+        const bool ok_host = std::isalnum(ch) || ch == '.' || ch == '-' || ch == ':';
+        disable = !ok_host;
+      }
+      if (disable) {
+        lv_buttonmatrix_set_button_ctrl(kb, btn_i, LV_BUTTONMATRIX_CTRL_DISABLED);
+      }
+    }
+    ++btn_i;
+  }
+#endif
+}
+
+void AppUi::select_all_textarea_for_edit(void* textarea) {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (!textarea) return;
+  lv_obj_t* ta = static_cast<lv_obj_t*>(textarea);
+  const char* raw = lv_textarea_get_text(ta);
+  const std::uint32_t len = utf8_char_count(raw);
+  lv_textarea_set_cursor_pos(ta, LV_TEXTAREA_CURSOR_LAST);
+  lv_textarea_set_text_selection(ta, true);
+  if (lv_obj_t* lbl = lv_textarea_get_label(ta)) {
+    if (len > 0) {
+      lv_label_set_text_selection_start(lbl, 0);
+      lv_label_set_text_selection_end(lbl, len);
+      kb_select_all_pending_ = true;
+    } else {
+      lv_label_set_text_selection_start(lbl, LV_LABEL_TEXT_SELECTION_OFF);
+      lv_label_set_text_selection_end(lbl, LV_LABEL_TEXT_SELECTION_OFF);
+      kb_select_all_pending_ = false;
+    }
+  }
+#else
+  (void)textarea;
 #endif
 }
 
@@ -3873,14 +4162,21 @@ void AppUi::show_keyboard_for(void* textarea, bool prefer_numeric) {
   lv_obj_t* kb = static_cast<lv_obj_t*>(keyboard_);
   lv_obj_t* ta = static_cast<lv_obj_t*>(textarea);
   lv_keyboard_set_textarea(kb, ta);
-  lv_keyboard_set_mode(kb, prefer_numeric ? LV_KEYBOARD_MODE_NUMBER
+  lv_keyboard_set_mode(kb, prefer_numeric ? LV_KEYBOARD_MODE_SPECIAL
                                           : LV_KEYBOARD_MODE_TEXT_LOWER);
-  lv_obj_set_hidden(kb, false);
-  if (kb_toolbar_) {
-    lv_obj_set_hidden(static_cast<lv_obj_t*>(kb_toolbar_), false);
-    lv_obj_move_foreground(static_cast<lv_obj_t*>(kb_toolbar_));
+  apply_keyboard_char_filters();
+  if (kb_panel_) {
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(kb_panel_), false);
+    lv_obj_move_foreground(static_cast<lv_obj_t*>(kb_panel_));
   }
-  lv_obj_move_foreground(kb);
+  lv_obj_set_hidden(kb, false);
+
+  if (ta == modal_copy_name_ta_) {
+    select_all_textarea_for_edit(ta);
+  } else {
+    kb_select_all_pending_ = false;
+  }
+  sync_kb_input_bar();
 
   if ((ta == modal_copy_name_ta_ || ta == modal_copy_folder_ta_) && modal_copy_dest_) {
     lv_obj_t* cd = static_cast<lv_obj_t*>(modal_copy_dest_);
@@ -3907,11 +4203,16 @@ void AppUi::show_keyboard_for(void* textarea, bool prefer_numeric) {
 
 void AppUi::hide_keyboard() {
 #if CRATEBRIDGE_HAVE_LVGL
-  if (keyboard_) {
-    lv_obj_set_hidden(static_cast<lv_obj_t*>(keyboard_), true);
+  kb_select_all_pending_ = false;
+  if (kb_panel_) {
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(kb_panel_), true);
   }
-  if (kb_toolbar_) {
-    lv_obj_set_hidden(static_cast<lv_obj_t*>(kb_toolbar_), true);
+  if (keyboard_) {
+    lv_obj_t* kb = static_cast<lv_obj_t*>(keyboard_);
+    if (lv_obj_t* ta = lv_keyboard_get_textarea(kb)) {
+      lv_textarea_clear_selection(ta);
+    }
+    lv_obj_set_hidden(kb, true);
   }
   if (active_kb_panel_) {
     if (active_kb_panel_ == modal_copy_dest_) {
@@ -5164,6 +5465,50 @@ std::array<int, 4> AppUi::copy_dest_modal_layout_for_test() const {
 #endif
 }
 
+std::string AppUi::copy_here_btn_text_for_test() const {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (!modal_copy_here_btn_) return {};
+  lv_obj_t* lbl = lv_obj_get_child(static_cast<lv_obj_t*>(modal_copy_here_btn_), 0);
+  const char* s = lbl ? lv_label_get_text(lbl) : nullptr;
+  return s ? std::string(s) : std::string{};
+#else
+  return {};
+#endif
+}
+
+std::string AppUi::kb_input_bar_text_for_test() const {
+#if CRATEBRIDGE_HAVE_LVGL
+  return kb_input_ta_ ? ta_text(kb_input_ta_) : std::string{};
+#else
+  return {};
+#endif
+}
+
+void AppUi::click_kb_clear_for_test() {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (kb_clear_btn_) {
+    lv_obj_send_event(static_cast<lv_obj_t*>(kb_clear_btn_), LV_EVENT_CLICKED, nullptr);
+  }
+#endif
+}
+
+std::string AppUi::qlink_bank_label_text_for_test() const {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (!qlink_bank_label_) return {};
+  const char* s = lv_label_get_text(static_cast<lv_obj_t*>(qlink_bank_label_));
+  return s ? std::string(s) : std::string{};
+#else
+  return {};
+#endif
+}
+
+void AppUi::open_qlink_overlay_for_test() {
+#if CRATEBRIDGE_HAVE_LVGL
+  set_qlink_overlay_visible(true);
+  update_qlink_overlay();
+#endif
+}
+
 void AppUi::sync_copy_dest_focus_for_row(void* row) {
 #if CRATEBRIDGE_HAVE_LVGL
   if (!modal_copy_dest_list_ || !row) return;
@@ -5235,6 +5580,36 @@ void AppUi::activate_copy_dest_focus() {
 #endif
 }
 
+void AppUi::update_copy_here_btn_label() {
+#if CRATEBRIDGE_HAVE_LVGL
+  if (!modal_copy_here_btn_) return;
+  lv_obj_t* lbl = lv_obj_get_child(static_cast<lv_obj_t*>(modal_copy_here_btn_), 0);
+  if (!lbl) return;
+  if (copy_creating_folder_) {
+    lv_label_set_text(lbl, "Create");
+    return;
+  }
+  lv_label_set_text(lbl,
+                    (copy_dest_purpose_ == CopyDestPurpose::CopyFile)
+                        ? "Copy here"
+                        : (copy_dest_purpose_ == CopyDestPurpose::SettingsExport
+                               ? "Export here"
+                               : "Save here"));
+#endif
+}
+
+void AppUi::record_last_save_dest() {
+  if (copy_dest_purpose_ == CopyDestPurpose::SettingsExport ||
+      !copy_step_folders_ || copy_dest_read_only_ || copy_dest_root_id_.empty()) {
+    return;
+  }
+  BrowseSpot spot;
+  spot.dir_id = std::string(copy_dest_is_local_ ? "local:" : "smb:") + copy_dest_root_id_ +
+                "\n" + clean_subpath(copy_dest_cur_dir_);
+  browse_spots_["save_dest:__last__"] = spot;
+  state_.settings.browse_spots["save_dest:__last__"] = spot;
+}
+
 void AppUi::show_copy_dest_modal() {
 #if CRATEBRIDGE_HAVE_LVGL
   if (!modal_copy_dest_) return;
@@ -5251,17 +5626,6 @@ void AppUi::show_copy_dest_modal() {
                                              ? "Export Settings"
                                              : "Copy")));
     lv_label_set_text(static_cast<lv_obj_t*>(modal_copy_title_), t);
-  }
-  if (modal_copy_here_btn_) {
-    lv_obj_t* lbl = lv_obj_get_child(static_cast<lv_obj_t*>(modal_copy_here_btn_), 0);
-    if (lbl) {
-      lv_label_set_text(lbl,
-                        (copy_dest_purpose_ == CopyDestPurpose::CopyFile)
-                            ? "Copy here"
-                            : (copy_dest_purpose_ == CopyDestPurpose::SettingsExport
-                                   ? "Export here"
-                                   : "Save here"));
-    }
   }
   if (modal_copy_vault_chk_) {
     lv_obj_t* chk = static_cast<lv_obj_t*>(modal_copy_vault_chk_);
@@ -5301,6 +5665,11 @@ void AppUi::show_copy_dest_modal() {
     } else {
       lv_textarea_set_text(static_cast<lv_obj_t*>(modal_copy_name_ta_), "");
     }
+    if (show_name) {
+      select_all_textarea_for_edit(modal_copy_name_ta_);
+    } else {
+      kb_select_all_pending_ = false;
+    }
   }
   copy_step_folders_ = false;
   copy_creating_folder_ = false;
@@ -5314,8 +5683,77 @@ void AppUi::show_copy_dest_modal() {
     lv_textarea_set_text(static_cast<lv_obj_t*>(modal_copy_folder_ta_), "");
     lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_folder_ta_), true);
   }
-  copy_list_gen_++;
-  rebuild_copy_dest_modal_contents();
+  update_copy_here_btn_label();
+
+  bool restored_last = false;
+  if (copy_dest_purpose_ != CopyDestPurpose::SettingsExport) {
+    auto sit = browse_spots_.find("save_dest:__last__");
+    if (sit != browse_spots_.end() && !sit->second.dir_id.empty()) {
+      const auto nl = sit->second.dir_id.find('\n');
+      const std::string tag = (nl == std::string::npos) ? sit->second.dir_id
+                                                        : sit->second.dir_id.substr(0, nl);
+      const std::string saved_sub =
+          (nl == std::string::npos) ? std::string{}
+                                    : clean_subpath(sit->second.dir_id.substr(nl + 1));
+      if (tag.rfind("local:", 0) == 0) {
+        const std::string root_id = tag.substr(6);
+        for (const auto& d : LocalSource::discover_drives()) {
+          if (d.present && !d.read_only && d.mount_path == root_id) {
+            std::string sub = saved_sub;
+            std::error_code ec;
+            while (!sub.empty()) {
+              fs::path p = fs::path(d.mount_path) / sub;
+              if (fs::exists(p, ec) && fs::is_directory(p, ec)) break;
+              auto slash = sub.find_last_of('/');
+              sub = (slash == std::string::npos) ? std::string{} : sub.substr(0, slash);
+            }
+            copy_step_folders_ = true;
+            copy_dest_is_local_ = true;
+            copy_dest_read_only_ = false;
+            copy_dest_root_id_ = d.mount_path;
+            copy_dest_label_ = d.label;
+            copy_dest_cur_dir_ = sub;
+            restored_last = true;
+            break;
+          }
+        }
+      } else if (tag.rfind("smb:", 0) == 0) {
+        const std::string root_id = tag.substr(4);
+        for (const auto& sp : state_.settings.profiles) {
+          if (sp.id == root_id) {
+            copy_step_folders_ = true;
+            copy_dest_is_local_ = false;
+            copy_dest_read_only_ = false;
+            copy_dest_root_id_ = sp.id;
+            copy_dest_label_ = format_profile_display(sp);
+            copy_dest_cur_dir_ = saved_sub;
+            restored_last = true;
+            break;
+          }
+        }
+        if (!restored_last) {
+          auto mit = mounted_sources_.find(root_id);
+          if (mit != mounted_sources_.end() && mit->second &&
+              mit->second->auth_state() == AuthState::Ready) {
+            copy_step_folders_ = true;
+            copy_dest_is_local_ = false;
+            copy_dest_read_only_ = false;
+            copy_dest_root_id_ = root_id;
+            copy_dest_label_ = root_id;
+            copy_dest_cur_dir_ = saved_sub;
+            restored_last = true;
+          }
+        }
+      }
+    }
+  }
+
+  if (restored_last) {
+    refresh_copy_dest_folders();
+  } else {
+    copy_list_gen_++;
+    rebuild_copy_dest_modal_contents();
+  }
   lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_dest_), false);
   lv_obj_move_foreground(static_cast<lv_obj_t*>(modal_copy_dest_));
 #endif
@@ -5326,6 +5764,7 @@ void AppUi::begin_copy_dest_new_folder() {
   copy_dest_error_.clear();
   copy_creating_folder_ = true;
 #if CRATEBRIDGE_HAVE_LVGL
+  update_copy_here_btn_label();
   if (modal_copy_name_ta_) {
     lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_name_ta_), true);
   }
@@ -5344,6 +5783,7 @@ void AppUi::begin_copy_dest_new_folder() {
 void AppUi::cancel_copy_dest_new_folder() {
   copy_creating_folder_ = false;
 #if CRATEBRIDGE_HAVE_LVGL
+  update_copy_here_btn_label();
   if (modal_copy_folder_ta_) {
     lv_textarea_set_text(static_cast<lv_obj_t*>(modal_copy_folder_ta_), "");
     lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_folder_ta_), true);
@@ -5353,6 +5793,7 @@ void AppUi::cancel_copy_dest_new_folder() {
                             copy_dest_purpose_ == CopyDestPurpose::BrowseSaveBaked ||
                             copy_dest_purpose_ == CopyDestPurpose::SettingsExport);
     lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_name_ta_), !show_name);
+    if (show_name) select_all_textarea_for_edit(modal_copy_name_ta_);
   }
   if (modal_copy_vault_chk_ && copy_dest_purpose_ == CopyDestPurpose::SettingsExport) {
     lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_vault_chk_), false);
@@ -5498,8 +5939,9 @@ void AppUi::rebuild_copy_dest_modal_contents() {
   if (modal_copy_here_btn_) {
     lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_copy_here_btn_), !copy_step_folders_);
     if (copy_step_folders_) {
+      update_copy_here_btn_label();
       bool same_file = false;
-      if (copy_dest_purpose_ == CopyDestPurpose::CopyFile) {
+      if (copy_dest_purpose_ == CopyDestPurpose::CopyFile && !copy_creating_folder_) {
         if (copy_dest_is_local_ && active_kind_ == SourceKind::Local &&
             copy_dest_root_id_ == local_root_path_) {
           std::string src_parent = clean_subpath(pending_copy_node_.parent_id);
@@ -5666,21 +6108,30 @@ void AppUi::refresh_copy_dest_folders() {
     prof.kind = SourceKind::Local;
     prof.share = copy_dest_root_id_;
     if (ls.connect(prof, {}).ok()) {
-      auto lr = ls.list(Node{copy_dest_cur_dir_, copy_dest_cur_dir_, "", NodeKind::Directory},
-                        ListOptions{false, 0, 500});
-      if (lr.ok()) {
-        for (auto& e : lr.value.entries) {
-          if (e.kind == NodeKind::Directory || e.kind == NodeKind::Root) {
-            copy_dest_subdirs_.push_back(std::move(e));
+      for (;;) {
+        auto lr = ls.list(Node{copy_dest_cur_dir_, copy_dest_cur_dir_, "", NodeKind::Directory},
+                          ListOptions{false, 0, 500});
+        if (lr.ok()) {
+          for (auto& e : lr.value.entries) {
+            if (e.kind == NodeKind::Directory || e.kind == NodeKind::Root) {
+              copy_dest_subdirs_.push_back(std::move(e));
+            }
           }
+          sort_browser_entries(copy_dest_subdirs_);
+          break;
         }
-        sort_browser_entries(copy_dest_subdirs_);
+        if (copy_dest_cur_dir_.empty()) break;
+        auto slash = copy_dest_cur_dir_.find_last_of('/');
+        copy_dest_cur_dir_ =
+            (slash == std::string::npos) ? std::string{} : copy_dest_cur_dir_.substr(0, slash);
       }
     }
+    record_last_save_dest();
     rebuild_copy_dest_modal_contents();
     return;
   }
 
+  record_last_save_dest();
   auto it = mounted_sources_.find(copy_dest_root_id_);
   std::string cur = copy_dest_cur_dir_;
   if (it == mounted_sources_.end() || !it->second ||
@@ -5732,22 +6183,32 @@ void AppUi::refresh_copy_dest_folders() {
         });
         return;
       }
-      auto lr = raw_src->list(Node{cur, cur, "", NodeKind::Directory},
-                              ListOptions{false, 0, 500});
+      std::string resolved_cur = cur;
       std::vector<Node> subdirs;
-      if (lr.ok()) {
-        for (auto& e : lr.value.entries) {
-          if (e.kind == NodeKind::Directory || e.kind == NodeKind::Root) {
-            subdirs.push_back(std::move(e));
+      for (;;) {
+        auto lr = raw_src->list(Node{resolved_cur, resolved_cur, "", NodeKind::Directory},
+                                ListOptions{false, 0, 500});
+        if (lr.ok()) {
+          for (auto& e : lr.value.entries) {
+            if (e.kind == NodeKind::Directory || e.kind == NodeKind::Root) {
+              subdirs.push_back(std::move(e));
+            }
           }
+          sort_browser_entries(subdirs);
+          break;
         }
-        sort_browser_entries(subdirs);
+        if (resolved_cur.empty()) break;
+        auto slash = resolved_cur.find_last_of('/');
+        resolved_cur =
+            (slash == std::string::npos) ? std::string{} : resolved_cur.substr(0, slash);
       }
-      post_ui_update([this, gen, raw_src, sp, subdirs = std::move(subdirs)]() mutable {
+      post_ui_update([this, gen, raw_src, sp, resolved_cur, subdirs = std::move(subdirs)]() mutable {
         mounted_sources_[sp.id] = std::shared_ptr<RemoteSource>(raw_src);
         state_.health.mark_profile_connected(sp.id);
         rebuild_sidebar_mounts();
         if (gen != copy_list_gen_ || !copy_step_folders_) return;
+        copy_dest_cur_dir_ = resolved_cur;
+        record_last_save_dest();
         copy_dest_subdirs_ = std::move(subdirs);
         rebuild_copy_dest_modal_contents();
       });
@@ -5766,19 +6227,29 @@ void AppUi::refresh_copy_dest_folders() {
   }
 #endif
   enqueue_worker_task([this, dst_src, cur, gen]() {
-    auto lr = dst_src->list(Node{cur, cur, "", NodeKind::Directory},
-                            ListOptions{false, 0, 500});
+    std::string resolved_cur = cur;
     std::vector<Node> subdirs;
-    if (lr.ok()) {
-      for (auto& e : lr.value.entries) {
-        if (e.kind == NodeKind::Directory || e.kind == NodeKind::Root) {
-          subdirs.push_back(std::move(e));
+    for (;;) {
+      auto lr = dst_src->list(Node{resolved_cur, resolved_cur, "", NodeKind::Directory},
+                              ListOptions{false, 0, 500});
+      if (lr.ok()) {
+        for (auto& e : lr.value.entries) {
+          if (e.kind == NodeKind::Directory || e.kind == NodeKind::Root) {
+            subdirs.push_back(std::move(e));
+          }
         }
+        sort_browser_entries(subdirs);
+        break;
       }
-      sort_browser_entries(subdirs);
+      if (resolved_cur.empty()) break;
+      auto slash = resolved_cur.find_last_of('/');
+      resolved_cur =
+          (slash == std::string::npos) ? std::string{} : resolved_cur.substr(0, slash);
     }
-    post_ui_update([this, gen, subdirs = std::move(subdirs)]() mutable {
+    post_ui_update([this, gen, resolved_cur, subdirs = std::move(subdirs)]() mutable {
       if (gen != copy_list_gen_ || !copy_step_folders_) return;
+      copy_dest_cur_dir_ = resolved_cur;
+      record_last_save_dest();
       copy_dest_subdirs_ = std::move(subdirs);
       rebuild_copy_dest_modal_contents();
     });
@@ -5787,6 +6258,10 @@ void AppUi::refresh_copy_dest_folders() {
 
 void AppUi::commit_copy_here() {
   if (!copy_step_folders_ || copy_dest_read_only_) return;
+  record_last_save_dest();
+  if (copy_dest_purpose_ != CopyDestPurpose::SettingsExport) {
+    persist_settings_async();
+  }
   bool is_local = copy_dest_is_local_;
   std::string dest_id = is_local
                             ? (copy_dest_cur_dir_.empty()
@@ -6340,6 +6815,10 @@ void AppUi::update_qlink_overlay() {
     last_ql_start_ds_ = -999;
     last_ql_end_ds_ = -999;
     last_ql_zoom_x10_ = -999;
+    if (qlink_bank_label_) {
+      lv_label_set_text(static_cast<lv_obj_t*>(qlink_bank_label_),
+                        bank3 ? "Bank 3" : (bank2 ? "Bank 2" : "Bank 1"));
+    }
     if (qlink_title_1_) lv_label_set_text(static_cast<lv_obj_t*>(qlink_title_1_), "SEEK");
     if (qlink_title_2_) lv_label_set_text(static_cast<lv_obj_t*>(qlink_title_2_), trim_bank ? "START" : "BPM");
     if (qlink_title_3_) lv_label_set_text(static_cast<lv_obj_t*>(qlink_title_3_), trim_bank ? "END" : "PITCH");
@@ -8503,13 +8982,23 @@ std::string AppUi::format_detected_key_readout(const SampleMusicalInfo& info,
 }
 
 std::string AppUi::detected_key_readout() const {
-  if (active_screen_ == UiScreen::Stems && stems_has_sample_) {
-    return format_detected_key_readout(stems_source_info_, true);
-  }
-  const bool sample_active = !loaded_waveform_node_id_.empty() &&
-                             svc_.player && svc_.player->has_loaded_audio();
-  return format_detected_key_readout(
-      sample_active ? svc_.player->sample_info() : SampleMusicalInfo{}, sample_active);
+  const bool on_stems = (active_screen_ == UiScreen::Stems && stems_has_sample_);
+  const bool sample_active = on_stems ||
+                             (!loaded_waveform_node_id_.empty() &&
+                              svc_.player && svc_.player->has_loaded_audio());
+  const SampleMusicalInfo info =
+      on_stems ? stems_source_info_
+               : (sample_active ? svc_.player->sample_info() : SampleMusicalInfo{});
+  const std::string base = format_detected_key_readout(info, sample_active);
+  if (base == "--") return "--";
+  const std::string tk = state_.settings.warp.target_key.empty()
+                             ? std::string("C")
+                             : state_.settings.warp.target_key;
+  const LiveWarpParams lp = compute_live_warp_params(
+      info, state_.settings.warp.bpm_warp_enabled, state_.settings.warp.pitch_warp_enabled,
+      state_.settings.warp.target_bpm, tk, static_cast<double>(pitch_override_semitones_));
+  const std::string eff = BpmKeyAnalyzer::transpose_key_name(base, lp.semitone_shift);
+  return eff.empty() ? base : eff;
 }
 
 std::string AppUi::transport_button_text(const char* which) const {
@@ -9934,7 +10423,10 @@ void AppUi::shutdown() {
   modal_bpm_ = nullptr;
   modal_bpm_ta_ = nullptr;
   keyboard_ = nullptr;
-  kb_toolbar_ = nullptr;
+  kb_panel_ = nullptr;
+  kb_input_ta_ = nullptr;
+  kb_clear_btn_ = nullptr;
+  kb_select_all_pending_ = false;
   active_kb_panel_ = nullptr;
   modal_copy_dest_ = nullptr;
   modal_copy_title_ = nullptr;
@@ -9959,6 +10451,7 @@ void AppUi::shutdown() {
   modal_tag_del_confirm_ = nullptr;
   modal_tag_del_confirm_label_ = nullptr;
   qlink_overlay_ = nullptr;
+  qlink_bank_label_ = nullptr;
   qlink_title_1_ = nullptr;
   qlink_title_2_ = nullptr;
   qlink_title_3_ = nullptr;
@@ -9976,8 +10469,6 @@ void AppUi::shutdown() {
   stems_sample_label_ = nullptr;
   stems_change_btn_ = nullptr;
   stems_wave_panel_ = nullptr;
-  stems_bank_btn_ = nullptr;
-  stems_bank_btn_label_ = nullptr;
   stems_algo_dd_ = nullptr;
   stems_models_btn_ = nullptr;
   stems_quality_btn_ = nullptr;
@@ -10761,19 +11252,6 @@ void AppUi::update_stems_controls_ui() {
   if (stems_sample_label_) {
     lv_label_set_text(static_cast<lv_obj_t*>(stems_sample_label_),
                       stems_has_sample_ ? stems_node_.name.c_str() : "Select a sample");
-  }
-  if (stems_bank_btn_) {
-    const bool active_b = (qlink_bank_ == QLinkBank::Bank2 || qlink_bank_ == QLinkBank::Bank3);
-    const char* blbl = (qlink_bank_ == QLinkBank::Bank3)
-                           ? "Bank 3"
-                           : ((qlink_bank_ == QLinkBank::Bank2) ? "Bank 2" : "Bank 1");
-    lv_obj_t* b = static_cast<lv_obj_t*>(stems_bank_btn_);
-    lv_obj_set_style_bg_color(b, lv_color_hex(active_b ? kColAccent : kColBtn), 0);
-    lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_NONE, 0);
-    lv_obj_set_style_border_color(b, lv_color_hex(active_b ? 0xFB486E : kColBorder), 0);
-    if (stems_bank_btn_label_) {
-      lv_label_set_text(static_cast<lv_obj_t*>(stems_bank_btn_label_), blbl);
-    }
   }
   if (stems_quality_btn_) {
     const bool hq = (state_.settings.stems_quality == "hq");
