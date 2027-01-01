@@ -2254,6 +2254,28 @@ void AppUi::build_layout(std::uint32_t width, std::uint32_t height) {
   lv_obj_align(u_can, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
   modal_uninstall_cancel_btn_ = u_can;
 
+  // ---------------- REBOOT MPC REQUIRED MODAL ----------------
+  lv_obj_t* rmod = lv_obj_create(scr);
+  lv_obj_set_size(rmod, 460, 156);
+  lv_obj_center(rmod);
+  lv_obj_set_style_bg_color(rmod, lv_color_hex(kColCard), 0);
+  lv_obj_set_style_border_width(rmod, 2, 0);
+  lv_obj_set_style_border_color(rmod, lv_color_hex(kColWarn), 0);
+  lv_obj_set_style_radius(rmod, 6, 0);
+  lv_obj_set_style_pad_all(rmod, 20, 0);
+  lv_obj_set_scrollable(rmod, false);
+  lv_obj_set_hidden(rmod, true);
+  modal_reboot_ = rmod;
+
+  lv_obj_t* r_hdr = make_lbl(rmod, "Reboot MPC to finish update", kColText);
+  lv_obj_set_style_text_font(r_hdr, &lv_font_montserrat_20, 0);
+  lv_obj_align(r_hdr, LV_ALIGN_TOP_MID, 0, 8);
+
+  lv_obj_t* r_exit = make_btn(rmod, "Exit", 140, 44, kColDanger, [](lv_event_t* e) {
+    static_cast<AppUi*>(lv_event_get_user_data(e))->request_exit();
+  }, this);
+  lv_obj_align(r_exit, LV_ALIGN_BOTTOM_MID, 0, 0);
+
   // 5) STEMS PANEL
   lv_obj_t* ps = make_center();
   panel_stems_ = ps;
@@ -9034,6 +9056,7 @@ void AppUi::tick_hidden() {
 void AppUi::on_overlay_reentered() {
   if (!initialized_) return;
   hide_requested_ = false;
+  refresh_reboot_mpc_modal();
   set_qlink_overlay_visible(false);
   {
     const int b = (qlink_bank_ == QLinkBank::Bank2) ? 2 : 1;
@@ -9463,6 +9486,7 @@ void AppUi::shutdown() {
   modal_uninstall_keep_btn_ = nullptr;
   modal_uninstall_purge_btn_ = nullptr;
   modal_uninstall_cancel_btn_ = nullptr;
+  modal_reboot_ = nullptr;
   play_btn_ = nullptr;
   play_btn_label_ = nullptr;
   loop_btn_ = nullptr;
@@ -12057,7 +12081,55 @@ void AppUi::update_settings_ui() {
 #endif
 }
 
+bool AppUi::sync_reboot_mpc_marker(const std::string& marker_path,
+                                   const std::string& shim_ready_path) {
+  std::error_code ec;
+  if (!fs::is_regular_file(marker_path, ec)) return false;
+
+  auto parse_pid_field = [](const std::string& path, const char* key) -> long {
+    std::ifstream ifs(path);
+    if (!ifs.is_open()) return 0;
+    const std::string prefix = std::string(key) + "=";
+    std::string line;
+    while (std::getline(ifs, line)) {
+      if (line.rfind(prefix, 0) == 0) {
+        char* endp = nullptr;
+        long v = std::strtol(line.c_str() + prefix.size(), &endp, 10);
+        if (endp != line.c_str() + prefix.size() && v > 0) return v;
+      }
+    }
+    return 0;
+  };
+
+  const long recorded_pid = parse_pid_field(marker_path, "mpc_pid");
+  const long live_pid = parse_pid_field(shim_ready_path, "pid");
+  if (recorded_pid > 0 && live_pid > 0 && recorded_pid != live_pid) {
+    fs::remove(marker_path, ec);
+    return false;
+  }
+  return true;
+}
+
+void AppUi::refresh_reboot_mpc_modal() {
+  const char* env_ready = std::getenv("CB_SHIM_READY_FILE");
+  const std::string ready_path =
+      (env_ready && *env_ready) ? env_ready : "/run/cratebridge-page/shim.ready";
+  const bool req = sync_reboot_mpc_marker("/tmp/cratebridge.reboot-mpc-required", ready_path);
+  update_reboot_mpc_req_ = req;
+  if (req) {
+    update_status_text_ = "Reboot MPC to finish update";
+  }
+#if CRATEBRIDGE_HAVE_LVGL
+  if (modal_reboot_) {
+    if (req) hide_keyboard();
+    lv_obj_set_hidden(static_cast<lv_obj_t*>(modal_reboot_), !req);
+    if (req) lv_obj_move_foreground(static_cast<lv_obj_t*>(modal_reboot_));
+  }
+#endif
+}
+
 void AppUi::start_background_update_check() {
+  refresh_reboot_mpc_modal();
   if (update_checked_once_ || update_busy_.load()) return;
   update_checked_once_ = true;
 
@@ -12066,12 +12138,8 @@ void AppUi::start_background_update_check() {
     fs::remove("/tmp/cratebridge.overlay-installed-toast", ec);
     show_transient_status("Overlay add-in installed for next launch", 5000u);
   }
-  if (fs::is_regular_file("/tmp/cratebridge.reboot-mpc-required", ec)) {
-    update_reboot_mpc_req_ = true;
-    fs::remove("/tmp/cratebridge.reboot-mpc-required", ec);
-    update_status_text_ = "Restart MPC required for add-in update";
-    show_transient_status("Restart MPC required for add-in update", 5000u);
-  } else if (fs::is_regular_file("/tmp/cratebridge.update-rolled-back", ec)) {
+  if (!update_reboot_mpc_req_ &&
+      fs::is_regular_file("/tmp/cratebridge.update-rolled-back", ec)) {
     update_rolled_back_ = true;
     fs::remove("/tmp/cratebridge.update-rolled-back", ec);
     update_status_text_ = "Update rolled back to v" + AppUpdater::current_version();

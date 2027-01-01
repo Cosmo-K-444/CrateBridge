@@ -85,6 +85,21 @@ detect_orphaned_mpc() {
   echo ""
 }
 
+resolve_active_mpc_pid() {
+  UNIT_NAME="$(detect_mpc_unit)"
+  if command -v systemctl >/dev/null 2>&1 && [ -n "${UNIT_NAME}" ]; then
+    MAIN_PID="$(systemctl show -p MainPID --value "${UNIT_NAME}" 2>/dev/null || true)"
+    case "${MAIN_PID}" in
+      ''|0|*[!0-9]*) ;;
+      *)
+        echo "${MAIN_PID}"
+        return 0
+        ;;
+    esac
+  fi
+  detect_orphaned_mpc | tr '\n' ' ' | sed 's/[[:space:]]*$//'
+}
+
 # Stage binaries and bundled libs into /tmp when the launcher drive is vfat/exfat/noexec.
 stage_runtime() {
   if [ -x "${APP_BIN}" ]; then
@@ -267,7 +282,19 @@ apply_staged_update() {
       fi
       break
     done
-    : > /tmp/cratebridge.reboot-mpc-required 2>/dev/null || true
+    CUR_MPC_PID=""
+    if [ -f "${SHIM_READY_FILE}" ]; then
+      CUR_MPC_PID="$(awk -F= '$1=="pid"{print $2; exit}' "${SHIM_READY_FILE}" 2>/dev/null || true)"
+    fi
+    if [ -z "${CUR_MPC_PID}" ]; then
+      CUR_MPC_PID="$(resolve_active_mpc_pid)"
+    fi
+    CUR_MPC_PID="$(printf '%s' "${CUR_MPC_PID}" | awk '{print $1}')"
+    if [ -n "${CUR_MPC_PID}" ]; then
+      printf 'mpc_pid=%s\n' "${CUR_MPC_PID}" > /tmp/cratebridge.reboot-mpc-required 2>/dev/null || true
+    else
+      rm -f /tmp/cratebridge.reboot-mpc-required 2>/dev/null || true
+    fi
   else
     log "add-in .so unchanged; skipping install-addin and keeping acvs untouched"
   fi
@@ -367,21 +394,6 @@ if ! stage_runtime || [ ! -x "${APP_BIN}" ]; then
   printf 'state=error\nreason=missing_or_noexec_binary\n' > "${STATUS_FILE}" 2>/dev/null || true
   exit 1
 fi
-
-resolve_active_mpc_pid() {
-  UNIT_NAME="$(detect_mpc_unit)"
-  if command -v systemctl >/dev/null 2>&1 && [ -n "${UNIT_NAME}" ]; then
-    MAIN_PID="$(systemctl show -p MainPID --value "${UNIT_NAME}" 2>/dev/null || true)"
-    case "${MAIN_PID}" in
-      ''|0|*[!0-9]*) ;;
-      *)
-        echo "${MAIN_PID}"
-        return 0
-        ;;
-    esac
-  fi
-  detect_orphaned_mpc | tr '\n' ' ' | sed 's/[[:space:]]*$//'
-}
 
 # Verify /run/cratebridge-page/shim.ready matches ABI=1 and the live MPC PID.
 shim_ready_matches_mpc() {

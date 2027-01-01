@@ -363,4 +363,37 @@ PATH="${FAKE_BIN}:${PATH}" AZ0X_SCRIPT_SRCDIR="${RUN_TEST_DIR}" \
 grep -q '^old --mode takeover' "${RUN_APP_LOG}"
 grep -q '^new --mode takeover' "${RUN_APP_LOG}"
 
+# 6d: SO_CHANGED=1 in overlay updates .so, writes mpc_pid=<pid> to reboot-mpc-required, never stops acvs.
+rm -rf "${RUN_TEST_DIR}/.update" "${RUN_APP_LOG}" "${RUN_SYS_LOG}" /tmp/cratebridge.reboot-mpc-required
+printf '0.1.2\n' > "${RUN_TEST_DIR}/VERSION"
+mkdir -p "${RUN_TEST_DIR}/lib" "${RUN_TEST_DIR}/.update/stage/lib"
+printf 'old-so\n' > "${ADDIN_DST}/libcratebridge_dispswap.so"
+printf 'old-so\n' > "${RUN_TEST_DIR}/lib/libcratebridge_dispswap.so"
+printf 'new-so\n' > "${RUN_TEST_DIR}/.update/stage/lib/libcratebridge_dispswap.so"
+printf '0.1.3\n' > "${RUN_TEST_DIR}/.update/stage/VERSION"
+cp "${RUN_SH}" "${RUN_TEST_DIR}/.update/stage/run.sh"
+cp "${RUN_TEST_DIR}/watchdog.sh" "${RUN_TEST_DIR}/.update/stage/watchdog.sh"
+printf 'version=0.1.3\ntag=v0.1.3\nstage_dir=%s\n' "${RUN_TEST_DIR}/.update/stage" > "${RUN_TEST_DIR}/.update/apply.ready"
+cat > "${RUN_TEST_DIR}/cratebridge" <<EOF
+#!/bin/sh
+exit 42
+EOF
+cat > "${RUN_TEST_DIR}/.update/stage/cratebridge" <<EOF
+#!/bin/sh
+rm -f "${RUN_TEST_DIR}/.update/verify.pending"
+exit 0
+EOF
+chmod +x "${RUN_TEST_DIR}/cratebridge" "${RUN_TEST_DIR}/.update/stage/cratebridge"
+printf 'abi=1\npid=%s\nw=800\nh=1280\nrot=270\n' "${MOCK_MPC_PID}" > "${RUN_READY}"
+PATH="${FAKE_BIN}:${PATH}" AZ0X_SCRIPT_SRCDIR="${RUN_TEST_DIR}" \
+  CB_RUN_SYSTEMD_DIR="${RUN_SD}" CB_ETC_SYSTEMD_DIR="${ETC_SD}" \
+  CB_PROC_ROOT="${RUN_PROC}" CB_SHIM_READY_FILE="${RUN_READY}" CB_STATUS_FILE="${RUN_STATUS}" \
+  CB_ADDIN_DST="${ADDIN_DST}" sh "${RUN_SH}" >/dev/null 2>&1
+[ "$(cat /tmp/cratebridge.reboot-mpc-required)" = "mpc_pid=${MOCK_MPC_PID}" ]
+if [ -f "${RUN_SYS_LOG}" ] && grep -q '^stop ' "${RUN_SYS_LOG}"; then
+  echo "FAIL: run.sh stopped acvs on SO_CHANGED=1 update" >&2
+  exit 1
+fi
+rm -f /tmp/cratebridge.reboot-mpc-required
+
 echo "PASS: 90-mpc-addins.conf append/idempotency/seed/autorun/uninstall + Option B + update handoff smoke tests"

@@ -3986,6 +3986,23 @@ void test_settings_bundle_export_import() {
     imp_drm.shutdown();
   }
 
+  // Reboot MPC marker persistence: keep on matching MPC pid, clear only when pid changes.
+  {
+    const fs::path rb_marker = tmp / "cratebridge.reboot-mpc-required";
+    const fs::path rb_ready = tmp / "shim.ready";
+    {
+      std::ofstream(rb_marker) << "mpc_pid=4321\n";
+      std::ofstream(rb_ready) << "abi=1\npid=4321\nw=800\nh=1280\n";
+    }
+    CHECK(AppUi::sync_reboot_mpc_marker(rb_marker.string(), rb_ready.string()));
+    CHECK(fs::is_regular_file(rb_marker));
+    {
+      std::ofstream(rb_ready, std::ios::trunc) << "abi=1\npid=9876\nw=800\nh=1280\n";
+    }
+    CHECK(!AppUi::sync_reboot_mpc_marker(rb_marker.string(), rb_ready.string()));
+    CHECK(!fs::is_regular_file(rb_marker));
+  }
+
   fs::remove_all(tmp);
 }
 

@@ -419,7 +419,7 @@ async function handleInstall() {
     await installSelectedModels();
     await refreshInstalledModels();
     bar.value = 100;
-    setStatus(`Installed CrateBridge v${state.latest.version} cleanly.`, 'ok');
+    setStatus(`Installed CrateBridge v${state.latest.version}. Reboot MPC once before opening.`, 'ok');
   } catch (err) {
     const msg = err?.name === 'QuotaExceededError'
       ? 'Not enough free space on target drive.'

@@ -117,6 +117,8 @@ class AppUi {
   void hide_keyboard_for_test() { hide_keyboard(); }
   std::array<int, 4> copy_dest_modal_layout_for_test() const;
   void start_background_update_check();
+  static bool sync_reboot_mpc_marker(const std::string& marker_path,
+                                     const std::string& shim_ready_path);
   void trigger_manual_update_check();
   void start_update_download_or_apply();
   void show_uninstall_modal();
@@ -500,6 +502,7 @@ class AppUi {
   bool compute_browser_sample_save_dirty() const;
 
   void update_settings_ui();
+  void refresh_reboot_mpc_modal();
   void stop_update_thread();
 
   AppState& state_;
@@ -948,6 +951,7 @@ class AppUi {
   void* modal_uninstall_keep_btn_ = nullptr;
   void* modal_uninstall_purge_btn_ = nullptr;
   void* modal_uninstall_cancel_btn_ = nullptr;
+  void* modal_reboot_ = nullptr;
   void* play_btn_ = nullptr;
   void* play_btn_label_ = nullptr;
   void* loop_btn_ = nullptr;
