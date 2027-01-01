@@ -117,55 +117,53 @@
     /* Hero */
     .hero {
       position: relative;
-      padding: 88px 0 80px;
+      padding: 0;
       border-bottom: 1px solid var(--border);
+      background: #16171b;
+      overflow: hidden;
+    }
+    .hero-banner-img {
+      width: 100%;
+      height: auto;
+      max-height: 520px;
+      object-fit: cover;
+      object-position: center;
+      display: block;
+    }
+    .hero-edge-blend {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
       background:
-        radial-gradient(65% 75% at 50% 38%, rgba(225, 29, 72, 0.20) 0%, rgba(22, 23, 27, 0) 68%),
-        radial-gradient(40% 55% at 10% 82%, rgba(240, 39, 83, 0.13) 0%, rgba(22, 23, 27, 0) 70%),
-        radial-gradient(40% 55% at 90% 22%, rgba(242, 234, 216, 0.05) 0%, rgba(22, 23, 27, 0) 70%),
-        repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.014) 0px, rgba(255, 255, 255, 0.014) 1px, transparent 1px, transparent 3px),
-        #16171b;
-      overflow: hidden;
+        linear-gradient(180deg, rgba(22, 23, 27, 0.28) 0%, transparent 16%, transparent 78%, #16171b 100%),
+        linear-gradient(90deg, rgba(22, 23, 27, 0.55) 0%, transparent 10%, transparent 90%, rgba(22, 23, 27, 0.55) 100%);
     }
-    .hero-frame {
-      position: relative;
-      text-align: center;
-      padding: 54px 32px 48px;
-      border: 1px solid rgba(58, 61, 69, 0.72);
-      border-radius: 20px;
-      background: rgba(22, 23, 27, 0.50);
-      backdrop-filter: blur(5px);
-      -webkit-backdrop-filter: blur(5px);
-      overflow: hidden;
-    }
+    .hero-frame { position: relative; text-align: center; padding: 0; overflow: hidden; }
     .hero-svg-decor { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
     .hero-inner { position: relative; z-index: 2; max-width: 820px; margin: 0 auto; }
-    .hero-wordmark {
-      width: 100%;
-      max-width: 680px;
-      height: auto;
-      display: block;
-      margin: 0 auto;
-      filter: drop-shadow(0 0 28px rgba(225, 29, 72, 0.3));
-    }
+    .hero-wordmark { width: 100%; max-width: 680px; height: auto; display: block; margin: 0 auto; }
 
 
     /* Sections */
     .band { position: relative; padding: 72px 0; border-bottom: 1px solid rgba(58, 61, 69, 0.65); overflow: hidden; }
     .band-panel { background: var(--panel); }
+    #features {
+      background-image: linear-gradient(180deg, rgba(22, 23, 27, 0.84) 0%, rgba(22, 23, 27, 0.78) 50%, rgba(22, 23, 27, 0.88) 100%), url("./assets/features-bg.jpg");
+      background-size: cover;
+      background-position: center;
+      background-color: #16171b;
+    }
     .band-stems {
-      background:
-        radial-gradient(50% 60% at 24% 44%, rgba(225, 29, 72, 0.14) 0%, transparent 72%),
-        radial-gradient(45% 55% at 78% 58%, rgba(242, 234, 216, 0.06) 0%, transparent 70%),
-        #16171b;
+      background-image: linear-gradient(180deg, rgba(22, 23, 27, 0.84) 0%, rgba(22, 23, 27, 0.76) 50%, rgba(22, 23, 27, 0.88) 100%), url("./assets/models-bg.jpg");
+      background-size: cover;
+      background-position: center;
+      background-color: #16171b;
     }
     .band-quickstart {
-      background:
-        radial-gradient(42% 52% at 6% 12%, rgba(225, 29, 72, 0.18) 0%, transparent 68%),
-        radial-gradient(42% 52% at 94% 88%, rgba(63, 185, 111, 0.14) 0%, transparent 68%),
-        linear-gradient(125deg, rgba(255, 255, 255, 0.028) 0%, transparent 38%, rgba(255, 255, 255, 0.022) 55%, transparent 80%),
-        repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.016) 0px, rgba(255, 255, 255, 0.016) 1px, transparent 1px, transparent 2px),
-        #16171b;
+      background-image: linear-gradient(180deg, rgba(22, 23, 27, 0.84) 0%, rgba(22, 23, 27, 0.78) 50%, rgba(22, 23, 27, 0.88) 100%), url("./assets/quickstart-bg.jpg");
+      background-size: cover;
+      background-position: center;
+      background-color: #16171b;
     }
 
     .sec-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 16px; margin-bottom: 32px; }
@@ -477,8 +475,8 @@
     }
     @media (max-width: 680px) {
       .features-grid, .platforms-grid, .stems-grid, .plat-specs, .install-guide-body { grid-template-columns: 1fr; }
-      .hero { padding: 44px 0 40px; }
-      .hero-frame { padding: 36px 18px 32px; }
+      .hero { padding: 0; }
+      .hero-frame { padding: 0; }
       .band { padding: 52px 0; }
       .step-card { grid-template-columns: 42px 1fr; gap: 14px; padding: 16px; }
       .step-num { width: 42px; height: 42px; font-size: 16px; }
@@ -525,46 +523,8 @@
 
   <!-- 2. Hero Section -->
   <header id="top" class="hero">
-    <svg class="bg-layer" viewBox="0 0 1600 620" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-      <defs>
-        <pattern id="cb-tech-grid" width="48" height="48" patternUnits="userSpaceOnUse">
-          <path d="M 48 0 L 0 0 0 48" fill="none" stroke="#3a3d45" stroke-width="0.7" opacity="0.22"/>
-        </pattern>
-      </defs>
-      <rect width="1600" height="620" fill="url(#cb-tech-grid)"/>
-      <g fill="#1c1e25" stroke="#3a3d45" stroke-width="1.2" opacity="0.75">
-        <rect x="44" y="290" width="58" height="52" rx="7"/><rect x="112" y="290" width="58" height="52" rx="7"/><rect x="180" y="290" width="58" height="52" rx="7"/>
-        <rect x="44" y="352" width="58" height="52" rx="7"/><rect x="112" y="352" width="58" height="52" rx="7" stroke="#e11d48" stroke-width="1.6"/><rect x="180" y="352" width="58" height="52" rx="7"/>
-        <rect x="44" y="414" width="58" height="52" rx="7" stroke="#f02753" stroke-width="1.5"/><rect x="112" y="414" width="58" height="52" rx="7"/><rect x="180" y="414" width="58" height="52" rx="7"/>
-        <rect x="1362" y="290" width="58" height="52" rx="7"/><rect x="1430" y="290" width="58" height="52" rx="7" stroke="#e11d48" stroke-width="1.6"/><rect x="1498" y="290" width="58" height="52" rx="7"/>
-        <rect x="1362" y="352" width="58" height="52" rx="7"/><rect x="1430" y="352" width="58" height="52" rx="7"/><rect x="1498" y="352" width="58" height="52" rx="7" stroke="#f02753" stroke-width="1.5"/>
-        <rect x="1362" y="414" width="58" height="52" rx="7"/><rect x="1430" y="414" width="58" height="52" rx="7"/><rect x="1498" y="414" width="58" height="52" rx="7"/>
-      </g>
-      <line x1="0" y1="504" x2="1600" y2="504" stroke="#e11d48" stroke-width="1.2" opacity="0.22"/>
-    </svg>
-    <div class="container">
-      <div class="hero-frame">
-        <svg class="hero-svg-decor" viewBox="0 0 1080 380" preserveAspectRatio="none" aria-hidden="true">
-          <g fill="none" stroke-linecap="round">
-            <circle cx="96" cy="190" r="88" stroke="#3a3d45" stroke-width="1" stroke-dasharray="5 9" opacity="0.42"/>
-            <path d="M 32 246 A 84 84 0 0 1 154 126" stroke="#e11d48" stroke-width="1.6" opacity="0.42"/>
-            <circle cx="984" cy="190" r="88" stroke="#3a3d45" stroke-width="1" stroke-dasharray="5 9" opacity="0.42"/>
-            <path d="M 926 126 A 84 84 0 0 1 1048 246" stroke="#e11d48" stroke-width="1.6" opacity="0.42"/>
-          </g>
-          <g fill="none" stroke-width="2" stroke-linecap="square">
-            <path d="M 16 40 L 16 16 L 40 16" stroke="#e11d48" opacity="0.9"/>
-            <path d="M 1040 16 L 1064 16 L 1064 40" stroke="#3a3d45" opacity="0.95"/>
-            <path d="M 16 340 L 16 364 L 40 364" stroke="#3a3d45" opacity="0.95"/>
-            <path d="M 1040 364 L 1064 364 L 1064 340" stroke="#e11d48" opacity="0.9"/>
-          </g>
-        </svg>
-        <div class="hero-inner">
-          <svg class="hero-wordmark" viewBox="0 0 497.9 42.1" role="img" aria-label="CRATEBRIDGE">
-            <use href="#cb-wordmark"/>
-          </svg>
-        </div>
-      </div>
-    </div>
+    <img src="./assets/hero-banner.jpg" alt="CrateBridge" class="hero-banner-img">
+    <div class="hero-edge-blend" aria-hidden="true"></div>
   </header>
 
   <!-- 3. Web Installer Section -->
@@ -807,15 +767,6 @@
 
   <!-- 6. Stem Separation Models -->
   <section id="models" class="band band-stems">
-    <svg class="bg-layer" viewBox="0 0 1600 680" preserveAspectRatio="none" aria-hidden="true">
-      <g fill="none" stroke-linecap="round" opacity="0.28">
-        <path d="M 0 130 C 260 40, 480 220, 800 130 S 1340 40, 1600 140" stroke="#e11d48" stroke-width="3"/>
-        <path d="M 0 230 C 300 320, 560 150, 860 250 S 1320 330, 1600 220" stroke="#f2ead8" stroke-width="2"/>
-        <path d="M 0 360 C 240 260, 520 450, 840 340 S 1300 260, 1600 360" stroke="#f02753" stroke-width="3.2"/>
-        <path d="M 0 470 C 290 560, 580 390, 880 480 S 1340 560, 1600 450" stroke="#3fb96f" stroke-width="2.2"/>
-        <path d="M 0 570 C 280 490, 540 650, 820 560 S 1320 490, 1600 570" stroke="#f59e0b" stroke-width="2"/>
-      </g>
-    </svg>
     <div class="container">
       <div class="sec-head">
         <div>
@@ -868,14 +819,6 @@
 
   <!-- 7. Quick Start Guide -->
   <section id="quickstart" class="band band-quickstart">
-    <svg class="bg-layer" viewBox="0 0 1600 680" preserveAspectRatio="none" aria-hidden="true">
-      <g fill="none" stroke-width="1.6" opacity="0.34">
-        <path d="M 0 60 L 120 60 L 165 105 L 280 105" stroke="#e11d48"/><circle cx="280" cy="105" r="4" fill="#e11d48"/>
-        <path d="M 0 120 L 85 120 L 130 165 L 210 165" stroke="#e11d48"/><circle cx="210" cy="165" r="4" fill="#e11d48"/>
-        <path d="M 1600 610 L 1460 610 L 1410 560 L 1290 560" stroke="#3fb96f"/><circle cx="1290" cy="560" r="4" fill="#3fb96f"/>
-        <path d="M 1600 545 L 1500 545 L 1450 495 L 1350 495" stroke="#3fb96f"/><circle cx="1350" cy="495" r="4" fill="#3fb96f"/>
-      </g>
-    </svg>
     <div class="container">
       <div class="sec-head">
         <div>
