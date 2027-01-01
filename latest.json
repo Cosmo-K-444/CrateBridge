@@ -1,9 +1,9 @@
 {
-  "version": "0.1.9",
-  "tag": "v0.1.9",
+  "version": "0.1.10",
+  "tag": "v0.1.10",
   "asset_name": "CrateBridge-mpc-arm64.zip",
-  "size": 3554817,
-  "sha256": "82a292308f56421e7c826d4546db4074419aa53f0e28755c4a4403b6e272f488",
-  "url": "https://github.com/Cosmo-K-444/CrateBridge/releases/download/v0.1.9/CrateBridge-mpc-arm64.zip",
-  "notes_url": "https://github.com/Cosmo-K-444/CrateBridge/releases/tag/v0.1.9"
+  "size": 3578060,
+  "sha256": "a1d46da4002fea88756b403f6eccacefa6475cf2d2bebcf8f2ab1374900df02c",
+  "url": "https://github.com/Cosmo-K-444/CrateBridge/releases/download/v0.1.10/CrateBridge-mpc-arm64.zip",
+  "notes_url": "https://github.com/Cosmo-K-444/CrateBridge/releases/tag/v0.1.10"
 }
