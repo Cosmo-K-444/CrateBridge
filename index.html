@@ -586,10 +586,16 @@
     #features::after, .band-stems::after, .band-quickstart::after { background: linear-gradient(180deg, rgba(0,0,0,.72), rgba(0,0,0,.18) 22%, rgba(0,0,0,.20) 78%, rgba(0,0,0,.76)) !important; }
     #install, #platforms { position: relative; isolation: isolate; overflow: hidden; background: #000 !important; }
     #install::before, #platforms::before { content: ""; position: absolute; inset: 0; z-index: 0; background-size: cover; background-position: center; filter: contrast(1.08) saturate(1.15) brightness(.88); pointer-events: none; }
-    #install::before { background-image: url("./assets/bg6.jpg"); }
     #platforms::before { background-image: url("./assets/bg3.jpg"); }
     #install::after, #platforms::after { content: ""; position: absolute; inset: 0; z-index: 1; background: linear-gradient(180deg, rgba(0,0,0,.74), rgba(0,0,0,.24) 25%, rgba(0,0,0,.28) 75%, rgba(0,0,0,.78)); pointer-events: none; }
     #install > *, #platforms > * { position: relative; z-index: 2; }
+
+    /* Web Installer section restored to original. Graphic only. */
+    #install { background: #000 !important; }
+    #install::before, #install::after { content: none !important; background: none !important; }
+    #install .sec-title { text-shadow: none !important; }
+    #install .card { background: var(--card) !important; border: 1px solid var(--border) !important; box-shadow: var(--card-shadow) !important; backdrop-filter: none !important; }
+    #install button, #install .btn { box-shadow: none !important; }
 </style>
 </head>
 <body>
