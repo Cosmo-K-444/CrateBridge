@@ -432,12 +432,6 @@ async function handleInstall() {
 }
 
 async function init() {
-  const hasFsAccess = typeof window.showDirectoryPicker === 'function';
-  if (!hasFsAccess) {
-    el('fsCard').classList.add('hidden');
-    el('modelsCard').classList.add('hidden');
-    el('browserFallbackCard').classList.remove('hidden');
-  }
 
   try {
     const [latestResp, manifestResp] = await Promise.all([
